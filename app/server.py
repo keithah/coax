@@ -3733,6 +3733,8 @@ class Handler(BaseHTTPRequestHandler):
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
         known = set(names)
         names += sorted(g for g in set(tags) | tv_only if g not in known)
+        if provider.get("type") == "fastchannels":   # the order of the selected groups is Auto-match's (own_group_first)
+            names = [g for g in provider["groups"] if g in set(names)] + [g for g in names if g not in selected]
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
                    "event": tags.get(g), "tv_only": g in tv_only} for g in names]
         # What an untagged group's names look like (events.suggest_group): shown as a suggestion, never saved here.
@@ -6842,6 +6844,8 @@ class Handler(BaseHTTPRequestHandler):
                                   if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
+            own_first = getattr(backups, "own_group_first", None)
+            fc_groups = self._fc_groups(cfg) if own_first else {}
             for n, channel in enumerate(channels_all, 1):
                 if job:
                     job["done"] = len(channels_all) + n
@@ -6855,11 +6859,26 @@ class Handler(BaseHTTPRequestHandler):
                         have = [r["provider"] for r in channel["streams"]
                                 if not r.get("disabled") and str(r["provider"]) not in off]
                         found = fill(found, cfg["providers"], channel["name"], have)
+                    # FastChannels: the channel's own group, then the order of its Groups dialog. Only the sure
+                    # ones: a doubtful match in a small group is no sign of the channel's own.
+                    if own_first:
+                        found = own_first(found, lambda r: r.get("sure") and fc_groups.get((r["provider"], r["stream_id"])))
                     out[str(channel["id"])]["backups"] = found[:getattr(backups, "MAX_SUGGESTIONS", 10)]
                 except Exception as exc:  # noqa: BLE001 - one channel never stops the batch
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)
                     out[str(channel["id"])]["backups_error"] = str(exc)
         return out
+
+    def _fc_groups(self, cfg):
+        """backups.fc_groups of the FastChannels providers' whole catalogs."""
+        catalogs = {}
+        for provider in cfg["providers"]:
+            if provider.get("type") == "fastchannels":
+                try:
+                    catalogs[provider["id"]] = (self.app.catalogs.get(provider["id"]) or {}).get("catalog") or {}
+                except ApiError:
+                    pass
+        return lazy("app.backups").fc_groups(cfg["providers"], catalogs)
 
     def _picked_catalogs(self, cfg):
         """{provider id: catalog} of the providers switched on, each cut down to its picked groups."""
@@ -6959,7 +6978,7 @@ class Handler(BaseHTTPRequestHandler):
         # Streams of the TV lineup's own country only ("USA-CA04487-X"); a stream with no country mark counts.
         found = backups.for_lineup(stations, catalogs, used=used, first=first,
                                    allowed={lineup["number_lineup"][:3].upper()},
-                                   progress=lambda n: job.__setitem__("done", n))
+                                   progress=lambda n: job.__setitem__("done", n), groups=self._fc_groups(cfg))
         streams = {(pid, str(s.get("stream_id"))): s for pid, cat in catalogs.items() for s in cat["streams"]}
         # Streams a refresh took away or renamed while the match ran are not saved.
         gone = {key for key in streams if key[1] not in ((self._catalog_or_none(key[0]) or {}).get("by_id") or {})}
@@ -7045,6 +7064,8 @@ class Handler(BaseHTTPRequestHandler):
             changes.append((cid, guide, streams, add))
         if len({c[0] for c in changes}) != len(changes):
             raise bad_request("a channel is listed twice")
+        # Read once, outside the save: the catalogs are not the config's.
+        fc = self._fc_groups(self.app.store.get()) if any(c[3] for c in changes) else {}
 
         def mutate(cfg):
             # Resulting-state guards for the whole batch (this route saves atomically): a
@@ -7074,6 +7095,12 @@ class Handler(BaseHTTPRequestHandler):
                     rank = {p["id"]: i for i, p in enumerate(cfg["providers"])}
                     channel["streams"] = lazy("app.backups").by_priority(
                         channel["streams"] + fresh, rank, {(r["provider"], str(r["stream_id"])) for r in fresh})
+                    # FastChannels' go by group, the channel's own, then the order of its Groups dialog: the ones
+                    # it had too (asked for: the own group's feed becomes the main one), in the places they hold.
+                    # A disabled one stays where it is.
+                    group_of = lambda r: not r.get("disabled") and fc.get((str(r["provider"]), str(r["stream_id"])))
+                    if any(group_of(r) for r in fresh):
+                        channel["streams"] = lazy("app.backups").own_group_first(channel["streams"], group_of)
             for cid, _guide, _streams, _add in changes:
                 channel = find_channel(cfg, cid)
                 (orig_clashes, orig_sent, before_games), had_enabled = baselines[cid]

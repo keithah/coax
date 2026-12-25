@@ -1407,6 +1407,36 @@ class OrderTests(ApiTestCase):
         self.assertEqual(status, 200, r)
         self.assertEqual(self.ids(), [(fc, "2709"), (iptv, "1")])
 
+    def test_apply_puts_the_channels_own_fastchannels_group_first(self):
+        from app.providers import catalog
+        fc, iptv = self.providers()
+        streams = ([{"stream_id": "f-acc", "name": "ACC Network", "group": "Fubo TV"},
+                    {"stream_id": "d-acc", "name": "ACC Network", "group": "DirecTV"},
+                    {"stream_id": "e-acc", "name": "ACC Network", "group": "ESPN"}]
+                   + [{"stream_id": "f%d" % i, "name": "Filler %d" % i, "group": "Fubo TV"} for i in range(4)]
+                   + [{"stream_id": "d%d" % i, "name": "Filler %d" % i, "group": "DirecTV"} for i in range(2)])
+        os.makedirs(os.path.dirname(catalog.cache_path(fc)), exist_ok=True)
+        with open(catalog.cache_path(fc), "w", encoding="utf-8") as f:
+            json.dump({"groups": ["DirecTV", "ESPN", "Fubo TV"], "streams": streams}, f)
+        self.store.update(lambda cfg: cfg["providers"][0].update(groups=["Fubo TV", "DirecTV", "ESPN"]))
+        cid = self.channel([{"provider": iptv, "stream_id": "1"}])
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [{"id": cid, "add_streams": [
+            {"provider": fc, "stream_id": sid} for sid in ("d-acc", "f-acc", "e-acc")]}]})
+        self.assertEqual(status, 200, r)
+        # ESPN is the smallest group with the channel; the others follow the order of the selected groups.
+        self.assertEqual(self.ids(), [(fc, "e-acc"), (fc, "f-acc"), (fc, "d-acc"), (iptv, "1")])
+        # A FastChannels stream the channel already had moves too, a disabled one and other providers' do not.
+        self.store.update(lambda cfg: cfg["channels"][0].update(streams=[
+            {"provider": fc, "stream_id": "d-acc", "disabled": True}, {"provider": fc, "stream_id": "f-acc"},
+            {"provider": iptv, "stream_id": "1"}]))
+        status, r, _ = self.request("POST", "/api/channels/apply", {"channels": [{"id": cid, "add_streams": [
+            {"provider": fc, "stream_id": "e-acc"}]}]})
+        self.assertEqual(status, 200, r)
+        self.assertEqual(self.ids(), [(fc, "d-acc"), (fc, "e-acc"), (fc, "f-acc"), (iptv, "1")])
+        # The Groups dialog lists the selected groups first, in that order.
+        status, r, _ = self.request("GET", "/api/providers/%s/groups" % fc)
+        self.assertEqual([g["name"] for g in r["groups"]], ["Fubo TV", "DirecTV", "ESPN"])
+
     def test_apply_appends_iptv_after_fc(self):
         fc, iptv = self.providers()
         cid = self.channel([{"provider": fc, "stream_id": "2709"}])

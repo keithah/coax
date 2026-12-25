@@ -270,5 +270,61 @@ class HandKeptLineupTests(unittest.TestCase):
         self.assertEqual(keys(backups.fill_iptv(no_fc, providers, "ESPN", have=["tps"])), [("pia", "4")])
 
 
+class GroupOrderTests(unittest.TestCase):
+    # A FastChannels provider: "ESPN" is the network's own service, the other two are TV services.
+    FC = {"id": "fc", "type": "fastchannels", "groups": ["DirecTV", "Fubo TV", "ESPN"]}
+    CATALOG = {"streams": (
+        [{"stream_id": "f-acc", "name": "ACC Network", "group": "Fubo TV"},
+         {"stream_id": "d-acc", "name": "ACC Network", "group": "DirecTV"},
+         {"stream_id": "f-cat", "name": "Cat Courtroom", "group": "Fubo TV"},
+         {"stream_id": "d-cat", "name": "Cat Courtroom", "group": "DirecTV"},
+         {"stream_id": "e-acc", "name": "ACC Network", "group": "ESPN"},
+         {"stream_id": "e-espn", "name": "ESPN", "group": "ESPN"}]
+        + [{"stream_id": "f%d" % i, "name": "Filler %d" % i, "group": "Fubo TV"} for i in range(5)]
+        + [{"stream_id": "d%d" % i, "name": "Filler %d" % i, "group": "DirecTV"} for i in range(3)])}
+
+    def order(self, *refs):
+        groups = backups.fc_groups([self.FC, {"id": "ip", "type": "xtream", "groups": ["News"]}], {"fc": self.CATALOG})
+        refs = [{"provider": p, "stream_id": s} for p, s in refs]
+        return keys(backups.own_group_first(refs, lambda r: groups.get((r["provider"], r["stream_id"]))))
+
+    def test_own_group_then_the_users_order(self):
+        # ESPN is last in the user's order and still first: it is the smallest group with the channel.
+        self.assertEqual(self.order(("fc", "f-acc"), ("fc", "e-acc"), ("fc", "d-acc")),
+                         [("fc", "e-acc"), ("fc", "d-acc"), ("fc", "f-acc")])
+
+    def test_other_providers_keep_their_places(self):
+        self.assertEqual(self.order(("ip", "1"), ("fc", "f-acc"), ("ip", "2"), ("fc", "e-acc")),
+                         [("ip", "1"), ("fc", "e-acc"), ("ip", "2"), ("fc", "f-acc")])
+        self.assertEqual(self.order(("ip", "1"), ("ip", "2")), [("ip", "1"), ("ip", "2")])
+
+    def test_groups_of_one_size_follow_the_users_order(self):
+        fc = dict(self.FC, groups=["Fubo TV", "DirecTV"])
+        catalog = {"streams": [s for s in self.CATALOG["streams"] if s["stream_id"] in ("f-cat", "d-cat")]}
+        groups = backups.fc_groups([fc], {"fc": catalog})
+        refs = [{"provider": "fc", "stream_id": s} for s in ("d-cat", "f-cat")]
+        self.assertEqual(keys(backups.own_group_first(refs, lambda r: groups.get((r["provider"], r["stream_id"])))),
+                         [("fc", "f-cat"), ("fc", "d-cat")])
+
+    def test_for_lineup_puts_the_own_group_first(self):
+        station = {"number": "70", "name": "ACC Network", "ids": [("111", "")]}
+        catalogs = {"fc": self.CATALOG}
+        plain = backups.for_lineup([station], catalogs, first=["fc"])
+        self.assertEqual(plain[0]["sure"][0]["stream_id"], "f-acc")     # without the groups: the catalog's order
+        found = backups.for_lineup([station], catalogs, first=["fc"], groups=backups.fc_groups([self.FC], catalogs))
+        self.assertEqual([s["stream_id"] for s in found[0]["sure"]], ["e-acc", "d-acc", "f-acc"])
+
+    def test_a_doubtful_match_in_a_small_group_is_not_the_own_group(self):
+        # "ACC Network Extra" alone in a one-stream group: no sure match, so it never leads the sure ones.
+        catalog = {"streams": [{"stream_id": "x-acc", "name": "ACC Network Extra", "group": "Tiny"}]
+                   + self.CATALOG["streams"]}
+        fc = dict(self.FC, groups=["Tiny"] + self.FC["groups"])
+        station = {"number": "70", "name": "ACC Network", "ids": [("111", "")]}
+        found = backups.for_lineup([station], {"fc": catalog}, first=["fc"],
+                                   groups=backups.fc_groups([fc], {"fc": catalog}))
+        self.assertEqual([s["stream_id"] for s in found[0]["sure"]], ["e-acc", "d-acc", "f-acc"])
+        self.assertNotIn("x-acc", [s["stream_id"] for s in found[0]["sure"]])
+
+
 if __name__ == "__main__":
     unittest.main()
