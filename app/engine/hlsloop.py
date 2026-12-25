@@ -1571,6 +1571,7 @@ bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
 gone_streak = 0
+cold_n = 0   # handoffs before this tune's first video; never reset, since after video there are none
 e0 = None
 gap = xgap
 fresh = mono()
@@ -2419,8 +2420,11 @@ while not gone():
             handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
-                if c == 410 and gone_streak > 1:
-                    time.sleep(min(gone_streak - 1, 5))
+                # The same for streams whose probe answers but whose playlist does not, before the first video.
+                cold_n += bool(nf)
+                n = gone_streak if c == 410 else cold_n if nf else 0
+                if n > 1:
+                    time.sleep(min(n - 1, 5))
                 err = 0
                 e0 = None
                 continue

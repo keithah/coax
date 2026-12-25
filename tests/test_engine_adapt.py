@@ -505,7 +505,7 @@ class GoneTest(unittest.TestCase):
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, COLDT=10, SEGSTORE="", cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, COLDT=10, SEGSTORE="", cold_n=0, cold_empty=lambda *args: False)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -540,13 +540,20 @@ class GoneTest(unittest.TestCase):
             handoff = Mock()
             ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
                       stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
-                      log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_empty=lambda *args: False, **consts)
+                      log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_n=0, cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)
             return handoff, ns
 
         handoff, ns = run(False)
         handoff.assert_called_once_with("HTTP 404 Not Found")
         ns["time"].sleep.assert_not_called()
+        # A stream whose probe answers but whose playlist is 404 too: the next switches are paced, like 410's
+        # (two such streams would otherwise trade places with no wait at all; CodeRabbit review, PR #88).
+        exec(compile(test, "hlsloop", "exec"), ns)
+        ns["time"].sleep.assert_called_once_with(1)
+        exec(compile(test, "hlsloop", "exec"), ns)
+        ns["time"].sleep.assert_called_with(2)
+        self.assertEqual(handoff.call_count, 3)
         # After video, a 404 is a hiccup the reserve covers: the usual clock decides.
         handoff, ns = run(True)
         handoff.assert_not_called()
