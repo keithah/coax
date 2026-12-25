@@ -255,7 +255,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     channel:  a coax channel dict (name, streams: [{provider, stream_id}], optional guide.xmltv_id).
     catalogs: {provider_id: catalog} as cached by app.providers.catalog
               ({"groups": [...], "streams": [{"stream_id", "name", "group", "tvg_id", ...}]}).
-    Returns at most `limit` dicts {provider, stream_id, name, score, reason, sure}; streams already on the
+    Returns at most `limit` dicts {provider, stream_id, name, group, score, reason, sure}; streams already on the
     channel are left out.
     """
     channel = channel or {}
@@ -266,7 +266,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
                 continue
             name = s.get("name") or ""
             key = (str(provider_id), str(s["stream_id"]))
-            st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
+            st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1], "group": s.get("group") or "",
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
                   "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
             if st["_fast"]:
@@ -312,7 +312,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     taken |= {st["id"] for st, _, _, _ in by_call}
     found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
-                "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
+                "group": st["group"], "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
                for st, why, sure, best in found]
     results.sort(key=lambda r: -r["score"])   # stable: keeps find_backups order on ties
     return results[:max(0, int(limit))]

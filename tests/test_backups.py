@@ -70,7 +70,8 @@ class SuggestTests(unittest.TestCase):
         top = out[0]
         self.assertEqual(top["reason"], "same name")
         self.assertTrue(top["sure"])
-        self.assertEqual(set(top), {"provider", "stream_id", "name", "score", "reason", "sure"})
+        self.assertEqual(set(top), {"provider", "stream_id", "name", "group", "score", "reason", "sure"})
+        self.assertEqual(top["group"], "News")
 
     def test_quality_and_filler_words_ignored(self):
         out = backups.suggest(channel("Fox News", ("p1", "2")), CATALOGS)
