@@ -222,6 +222,113 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual((entry["user"], entry["channel"]), ("local", "Raccoon Network HD"))
 
 
+class ClientPageTests(ApiTestCase):
+    """/tv/ serves the folder tv of the data folder to anybody, and nothing else of the data folder."""
+    raw, start_tunnel = AuthServerTests.raw, AuthServerTests.start_tunnel
+
+    def setUp(self):
+        super().setUp()
+        self.tunnel = None
+        self.addCleanup(lambda: self.tunnel and (self.tunnel.shutdown(), self.tunnel.server_close()))
+        self.app.users.add("Keith", "s3cret-pass")
+        self.folder = os.path.join(self.dir, "tv")
+        self.put("users-copy.json", "SECRET")
+        for name, text in (("index.html", "<p>page"), ("app/main.js", "main"), ("vendor/x.js", "x"), ("sound.wasm", "\0asm"),
+                           (".hidden", "SECRET"), (".git/config", "SECRET")):
+            self.put("tv/" + name, text)
+
+    def put(self, name, text):
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as handle:
+            handle.write(text)
+
+    def places(self):
+        """Every way in without a sign-in: (name, port), each with its rules in force."""
+        yield "home", self.port
+        self.store.update(lambda cfg: cfg.update(access={"require_signin_at_home": True}))
+        yield "home with sign-in", self.port
+        with remote():
+            yield "remote", self.port
+        yield "tunnel", self.start_tunnel()
+
+    def test_open_everywhere(self):
+        for place, port in self.places():
+            with self.subTest(place):
+                status, body, res = self.raw("GET", "/tv?x=1", port=port)
+                self.assertEqual((status, body, res.getheader("Location")), (302, b"", "/tv/"))
+                self.assertEqual(self.raw("HEAD", "/tv", port=port)[0], 302)
+                for path, body, kind in (("/tv/", b"<p>page", "text/html; charset=utf-8"),
+                                         ("/tv/?x=1", b"<p>page", "text/html; charset=utf-8"),
+                                         ("/tv/index.html", b"<p>page", "text/html; charset=utf-8"),
+                                         ("/tv/app/main.js", b"main", "text/javascript; charset=utf-8"),
+                                         ("/tv/sound.wasm", b"\0asm", "application/wasm")):
+                    status, got, res = self.raw("GET", path, port=port)
+                    self.assertEqual((status, got, res.getheader("Content-Type")), (200, body, kind), path)
+                    status, got, head = self.raw("HEAD", path, port=port)
+                    self.assertEqual((status, got, head.getheader("Content-Length")), (200, b"", str(len(body))), path)
+                self.assertEqual(self.raw("POST", "/tv/", {}, port=port)[0], 405)
+                self.assertEqual(self.raw("POST", "/tv", {}, port=port)[0], 405)
+
+    def test_the_headers_of_coaxs_own_pages(self):
+        for path, frame in (("/tv/", "DENY"), ("/tv/app/main.js", None), ("/tv/vendor/x.js", None)):
+            res = self.raw("GET", path)[2]
+            tag = res.getheader("ETag")
+            self.assertEqual((res.getheader("Cache-Control"), res.getheader("X-Content-Type-Options"),
+                              res.getheader("X-Frame-Options")), ("no-cache", "nosniff", frame), path)
+            status, body, again = self.raw("GET", path, headers={"If-None-Match": tag})
+            self.assertEqual((status, body, again.getheader("ETag")), (304, b"", tag), path)
+        self.assertEqual(self.raw("GET", "/vendor/fonts/InterVariable.woff2")[2].getheader("Cache-Control"), "public, max-age=604800")
+
+    def test_nothing_but_the_folders_files(self):
+        os.symlink(os.path.join(self.dir, "config.json"), os.path.join(self.folder, "link.json"))
+        os.symlink(self.dir, os.path.join(self.folder, "up"))
+        os.symlink("app/main.js", os.path.join(self.folder, "inside.js"))
+        self.put("tv-old/x.txt", "SECRET")   # a name that begins like the folder's
+        os.symlink("../tv-old", os.path.join(self.folder, "old"))
+        os.mkfifo(os.path.join(self.folder, "pipe"))
+        paths = ("/tv/../config.json", "/tv/%2e%2e/users.json", "/tv/..%2fusers.json", "/tv/%2e%2e%2fusers-copy.json",
+                 "/tv/app/../../users-copy.json", "/tv/../index.html", "/tv/app/..", "/tv/..", "/tv/../tv/index.html",
+                 "/tv/%252e%252e/users.json", "/tv/../api/config", "/tv/../login.html", "/tv//../users-copy.json",
+                 "/tv/link.json", "/tv/up/users.json", "/tv/old/x.txt", "/tv/pipe", "/tv/app", "/tv/app/", "/tv/nope.js",
+                 "/tv/.hidden", "/tv/%2ehidden", "/tv/.git/config", "/tv/index.html%00", "/tv/%00", "/tv/" + "a" * 300,
+                 "/tv/" + self.dir + "/users.json", "/tv/%2f" + self.dir[1:] + "/users.json")
+        for place, port in self.places():
+            with self.subTest(place):
+                for path in paths:
+                    for method in ("GET", "HEAD"):
+                        self.assertEqual(self.raw(method, path, port=port)[:2], (404, b"not found\n" if method == "GET" else b""), path)
+                self.assertEqual(self.raw("GET", "/tv/inside.js", port=port)[1], b"main")
+
+    def test_the_folder_may_be_a_link(self):
+        """The owner can switch versions with one, but not open the data folder itself."""
+        os.rename(self.folder, os.path.join(self.dir, "tv-2"))
+        os.symlink("tv-2", self.folder)
+        self.assertEqual(self.raw("GET", "/tv/")[:2], (200, b"<p>page"))
+        self.assertEqual(self.raw("GET", "/tv/../users-copy.json")[0], 404)
+        for target in (".", self.dir, os.path.dirname(self.dir), "/"):
+            os.remove(self.folder)
+            os.symlink(target, self.folder)
+            for path in ("/tv", "/tv/users-copy.json", "/tv" + os.path.realpath(self.dir) + "/users-copy.json",
+                         "/tv/%s/users-copy.json" % os.path.basename(self.dir)):
+                self.assertEqual(self.raw("GET", path)[0], 404, (target, path))
+
+    def test_without_the_folder(self):
+        os.rename(self.folder, os.path.join(self.dir, "gone"))
+        for place, port in self.places():
+            for path in ("/tv", "/tv/", "/tv/index.html"):
+                self.assertEqual(self.raw("GET", path, port=port)[0], 404, (place, path))
+
+    def test_every_other_address_answers_as_before(self):
+        self.assertEqual(self.raw("GET", "/brand/../index.html")[0], 200)
+        with remote():
+            for path in ("/tvx", "/tv.html", "/TV/", "/x/../tv/", "/%74v/", "/brand/"):
+                self.assertEqual(self.raw("GET", path)[0], 302, path)
+                self.assertIn("/login.html?next=", self.raw("GET", path)[2].getheader("Location"))
+            self.assertEqual(self.raw("GET", "/api/config")[0], 401)
+            self.assertEqual(self.raw("GET", "/brand/../tv/index.html")[0], 404)   # looked for among coax's own files
+
+
 class ReviewFixTests(AuthServerTests):
     def test_static_prefix_cannot_climb_out(self):
         with remote():

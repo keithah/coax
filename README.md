@@ -3324,6 +3324,14 @@ one out; something it is playing may go on until it is stopped. Changing an acco
 it, signs out its devices too. A device not used for 180 days has to sign in again; it
 leaves the list the next time coax starts.
 
+**A client page in the browser.** coax can also serve a client that is a web page, so a TV or computer needs only its
+browser. coax comes with none. Put the page's files into a folder named `tv` in coax's data folder, with an `index.html`
+at its top, and open `/tv` on coax's address. To update it, replace the folder; to remove it, delete the folder. `tv` may also
+be a link to another folder that coax can read, for example to switch between two versions. Backups do not include it.
+The page's files open without a sign-in, also from outside your home, so keep nothing private in that folder. What the
+page then asks coax for needs the same sign-in as in any app. A page there runs on coax's own address, where a browser may
+be signed in to coax as an admin, so use only one you trust.
+
 **How channels play.** A channel plays through coax like a Channels DVR tune, on one of your provider lines, with the
 reserve and recovery. It goes out as MPEG-TS, or as HLS when a lineup serves it that way (see
 [HLS or MPEG-TS](#hls-or-mpeg-ts)); an app that only plays HLS cannot play the others. The Base URL in Settings must be
@@ -3625,7 +3633,8 @@ one account first):
   permission it shows the record to add by hand. A restore from a backup never changes the tunnel settings.
 
 The token and the tunnel's own secret are kept in the config, masked in the UI and in logs. The tunnel reaches
-coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it signs in (an IPTV
+coax on port 7781 inside the container, which listens on 127.0.0.1 only: every request on it, except for
+the sign-in page and the files of a [client page](#client-apps), signs in (an IPTV
 app's Xtream Codes requests with an app password instead), wherever it comes from, and coax reads the visitor's address from the `CF-Connecting-IP` header there, and only there, for the
 Status page and the audit. With the Gluetun compose file the tunnel's connection goes through the VPN, so remote
 access is down while the VPN is.

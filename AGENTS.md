@@ -177,7 +177,7 @@ already run the guide refresh. An events-only rewrite cannot restore ordinary pr
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (a client page the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -1134,7 +1134,10 @@ Stream ids, URLs and credentials never reach the browser.
   on a `/stream` address is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
-  brand, `/healthz`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+  brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+- `/tv/` (`_serve_page`) serves a client page the owner put into `<data folder>/tv`, to anybody; coax ships none, and without
+  the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
+  that leads out are 404. The folder itself may be a link (to switch versions), but not to the data folder or one above it.
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
   `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a

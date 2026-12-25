@@ -68,10 +68,11 @@ ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000,
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
-# What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
+# What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
+# a client page the owner put into the data folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
-OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
@@ -106,6 +107,7 @@ MIME_TYPES = {
     ".otf": "font/otf",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
 }
 
 
@@ -1818,6 +1820,8 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
+                if path.startswith("/tv/"):   # it leads out of the page's folder: there is nothing to sign in for
+                    raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
@@ -1872,7 +1876,8 @@ class Handler(BaseHTTPRequestHandler):
             if is_api or path.startswith("/internal/"):
                 raise not_found("no such API route: %s %s" % (method, path))
             if method in ("GET", "HEAD"):
-                return self._serve_static(path, head_only=(method == "HEAD"))
+                serve = self._serve_page if path == "/tv" or path.startswith("/tv/") else self._serve_static
+                return serve(path, head_only=(method == "HEAD"))
             raise ApiError(405, "method not allowed")
         except ApiError as exc:
             if exc.data and is_api:
@@ -1996,14 +2001,26 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     # -- static files
-    def _serve_static(self, path, head_only=False):
+    def _serve_page(self, path, head_only=False):
+        """/tv/: a client page the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
+        data = os.path.realpath(self.app.store.data_dir)
+        root = os.path.realpath(os.path.join(data, "tv"))
+        # The folder may be a link, to switch versions with, but not to the data folder or one above it.
+        if any(part.startswith(".") for part in urllib.parse.unquote(path).split("/")) or not os.path.isdir(root) \
+                or os.path.commonpath([root, data]) == root:
+            raise ApiError(404, "not found")
+        if path == "/tv":
+            return self._send_bytes(302, b"", "text/plain", {"Location": "/tv/", "Cache-Control": "no-store"})
+        self._serve_static(path[len("/tv"):], head_only, root)
+
+    def _serve_static(self, path, head_only=False, root=WEB_DIR):
         if path in ("", "/"):
             path = "/index.html"
         relative = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
         if relative.startswith("..") or "\x00" in relative:
             raise ApiError(404, "not found")
-        full = os.path.realpath(os.path.join(WEB_DIR, relative))
-        root = os.path.realpath(WEB_DIR)
+        own, root = root == WEB_DIR, os.path.realpath(root)
+        full = os.path.realpath(os.path.join(root, relative))
         if not (full == root or full.startswith(root + os.sep)) or not os.path.isfile(full):
             raise ApiError(404, "not found")
         stat = os.stat(full)
@@ -2012,7 +2029,7 @@ class Handler(BaseHTTPRequestHandler):
         content_type = MIME_TYPES.get(ext, "application/octet-stream")
         if relative == "index.html" or ext == ".html":
             cache = "no-cache"
-        elif relative.startswith("vendor/"):
+        elif own and relative.startswith("vendor/"):
             cache = "public, max-age=604800"
         else:
             cache = "no-cache"   # revalidated with the ETag; cheap and never stale after an upgrade
