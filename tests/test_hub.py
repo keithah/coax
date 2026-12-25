@@ -1111,6 +1111,27 @@ class RankedFailoverTest(unittest.TestCase):
         self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/a", "fake://p1/l1/c", "fake://p1/l1/b"])
         s.close()
 
+    def test_streams_of_the_playing_streams_group_are_tried_after_the_others(self):
+        # DAZN UK 08 answered 404 and the next try was DAZN UK 09, dead too, beside a working DAZN CA (Dec 25, 2026).
+        cfg = config([provider("p1", 0)], [channel(1, [("p1", sid) for sid in "abcde"])])
+        cfg["channels"][0]["streams"][1]["group"] = "UK | Events"   # the ref's own group is enough
+        catalog = {"a": {"group": "UK | Events"}, "c": {"group": "CA | Events"}, "d": {"group": "CA | Events"}}
+        hub, _ = make(cfg)
+
+        class Health:
+            def is_blocked(self, ch, key):
+                return False
+
+            def rank(self, ch, key):
+                return (0, {"a": 0.0, "b": -9.0, "c": 1.0, "d": 2.0, "e": 3.0}[key[1]])   # b scores best
+        hub.health = Health()
+        with mock.patch("app.providers.catalog.find_stream", side_effect=lambda pid, sid: catalog.get(sid)):
+            s = hub.open("uuid-1", "ip", "ua")
+            self.addCleanup(s.close)
+            self.assertEqual(s.stream_id, "a")
+            # e has no group anywhere: never anyone's sibling
+            self.assertEqual(hub.backup_urls(1), ["fake://p1/l1/%s" % x for x in "acdeb"])
+
     def test_provider_preference_survives_the_health_sort(self):
         # The health score decides within a provider type; across types the preference
         # (HDHomeRun > FastChannels > IPTV) still decides the failover order.

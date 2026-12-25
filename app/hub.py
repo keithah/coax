@@ -272,6 +272,17 @@ def _is_uhd(provider_id, stream):
         return False
 
 
+def _group(provider_id, stream):
+    """The stream's provider group: the ref's own, else the catalog's. "" when neither says (fail-soft)."""
+    try:
+        if stream.get("group"):
+            return str(stream["group"])
+        from app.providers import catalog
+        return str((catalog.find_stream(provider_id, stream.get("stream_id")) or {}).get("group") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def _provider_rank(provider):
     """Feed preference by provider type: HDHomeRun tuners first, then FastChannels (the DRM
     bridge path — most reliable and the only one carrying subtitle renditions), then IPTV
@@ -2256,6 +2267,7 @@ class Hub:
         snap = list(self._candidates(channel_cfg, providers))
         ts = {}   # outside the lock: the format may need a catalog lookup
         uhd = set()
+        grp = {}  # (provider, group) per stream: what a stream of the same source shares with the playing one
         for stream, provider in snap:
             try:
                 from app.providers import stream_format
@@ -2266,6 +2278,7 @@ class Hub:
             ts[key] = str(fmt).lower() == "ts"
             if _is_uhd(provider.get("id"), stream):
                 uhd.add(key)
+            grp[key] = (key[0], _group(provider.get("id"), stream))
         plan = []
         with self._lock:
             mine = [s for s in self._sessions if str(s.channel_id) == str(channel_id)]
@@ -2299,11 +2312,16 @@ class Hub:
                 cands = [sp for sp in cands if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing]
             # Failover order: a stream that just failed is last, then by provider type (HDHomeRun >
             # FastChannels > IPTV), then by score within the type. The playing stream stays first so
-            # the engine knows where it is; the engine tries the rest in this order.
+            # the engine knows where it is; the engine tries the rest in this order. Within a provider type the
+            # streams of the playing stream's own group (same provider) go after the others, whatever their
+            # score: one source's feeds tend to fail together (DAZN UK 08 and 09 dead beside a working DAZN CA).
             if self.health is not None:
+                here = grp.get(playing)
+                kin = lambda sp: bool(here and here[1]) and \
+                    grp.get((str(sp[1].get("id")), str(sp[0].get("stream_id")))) == here   # noqa: E731
                 cands.sort(key=lambda sp: (0 if (str(sp[1].get("id")), str(sp[0].get("stream_id"))) == playing else 1,
                                            self._is_bad(sp[1].get("id"), sp[0].get("stream_id")),
-                                           _provider_rank(sp[1]), self._rank(channel_id, sp)))
+                                           _provider_rank(sp[1]), kin(sp), self._rank(channel_id, sp)))
             own_ts = str(getattr(own, "fmt", "") or "").lower() == "ts"
             for stream, provider in cands:
                 if not provider.get("enabled", True):
