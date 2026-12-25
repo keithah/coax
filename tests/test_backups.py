@@ -303,6 +303,16 @@ class GroupOrderTests(unittest.TestCase):
         self.assertEqual(self.order(("fc", "d-acc"), ("fc", "e-acc"), ("fc", "f-acc"), ("fc", "e-espn")),
                          [("fc", "e-acc"), ("fc", "e-espn"), ("fc", "d-acc"), ("fc", "f-acc")])
 
+    def test_a_stream_fastchannels_cannot_play_is_never_moved(self):
+        catalog = {"streams": [dict(s, fc_state="DRM") if s["stream_id"] == "e-acc" else s
+                               for s in self.CATALOG["streams"]]}
+        groups = backups.fc_groups([self.FC], {"fc": catalog})
+        self.assertNotIn(("fc", "e-acc"), groups)
+        self.assertEqual(groups[("fc", "e-espn")][1], 2)      # it still counts in its group's size
+        refs = [{"provider": "fc", "stream_id": s} for s in ("f-acc", "e-acc", "d-acc")]
+        self.assertEqual(keys(backups.own_group_first(refs, lambda r: groups.get((r["provider"], r["stream_id"])))),
+                         [("fc", "d-acc"), ("fc", "e-acc"), ("fc", "f-acc")])
+
     def test_groups_of_one_size_follow_the_users_order(self):
         fc = dict(self.FC, groups=["Fubo TV", "DirecTV"])
         catalog = {"streams": [s for s in self.CATALOG["streams"] if s["stream_id"] in ("f-cat", "d-cat")]}

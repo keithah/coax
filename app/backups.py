@@ -236,7 +236,8 @@ def by_priority(streams, rank, added):
 
 def fc_groups(providers, catalogs):
     """{(provider id, stream id): (provider id, streams in its group, the group's place among the provider's selected
-    groups)} for the streams of the FastChannels providers. catalogs: {provider id: catalog}, the whole catalogs."""
+    groups)} for the streams of the FastChannels providers. catalogs: {provider id: catalog}, the whole catalogs. A
+    stream FastChannels says cannot play ("fc_state") counts in its group and is left out: it is never moved."""
     out = {}
     for p in providers:
         if p.get("type") != "fastchannels":
@@ -246,6 +247,8 @@ def fc_groups(providers, catalogs):
         sizes = collections.Counter(s.get("group") or "" for s in streams)
         place = {g: i for i, g in enumerate(p.get("groups") or [])}
         for s in streams:
+            if s.get("fc_state"):
+                continue
             group = s.get("group") or ""
             out[(pid, str(s.get("stream_id")))] = (pid, sizes[group], place.get(group, len(place)))
     return out
