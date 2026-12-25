@@ -67,7 +67,7 @@ REQUEST_TIMEOUT = 30
 ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
+TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # a client page the owner put into the data folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
@@ -2451,9 +2451,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
     def h_client_drm_manifest(self, uid, system):
-        channel, provider, _entry, found = self._drm_source(uid, system)
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
+        channel, provider, _entry, found = self._drm_source(uid, system)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:

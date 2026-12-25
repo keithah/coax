@@ -88,6 +88,7 @@ class RelayTests(RelayCase):
     def test_another_form_of_the_manifest_is_refused(self):
         for value in ("", "xml", "JSON"):
             self.assertStep(self.drm("/3/fairplay/manifest?as=" + value), 400, "as can only be json")
+            self.assertStep(self.drm("/99/fairplay/manifest?as=" + value), 400, "as can only be json")
         self.assertEqual((self.fake.requests, self.rows()), ([], []))
 
     def test_kodi_at_home_without_an_account(self):
