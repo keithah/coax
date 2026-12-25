@@ -505,7 +505,7 @@ class GoneTest(unittest.TestCase):
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, COLDT=10, cold_empty=lambda *args: False)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -532,14 +532,15 @@ class GoneTest(unittest.TestCase):
         handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
         test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
         test.body[0].body[0].handlers = [handler]
-        failure = OSError("404 Client Error: Not Found")
-        failure.response = SimpleNamespace(status_code=404, headers={})
+        failure = OSError("HTTP error")
+        consts = extract("hlsloop", {"BUSY", "COLDT"}, {})
 
-        def run(sent):
+        def run(sent, status=404, e0=None):
+            failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
             handoff = Mock()
-            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=None, got=1, err=0,
-                      stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, BUSY=(), time=Mock(),
-                      log=Mock(), inc=Mock(), SV=[sent], cold_empty=lambda *args: False)
+            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
+                      stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
+                      log=Mock(), inc=Mock(), SV=[sent], cold_empty=lambda *args: False, **consts)
             exec(compile(test, "hlsloop", "exec"), ns)
             return handoff, ns
 
@@ -549,6 +550,16 @@ class GoneTest(unittest.TestCase):
         # After video, a 404 is a hiccup the reserve covers: the usual clock decides.
         handoff, ns = run(True)
         handoff.assert_not_called()
+        # Any other HTTP error before the first video: a short run of it, not the whole clock.
+        late = 1 - consts["COLDT"] - 1          # the first error was just over COLDT ago
+        self.assertEqual(consts["COLDT"], 10.0)
+        run(False, 500)[0].assert_not_called()                 # the first one is retried
+        run(False, 500, late)[0].assert_called_once_with("feed unreachable for 11s")
+        run(False, 403, late)[0].assert_called_once()
+        run(True, 500, late)[0].assert_not_called()            # after video: the usual clock
+        # The line's own answers say nothing about the stream, and neither does no answer at all.
+        for status in (429, 503, 509, 407, 0):
+            run(False, status, late)[0].assert_not_called()
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
