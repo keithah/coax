@@ -133,8 +133,12 @@ class PanelServer(ThreadingHTTPServer):
 
 
 class Player:
-    def __init__(self, port, rng):
-        self.sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+    def __init__(self, port, rng, small=False):
+        self.sock = socket.socket()
+        self.sock.settimeout(30)
+        if small:   # macOS can grow the buffers until a piece left unread lies in them whole, where only Linux can see it
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)   # before it connects, or it may be too late
+        self.sock.connect(("127.0.0.1", port))
         self.sock.sendall(("GET /vod/p1/e/77.mkv HTTP/1.1\r\nHost: x\r\nRange: %s\r\nUser-Agent: test-player\r\n\r\n"
                            % rng).encode())
         head = b""
@@ -330,7 +334,7 @@ class LifecycleTest(unittest.TestCase):
     def test_a_seek_during_a_silence_past_a_piece_left_open_does_not_wait_either(self):
         # A player that reads in pieces and leaves the old one open, unread (Native Player), then seeks.
         self.panel.silent_after = 4 * MB
-        old = Player(self.port, "bytes=0-%d" % (20 * MB - 1))
+        old = Player(self.port, "bytes=0-%d" % (20 * MB - 1), small=True)
         old.read(64 * 1024)   # ...and takes no more of it
         time.sleep(2.0)
         began = time.monotonic()
@@ -393,7 +397,7 @@ class LifecycleTest(unittest.TestCase):
 
     def test_a_provider_silent_everywhere_is_not_reconnected_to_over_and_over(self):
         self.panel.silent_after = 4 * MB
-        old = Player(self.port, "bytes=0-%d" % (20 * MB - 1))
+        old = Player(self.port, "bytes=0-%d" % (20 * MB - 1), small=True)
         old.read(64 * 1024)   # a piece left open, unread
         time.sleep(2.0)
         self.panel.all_late = 5.0
