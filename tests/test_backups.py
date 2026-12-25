@@ -298,6 +298,11 @@ class GroupOrderTests(unittest.TestCase):
                          [("ip", "1"), ("fc", "e-acc"), ("ip", "2"), ("fc", "f-acc")])
         self.assertEqual(self.order(("ip", "1"), ("ip", "2")), [("ip", "1"), ("ip", "2")])
 
+    def test_every_stream_of_the_own_group_goes_first(self):
+        # ESPN has the channel twice: both go ahead of DirecTV, which is first in the user's order.
+        self.assertEqual(self.order(("fc", "d-acc"), ("fc", "e-acc"), ("fc", "f-acc"), ("fc", "e-espn")),
+                         [("fc", "e-acc"), ("fc", "e-espn"), ("fc", "d-acc"), ("fc", "f-acc")])
+
     def test_groups_of_one_size_follow_the_users_order(self):
         fc = dict(self.FC, groups=["Fubo TV", "DirecTV"])
         catalog = {"streams": [s for s in self.CATALOG["streams"] if s["stream_id"] in ("f-cat", "d-cat")]}

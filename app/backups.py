@@ -263,9 +263,8 @@ def own_group_first(items, info):
         if found:
             held[found[0]].append((found[1:], i, item))
     for group in held.values():
-        own = min(group, key=lambda h: h[0])
-        rest = sorted((h for h in group if h is not own), key=lambda h: h[0][1])
-        for (_, i, _), (_, _, item) in zip(group, [own] + rest):
+        own = min(h[0] for h in group)   # every stream of that group: a group can have the channel twice
+        for (_, i, _), (_, _, item) in zip(group, sorted(group, key=lambda h: (h[0] != own, h[0][1]))):
             out[i] = item
     return out
 
