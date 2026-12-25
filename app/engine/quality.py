@@ -32,8 +32,9 @@ def listen(changes):
     os.dup2(null, 0)
 
     def read():
-        while data := os.read(fd, 1024):
-            changes.extend(filter(None, map(parse, data.decode("ascii", "replace").split())))
+        with open(fd, "rb") as lines:      # whole lines: half of "0:5000" is a limit too
+            for line in lines:
+                changes.extend(filter(None, [parse(line.decode("ascii", "replace"))]))
     threading.Thread(target=read, daemon=True).start()
 
 

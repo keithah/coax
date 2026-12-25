@@ -150,6 +150,13 @@ class ChangedLimitTest(unittest.TestCase):
                              cwd=str(ENGINE_DIR), timeout=20).stdout
         self.assertEqual(out.split("\n")[:2], ["0", "[(720, 0), (0, 900)]"])
 
+    def test_half_a_line_is_no_limit(self):
+        code = ("import os, quality, time; r, w = os.pipe(); os.dup2(r, 0); got = []; quality.listen(got);"
+                "os.write(w, b'720:0\\n' * 170 + b'0:50'); time.sleep(0.3); n = len(got);"
+                "os.write(w, b'00\\n'); time.sleep(0.3); print(n, got[n:])")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=str(ENGINE_DIR), timeout=20)
+        self.assertEqual(out.stdout, "170 [(0, 5000)]\n", out.stderr)
+
     def test_the_viewer_keeps_its_place(self):
         top, low = quality.steps((0, 8000), 1080, 59.94, "6M", False), quality.steps((0, 2000), 1080, 59.94, "6M", False)
         self.assertEqual(quality.Viewer(low).moved(top).step, 0)            # at its best, so at the new best
