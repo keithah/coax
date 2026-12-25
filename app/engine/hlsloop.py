@@ -2407,8 +2407,11 @@ while not gone():
             # Two live playlists can both point at expired segments. Only delivered media
             # clears this backoff, since a successful playlist probe proves no video.
             gone_streak += 1
-        if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
+        # A 404 before this tune's first video is a stream that is not there: no reserve and no viewer's place
+        # to keep, so no waiting out the clock (41 s of keepalive beside a working backup, Dec 25, 2026).
+        nf = c == 404 and not SV[0]
+        if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
                 if c == 410 and gone_streak > 1:

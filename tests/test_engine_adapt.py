@@ -523,6 +523,33 @@ class GoneTest(unittest.TestCase):
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(0.2)
 
+    def test_not_found_before_the_first_video_hands_off_at_once(self):
+        # A playlist answering 404 at the tune waited out the 30 s no-video clock (41 s of keepalive, Dec 25, 2026).
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        loop = next(n for n in reversed(ast.parse(engine_source("hlsloop")).body) if isinstance(n, ast.While))
+        handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+        test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+        test.body[0].body[0].handlers = [handler]
+        failure = OSError("404 Client Error: Not Found")
+        failure.response = SimpleNamespace(status_code=404, headers={})
+
+        def run(sent):
+            handoff = Mock()
+            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=None, got=1, err=0,
+                      stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, BUSY=(), time=Mock(),
+                      log=Mock(), inc=Mock(), SV=[sent], cold_empty=lambda *args: False)
+            exec(compile(test, "hlsloop", "exec"), ns)
+            return handoff, ns
+
+        handoff, ns = run(False)
+        handoff.assert_called_once_with("HTTP 404 Not Found")
+        ns["time"].sleep.assert_not_called()
+        # After video, a 404 is a hiccup the reserve covers: the usual clock decides.
+        handoff, ns = run(True)
+        handoff.assert_not_called()
+
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
