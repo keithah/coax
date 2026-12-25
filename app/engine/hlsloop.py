@@ -176,6 +176,7 @@ RBT = 45.0
 skf = False
 rstk = False
 DEADT = 60.0
+COLDT = 10.0    # an HTTP error that lasts this long before the tune's first video hands off (no reserve to wait on)
 QMAX = 60.0
 PM = 45.0
 LG = threading.Lock()
@@ -1570,6 +1571,7 @@ bw = re.compile("(?<![A-Z-])BANDWIDTH=(\\d+)")
 media = None
 err = 0
 gone_streak = 0
+cold_n = 0   # handoffs before this tune's first video; never reset, since after video there are none
 e0 = None
 gap = xgap
 fresh = mono()
@@ -2407,12 +2409,22 @@ while not gone():
             # Two live playlists can both point at expired segments. Only delivered media
             # clears this backoff, since a successful playlist probe proves no video.
             gone_streak += 1
-        if c == 410 or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
-            handoff("HTTP 410 Gone" if c == 410 else "feed unreachable for %ds" % (mono() - e0))
+        # A 404 before this tune's first video is a stream that is not there: no reserve and no viewer's place
+        # to keep, so no waiting out the clock (41 s of keepalive beside a working backup, Dec 25, 2026).
+        # Any other HTTP error gets COLDT of retries first (FastChannels' HTTP 500 at the tune, Dec 11). Not a busy
+        # answer or a proxy error, which are the line's, and not a failed connection, which names no stream.
+        # Not on a serving session (SEGSTORE): put() never sets SV there, so "before the first video" cannot be told.
+        cold = not SV[0] and not SEGSTORE
+        nf = cold and (c == 404 or (c >= 400 and c != 407 and c not in BUSY and mono() - e0 > COLDT))
+        if c == 410 or nf or mono() - got > max(cushlim(), DEADT) or (mono() - got > cushlim() and Qs[0] + max(wlead, 0.0) < 10.0):
+            handoff("HTTP 410 Gone" if c == 410 else "HTTP 404 Not Found" if nf and c == 404 else "feed unreachable for %ds" % (mono() - e0))
             if not stalled:
                 # Failed handoffs already wait below. Pace only repeated successful switches.
-                if c == 410 and gone_streak > 1:
-                    time.sleep(min(gone_streak - 1, 5))
+                # The same for streams whose probe answers but whose playlist does not, before the first video.
+                cold_n += bool(nf)
+                n = gone_streak if c == 410 else cold_n if nf else 0
+                if n > 1:
+                    time.sleep(min(n - 1, 5))
                 err = 0
                 e0 = None
                 continue
