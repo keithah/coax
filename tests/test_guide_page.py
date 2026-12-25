@@ -163,10 +163,17 @@ S.info = { zone: "America/New_York", dvr: { configured: true }, dvr_sources: [],
         self.assertIn(">Added, turned off<", self.html("rowHtml", row(state="off", **stream), THREE, SIX))
         self.assertNotIn("Added", self.html("rowHtml", row(state="", **stream), THREE, SIX))
 
-    def test_a_fastchannels_stream_says_fc_and_its_group(self):
+    def test_a_stream_says_its_provider_and_group(self):
         stream = {"kind": "stream", "source_name": "FastChannels", "group": "ESPN"}
         self.assertIn(">FC - ESPN<", self.html("rowHtml", row(fc=True, **stream), THREE, SIX))
-        self.assertIn(">FastChannels<", self.html("rowHtml", row(fc=False, **stream), THREE, SIX))
+        stream = {"kind": "stream", "source_name": "Provider B", "group": "Sports"}
+        self.assertIn(">Provider B - Sports<", self.html("rowHtml", row(fc=False, **stream), THREE, SIX))
+        self.assertIn(">Provider B<", self.html("rowHtml", row(fc=False, **{**stream, "group": ""}), THREE, SIX))
+
+    def test_a_coax_channel_says_its_main_streams_provider_and_group(self):
+        coax = {"kind": "coax", "source_name": "coax"}
+        self.assertIn(">FC - Fubo TV<", self.html("rowHtml", row(feed="FC - Fubo TV", **coax), THREE, SIX))
+        self.assertIn(">coax<", self.html("rowHtml", row(feed="", **coax), THREE, SIX))
 
     def test_logo_sources(self):
         for src, shown in (("https://logos.example/a.png", True), ("/logos/a.png", True), ("", False),

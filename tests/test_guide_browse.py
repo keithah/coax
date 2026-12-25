@@ -915,7 +915,7 @@ class GridTest(GuideCase):
         self.assertEqual((rest["total"], rest["offset"]), (3, 2))
         self.assertEqual(rest["rows"], [{
             "key": "s:p1/3", "kind": "stream", "name": "Raccoon News", "number": "",
-            "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "provider": "p1",
+            "logo": "http://img.example/rn.png", "group": "News", "source_name": "One", "feed": "", "provider": "p1",
             "stream_id": "3", "channel_id": None, "fc": False, "channel_name": "", "state": "",
             "how": "", "plays": True, "programs": []}])
         self.assertEqual(self.grid(offset=9)["rows"], [])
@@ -942,6 +942,17 @@ class GridTest(GuideCase):
         next(p for p in self.config["providers"] if p["id"] == "p1")["type"] = "fastchannels"
         self.assertEqual([r["fc"] for r in self.grid()["rows"] if r["kind"] == "stream"], [True])
         self.assertEqual([r["fc"] for r in self.grid()["rows"] if r["kind"] != "stream"], [False])
+
+    def test_a_coax_channel_names_its_main_streams_provider_and_group(self):
+        self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Raccoon News 2", group="Backups"))
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p1/2"), channel(8, "No stream")]
+        self.assertEqual({r["key"]: r["feed"] for r in self.grid()["rows"]}, {"c:7": "One - News", "c:8": ""})
+
+    def test_a_coax_channel_on_fastchannels_reads_fc(self):
+        self.catalog("p1", stream("1", "Raccoon News", group="Fubo TV"))
+        self.config["providers"][0]["type"] = "fastchannels"
+        self.config["channels"] = [channel(7, "Raccoon News", "p1/1")]
+        self.assertEqual([r["feed"] for r in self.grid()["rows"]], ["FC - Fubo TV"])
 
     def test_grid_search_by_name_number_and_program(self):
         self.catalog("p1", stream("1", "Café Raccoon"), stream("2", "Cat Court", tvg_id="cc"),

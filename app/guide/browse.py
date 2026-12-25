@@ -45,6 +45,7 @@ class Row:
     group: str = ""
     group_key: str = ""             # "c:<group>" or "p:<provider>:<group>" with no login in it; "" without a group
     source_name: str = ""           # "coax", the Channels DVR source or the provider
+    feed: str = ""                  # coax channels: "<provider> - <group>" of the main stream ("FC" for FastChannels)
     quality: str = ""               # "4k", "fhd", "hd", "sd" or "" when neither the name nor Channels DVR says
     favorite: bool = False
     collections: tuple = ()
@@ -1012,7 +1013,7 @@ class _Views:
         channel = self._channels.get(row.channel_id) if row.kind == "stream" else None
         return {"key": row.key, "kind": row.kind, "name": row.name, "number": row.number,
                 "logo": self._logins.link(row.logo), "group": self._logins.text(row.group),
-                "source_name": row.source_name, "provider": row.provider, "stream_id": row.stream_id,
+                "source_name": row.source_name, "feed": row.feed, "provider": row.provider, "stream_id": row.stream_id,
                 "channel_id": row.channel_id, "fc": row.kind == "stream" and str(row.provider) in self._fc,
                 "channel_name": channel_name(channel, self._logins) if channel else "",
                 "state": row.state, "how": row.how, "plays": self._plays(row)}
@@ -1328,6 +1329,7 @@ def _dvr_rows(dvr, covered, allowed, logins):
 def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
     off = output.off_providers(config)
     hidden_tv_only = output.hidden_tv_only_ids(config)
+    providers = {str(p.get("id")): p for p in config.get("providers") or []}
     rows = []
     for ch in config.get("channels") or []:
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
@@ -1349,12 +1351,16 @@ def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
         source, channel, how = _coax_programs(config, ch, copies, (main or {}).get("name") or "", event, found, dvr,
                                               covered) or ("", "", "")
         data = [d for _key, d, _lineup in copies]
+        provider = providers.get(str(ref.get("provider"))) if ref else None
+        feed = " - ".join(part for part in (
+            "FC" if provider.get("type") == "fastchannels" else logins.text(provider.get("name")),
+            logins.text((main or {}).get("group"))) if part) if provider else ""
         rows.append(Row(
             key="c:%s" % ch.get("id"), kind="coax", name=channel_name(ch, logins),
             number=next((str(d["number"]) for d in data if d.get("number")), str(ch.get("number") or "")),
             logo=ch.get("logo") or next((d["logo"] for d in data if d.get("logo")), ""), group=group,
             group_key="c:" + logins.text(group) if group else "",
-            source_name="coax", quality=_quality(name, [d.get("hd") for d in data]),
+            source_name="coax", feed=feed, quality=_quality(name, [d.get("hd") for d in data]),
             favorite=any(d.get("favorite") for d in data),
             collections=tuple(dict.fromkeys(c for d in data for c in d.get("collections") or ())),
             dvr_sources=tuple(d["device"] for d in data), channel_id=ch.get("id"),
