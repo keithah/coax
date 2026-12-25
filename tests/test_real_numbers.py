@@ -407,6 +407,7 @@ class MatchTheLineupTest(unittest.TestCase):
         h = types.SimpleNamespace(app=types.SimpleNamespace(
             store=store, catalogs=types.SimpleNamespace(get=lambda pid: {"catalog": cats[pid]})))
         h._picked_catalogs = lambda c: servermod.Handler._picked_catalogs(h, c)
+        h._fc_groups = lambda c: servermod.Handler._fc_groups(h, c)
         for pid, cat in cats.items():
             cat["by_id"] = {s["stream_id"]: s for s in cat["streams"]}
         h._catalog_or_none = lambda pid: cats[pid]
@@ -459,6 +460,7 @@ class MatchTheLineupTest(unittest.TestCase):
         h = types.SimpleNamespace(app=types.SimpleNamespace(
             store=store, catalogs=types.SimpleNamespace(get=lambda pid: {"catalog": cat})))
         h._picked_catalogs = lambda c: servermod.Handler._picked_catalogs(h, c)
+        h._fc_groups = lambda c: servermod.Handler._fc_groups(h, c)
         h._apply_lineups = lambda c, cid, ls: servermod.Handler._apply_lineups(h, c, cid, ls)
         h._catalog_or_none = lambda pid: cat
         with mock.patch.object(gracenote, "cached_matcher", return_value=gracenote.Matcher(index)):
