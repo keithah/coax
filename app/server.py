@@ -69,10 +69,10 @@ DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedErr
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
-# a client page the owner put into the data folder (_serve_page).
+# static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
-# "/tv/" is in both: normpath drops the slash, so the page's own address never begins with its prefix.
+# "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
@@ -1821,7 +1821,7 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
-                if path.startswith("/tv/"):   # it leads out of the page's folder: there is nothing to sign in for
+                if path.startswith("/tv/"):   # it leads out of that folder: there is nothing to sign in for
                     raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
@@ -2003,7 +2003,7 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- static files
     def _serve_page(self, path, head_only=False):
-        """/tv/: a client page the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
+        """/tv/: static files the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
         root = os.path.join(self.app.store.data_dir, "tv")
         # No link: one to backups/ would give the backups to anybody.
         if any(part.startswith(".") for part in urllib.parse.unquote(path).split("/")) or not os.path.isdir(root) \
@@ -2459,7 +2459,7 @@ class Handler(BaseHTTPRequestHandler):
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
-        if "as" in self.query:   # a page's code cannot read where a redirect leads
+        if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 

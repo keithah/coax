@@ -222,7 +222,7 @@ class AuthServerTests(ApiTestCase):
         self.assertEqual((entry["user"], entry["channel"]), ("local", "Raccoon Network HD"))
 
 
-class ClientPageTests(ApiTestCase):
+class TvFolderTests(ApiTestCase):
     """/tv/ serves the folder tv of the data folder to anybody, and nothing else of the data folder."""
     raw, start_tunnel = AuthServerTests.raw, AuthServerTests.start_tunnel
 
@@ -233,7 +233,7 @@ class ClientPageTests(ApiTestCase):
         self.app.users.add("Sam", "s3cret-pass")
         self.folder = os.path.join(self.dir, "tv")
         self.put("users-copy.json", "SECRET")
-        for name, text in (("index.html", "<p>page"), ("app/main.js", "main"), ("vendor/x.js", "x"), ("sound.wasm", "\0asm"),
+        for name, text in (("index.html", "<p>page"), ("app/main.js", "main"), ("vendor/x.js", "x"), ("x.wasm", "\0asm"),
                            (".hidden", "SECRET"), (".git/config", "SECRET")):
             self.put("tv/" + name, text)
 
@@ -262,7 +262,7 @@ class ClientPageTests(ApiTestCase):
                                          ("/tv/?x=1", b"<p>page", "text/html; charset=utf-8"),
                                          ("/tv/index.html", b"<p>page", "text/html; charset=utf-8"),
                                          ("/tv/app/main.js", b"main", "text/javascript; charset=utf-8"),
-                                         ("/tv/sound.wasm", b"\0asm", "application/wasm")):
+                                         ("/tv/x.wasm", b"\0asm", "application/wasm")):
                     status, got, res = self.raw("GET", path, port=port)
                     self.assertEqual((status, got, res.getheader("Content-Type")), (200, body, kind), path)
                     status, got, head = self.raw("HEAD", path, port=port)

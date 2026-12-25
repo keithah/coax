@@ -491,7 +491,7 @@ paths:
           schema: {type: string, enum: [json]}
           description: |
             `json`: the address comes in a 200 answer instead of a redirect, for a client that cannot read where a
-            redirect leads, such as code in a web page. An older server ignores it and redirects.
+            redirect leads. An older server ignores it and redirects.
       responses:
         "200":
           description: Only with `as=json`. The address the redirect would lead to, under the same rule.
