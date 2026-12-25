@@ -27,6 +27,19 @@ info:
     At home, while `signin_at_home` is false, no request here and no stream address needs a token or an account. A
     clear stream's address never needs one at home.
 
+    A stream can be held to a quality: ask a clear stream's `limit_url` with `max_height` (144 to 2160), `max_kbps` (500 to
+    50000) or both in its query. It is always MPEG-TS and takes the same token as `url`; a value that is not a whole
+    number in range answers 400. `max_kbps` is all of the stream, sound and the MPEG-TS around it included, over any 10 s of it; a
+    picture is never taller than `max_height`, and never scaled up. coax goes lower while the connection cannot keep up,
+    and back up when it can: size, frame rate and bitrate then change in the stream, the codecs never do. The server's own limit
+    (`quality` in the capabilities) holds with or without a query, and the lower of the two counts. Its limit for home holds
+    only for a request with the device's token (the header, or a valid `t=`), so send one at home too. While it applies to a
+    device, clear streams are `ts` and an hls address answers 404.
+    A server limit saved while a stream plays reaches that stream at once. It usually plays on at its new quality. When the
+    sound or the picture would need another codec, the stream ends instead: open it again, with a
+    fresh `t=` from `media-token` when it had one, as that may have ended (`?t=1` is for hls addresses). An hls stream ends
+    (404 from then on): read the channel list again for its `ts` entry.
+
     Every error is JSON: `{"error": "<what went wrong>"}`. Ignore keys you do not know: new ones can be added.
 servers:
   - url: http://coax.local:7780
@@ -456,6 +469,14 @@ paths:
                   link: {type: boolean}
                   hls_everywhere: {type: boolean, description: "True: every clear stream is HLS. False: some are MPEG-TS."}
                   abr: {type: boolean, description: "True: the server's own HLS has more than one quality."}
+                  quality:
+                    type: object
+                    description: The most the server allows. Absent from an older server, which cannot limit a stream.
+                    required: [now, home, away]
+                    properties:
+                      now: {type: string, enum: [home, away], description: "Where this request came from, so which one applies."}
+                      home: {$ref: "#/components/schemas/Limit"}
+                      away: {$ref: "#/components/schemas/Limit"}
         "401": {$ref: "#/components/responses/Error"}
   /client/v1/drm/{uid}/{system}/manifest:
     get:
@@ -562,7 +583,24 @@ components:
       properties:
         kind: {type: string, enum: [hls, ts]}
         url: {type: string, description: "Takes the device's token or a `t=`, see the top."}
+        limit_url:
+          type: string
+          description: |
+            The address that takes `max_height` and `max_kbps`, see the top. Always MPEG-TS, with the same token as `url`.
+            Absent when coax cannot hold the stream to a limit.
         is_realtime: {type: boolean}
+    Limit:
+      description: Null for no limit. Else one of the two.
+      oneOf:
+        - type: "null"
+        - type: object
+          required: [max_height]
+          properties:
+            max_height: {type: integer, minimum: 144, maximum: 2160}
+        - type: object
+          required: [max_kbps]
+          properties:
+            max_kbps: {type: integer, minimum: 500, maximum: 50000}
     DrmStream:
       type: object
       required: [kind, drm, is_realtime]

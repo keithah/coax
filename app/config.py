@@ -25,6 +25,7 @@ DEFAULT_PATH = "/data/config.json"
 # Directory holding config.json and cache/. main.py sets it from the config path; other modules read it.
 DATA_DIR = "/data"
 
+QUALITY_LIMITS = {"max_height": (144, 2160), "max_kbps": (500, 50000)}   # and their lowest and highest values
 TRANSCODE_VALUES = ("off", "1080p60", "1080p30", "720p60", "720p30", "1080p50", "1080p25", "720p50", "720p25")
 PROVIDER_TYPES = ("xtream", "m3u", "fastchannels", "hdhomerun", "dvrhdhr")
 STREAM_FORMATS = ("hls", "ts")
@@ -88,6 +89,8 @@ def default_config():
         "transcode": "off",
         "transcode_dolby": False,   # always send Dolby Digital 5.1 at 640k while transcoding
         "audio_language": "",       # ISO 639-2 code of the audio track to prefer while transcoding ("" = main)
+        # The most a device of coax's apps gets at home, and anyone away: null, {"max_height": n} or {"max_kbps": n}.
+        "quality": {"home": None, "away": None},
         "providers": [],
         "channels": [],
         "lineups": [{"id": "main", "name": "Main", "guide": "per-channel", "channels": []}],
@@ -594,6 +597,15 @@ def validate(cfg):
     al = cfg.get("audio_language", "")
     _require(isinstance(al, str) and (al == "" or re.fullmatch(r"[A-Za-z]{2,3}", al) is not None),
              "audio_language must be empty or a 2 or 3 letter language code")
+    limits = cfg.get("quality", {})
+    _require(isinstance(limits, dict), "quality must be an object")
+    for place in ("home", "away"):
+        limit = limits.get(place)
+        if limit is not None:
+            _require(isinstance(limit, dict) and len(limit) == 1 and set(limit) <= set(QUALITY_LIMITS),
+                     "quality.%s must be null, max_height or max_kbps" % place)
+            for key, value in limit.items():
+                _int_in(value, *QUALITY_LIMITS[key], "quality.%s.%s" % (place, key))
     _require(isinstance(cfg.get("plex_guide"), dict) and isinstance(cfg["plex_guide"].get("enabled"), bool),
              "plex_guide.enabled must be true or false")
     zap = cfg.get("zap2it")

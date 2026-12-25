@@ -321,6 +321,19 @@ class DrmKeyTest(unittest.TestCase):
         extract("hlsloop", {"ref", "not_drm", "mark", "handoff"}, ns)
         return ns, probes
 
+    def test_a_restarted_engine_goes_on_inside_a_segment_only_where_it_can(self):
+        ts, fmp4 = b"G" * 1880, b"\0\0\0\x18styp" * 235
+        for transcode, data, part, n, want in (
+                (False, ts, [7, 1000], 7, 940), (True, ts, [7, 1000], 7, 940),      # at a packet, with EXT-X-MAP or not
+                (True, fmp4, [7, 1000], 7, 0), (False, fmp4, [7, 1000], 7, None),   # again, or the rest left out: never back
+                (False, ts, [7, 1880], 7, 0), (True, fmp4, [7, 1880], 7, 0), (False, fmp4, [7, 1880], 7, None),     # all of it sent
+                (False, fmp4, None, 7, 0),
+                (False, ts, [7, 1000], 8, 0), (False, fmp4, [7, 1000], 8, 0)):      # it left the playlist meanwhile
+            ns = extract("hlsloop", {"rejoin"}, {"TRANSCODE": transcode, "rpart": part})
+            self.assertEqual(ns["rejoin"](data, n), want, (transcode, data[:1], part, n))
+            self.assertIsNone(ns["rpart"])
+            self.assertEqual(ns["rejoin"](ts, 7), 0)       # a later segment of that number is another one
+
     def test_failback_handoff_does_not_mark_the_healthy_backup(self):
         # Failback leaves a cleanly playing backup to return to the preferred feed: the
         # backup is not a failure, so it keeps no cooldown, and the already-probed
@@ -338,7 +351,9 @@ class DrmKeyTest(unittest.TestCase):
 
     def test_failure_handoff_still_marks_the_feed_left(self):
         ns, probes = self._handoff_ns({"preferred": True})
+        ns["rpart"] = [7, 1880]
         ns["handoff"]("feed unreachable", fl=["backup", "preferred"])
+        self.assertIsNone(ns["rpart"])     # the old stream's: a segment 7 of this one is whole
         self.assertEqual(ns["cur"], "preferred")
         self.assertEqual(probes, ["preferred"])
         self.assertIn("backup", ns["fbad"])                  # a real failure is still charged
@@ -696,7 +711,7 @@ class SilentAudioGuardTest(unittest.TestCase):
 
     def run_guard(self, name, chunks):
         clock = [0.0]
-        ns = {"mono": lambda: clock[0]}
+        ns = {"mono": lambda: clock[0], "VIEWER": None}
         extract(name, ("AQ", "SK", "silent"), ns)
         pid, kills = 100, []
         for t, chunk in chunks:

@@ -7,5 +7,12 @@
   "profiles": true,
   "link": true,
   "hls_everywhere": false,
-  "abr": false
+  "abr": false,
+  "quality": {
+    "now": "home",
+    "home": null,
+    "away": {
+      "max_kbps": 4000
+    }
+  }
 }

@@ -20,7 +20,7 @@ const PRESETS = [
 const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources"],
-  ["transcode", "Transcode", "Format, Dolby, audio language"],
+  ["transcode", "Transcode", "Format, Dolby, audio language, limits"],
   ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Kodi, Jellyfin, Emby" : "Channels DVR, Kodi, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Accounts, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
@@ -85,6 +85,7 @@ export async function mount(el) {
     ...accessOf(cfg),
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
+    quality: qualityOf(cfg),
     plex_guide: cfg.plex_guide?.enabled === true,
     zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
     audio_language: cfg.audio_language || "",
@@ -740,6 +741,11 @@ function render() {
         <h4>Which size?</h4><p>1080p if you have a GPU. 720p for weak hardware or when encoding on the CPU. The bitrates match what IPTV providers send (about 3 to 6 Mbps), so quality holds without bloating the stream.</p>
         <h4>Why transcode?</h4><p>Every channel leaves coax in the same format, so a backup with a different frame rate never upsets the player, and the video plays at its real speed, except while the reserve refills: if a provider problem keeps the reserve below half for a while, video and audio play 3% slower together (pitch unchanged) until it is back to three quarters. Costs a few seconds more delay and some GPU time. Give the container a GPU (/dev/dri for Intel or AMD, the NVIDIA runtime for NVIDIA); without one it falls back to the CPU.</p>
       </div></div></section>
+    <section class="card" data-tab="transcode"><div class="card-head"><div><h2>Quality limits for coax's apps</h2><p class="faint small">The most a live stream may use, sound included. A device can choose less, never more. When its connection is slow, coax lowers the quality and raises it again, up to the limit.</p></div></div><div class="card-body form-grid">
+      <div class="field"><label for="sQHome">Home</label><select class="input" id="sQHome" data-quality="home">${qualityOptions(d.quality.home)}</select><span class="hint">Only devices signed in to coax's apps. Never Channels DVR or anything else at home.</span></div>
+      <div class="field"><label for="sQAway">Away</label><select class="input" id="sQAway" data-quality="away">${qualityOptions(d.quality.away)}</select><span class="hint">Every live stream an app plays outside your home network, IPTV apps included. Tailscale counts as home.</span></div>
+      <p class="faint small" style="grid-column:1/-1;margin:0">A limited stream is always transcoded, once for each viewer, even with Transcode off. On demand titles, Watch in the browser and channels a device plays straight from the source (DRM) are not limited here. A change reaches the streams playing now as well.</p>
+    </div></section>
 
 
     ${outputsBoardHtml(d)}
@@ -1246,6 +1252,14 @@ function xsHtml() {
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" ${s.id ? `data-need="admin"` : ""} aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
 const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
+const QUALITY = [["", "No limit"], ...[1080, 720, 480].map((h) => [`max_height:${h}`, `${h}p`]), ...[12, 8, 6, 4, 3, 2, 1].map((m) => [`max_kbps:${m * 1000}`, `${m} Mbps`])];
+function qualityOptions(limit) {
+  const [key, value] = Object.entries(limit || {})[0] || [];
+  const now = key ? `${key}:${value}` : "";
+  // A limit saved through the API need not be one of the choices.
+  const all = QUALITY.some(([v]) => v === now) ? QUALITY : [...QUALITY, [now, key === "max_height" ? `${value}p` : `${value / 1000} Mbps`]];
+  return all.map(([v, name]) => `<option value="${esc(v)}" ${v === now ? "selected" : ""}>${esc(name)}</option>`).join("");
+}
 function langOptions(sel) {
   const all = langs.languages || [];
   // A code saved through the API can be another form of the same language ("es", "SPA", "ger"): show its entry.
@@ -1585,6 +1599,9 @@ function wire() {
       draft.home_admin = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
+    } else if (t.matches("[data-quality]")) {
+      const [key, value] = t.value.split(":");
+      draft.quality[t.dataset.quality] = key ? { [key]: Number(value) } : null;
     } else if (t.matches("[data-alang]")) {
       draft.audio_language = t.value;
     } else if (t.dataset.plx) {
@@ -1726,6 +1743,10 @@ function sourceOut(s, i) {
 function accessOf(cfg) {
   return { signin_home: cfg.access?.require_signin_at_home === true, home_admin: cfg.access?.home_device_admin !== false };
 }
+// Settings > Transcode > Quality limits, one per place.
+function qualityOf(cfg) {
+  return { home: cfg.quality?.home || null, away: cfg.quality?.away || null };
+}
 
 async function save() {
   const d = draft;
@@ -1773,9 +1794,13 @@ async function save() {
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
   const sources = d.xmltv_sources.map(sourceOut);
   // Only what was changed here: a page left open from before must not switch it back.
+  const quality = {}, limits = qualityOf(cfg);
+  for (const place in limits) if (JSON.stringify(d.quality[place]) !== JSON.stringify(limits[place])) quality[place] = d.quality[place];
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.home_admin !== was.home_admin) access.home_device_admin = d.home_admin;
+  const choices = $$("[data-quality]", root);
+  for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
       server: { base_url: d.base_url.replace(/\/+$/, ""), port: d.port },
@@ -1783,6 +1808,7 @@ async function save() {
       access,
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
+      quality,
       plex_guide: { enabled: !!d.plex_guide },
       zap2it: { lineups: d.zap2it },
       audio_language: d.audio_language || "",
@@ -1816,6 +1842,11 @@ async function save() {
     invalidate("config");
     reloadDvrAdminIfDestChanged();   // a DVR URL/enabled change drops the old server's admin reads
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
+    d.quality = qualityOf(cfg);
+    for (const place in d.quality) {
+      const choice = $(`[data-quality="${place}"]`, root);
+      if (choice) choice.innerHTML = qualityOptions(d.quality[place]);
+    }
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
     const home = $("[data-signinhome]", root), homeAdmin = $("[data-homeadmin]", root);
     if (home) home.checked = d.signin_home;
@@ -1844,6 +1875,7 @@ async function save() {
     if (tab === "guide" || tab === "outputs") loadGuide();   // else it is read when the tab opens; outputs: the Plex guide card
     toast("Settings saved", cfg?.server?.port && cfg.server.port !== location.port * 1 && location.port ? "Restart coax for a port change to take effect." : "", "ok");
   } catch (e) { toastError("Could not save settings", e); }
+  finally { for (const c of choices) c.disabled = false; }
 }
 
 // ---------- Auto-match region and backups ----------

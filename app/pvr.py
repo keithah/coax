@@ -176,7 +176,8 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     encrypted = [_drm_only(providers[ref["provider"]], ref, catalog_lookup) for ref in refs]
     if not refs or not all(encrypted):
         kind, ext = ("hls", "m3u8") if hls_served is not None and hls_served(ch.get("id")) else ("ts", "ts")
-        out.append({"kind": kind, "url": "%s/stream/%s.%s" % (base, ch.get("uuid") or "", ext), "is_realtime": True})
+        address = "%s/stream/%s." % (base, ch.get("uuid") or "")
+        out.append({"kind": kind, "url": address + ext, "limit_url": address + "ts", "is_realtime": True})
     source = drm_source(cfg, ch, fc_states)
     if source is not None:
         drmrelay = importlib.import_module("app.drmrelay")   # it imports this module

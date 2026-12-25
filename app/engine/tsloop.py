@@ -84,8 +84,10 @@ CHANNELS_DVR, TRANSCODE, COAX_PORT, DOLBY51, ALANG = load_settings()
 TCP = {"1080p60": (1080, 59.94, "6M"), "1080p30": (1080, 29.97, "4.5M"), "720p60": (720, 59.94, "4.5M"), "720p30": (720, 29.97, "3M"), "1080p50": (1080, 50, "6M"), "1080p25": (1080, 25, "4.5M"), "720p50": (720, 50, "4.5M"), "720p25": (720, 25, "3M")}
 TC_HEIGHT, TC_FPS, TC_VBITRATE = TCP.get(str(TRANSCODE).lower().strip(), (0, 0, ""))
 TRANSCODE = TC_HEIGHT > 0
+TC_BUFSIZE, TC_ABITRATE = TC_VBITRATE, ""   # a quality limit sets both (qset)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import aslots  # noqa: E402
+import quality  # noqa: E402
 try:
     import requests
 except ImportError:
@@ -312,16 +314,18 @@ def ffcmd():
     # a 25/29.97 preset one per frame. Decided by the preset: the source rate is unknown here and feeds differ.
     fld = TC_FPS > 40
     bm = "send_field" if fld else "send_frame"
-    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%d:flags=fast_bilinear" % (fr, TC_HEIGHT)
-    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_VBITRATE, "-g", g]
+    vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%s:flags=fast_bilinear" % (fr, TC_HEIGHT)
+    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
-        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + sp_ + "fps=%s,scale_vaapi=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        # deinterlace_vaapi gives both frames of a pair the same captions, and doubled ones are unreadable: keep the first's.
+        cc_ = "sidedata=mode=delete:type=A53_CC:enable='mod(n,2)'," if VIEWER and fld else ""
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%d:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
         vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
@@ -337,6 +341,8 @@ def ffcmd():
     # slowdown the audio timestamps are scaled from 0 like the video's (setpts=PTS*x).
     ac, an, lay = AOUT[0]
     ar = ["-c:a", ac, "-b:a", "640k" if ac == "ac3" else "192k", "-ac", str(an), "-ar", "48000", "-output_ts_offset", "%.3f" % (tout + 1.4 - ADJ[0]), "-f", "mpegts", "pipe:1"]
+    if TC_ABITRATE:
+        ar[3] = TC_ABITRATE
     tempo = ",asetpts=PTS*%.4f,atempo=%.6f" % (SPA, 1 / SPA) if SPA != 1.0 else ""
     slots = FEED.plan() if FEED else None
     if slots is None:   # not MPEG-TS (fMP4 HLS): ffmpeg takes the provider's audio itself
@@ -363,6 +369,36 @@ def ffcmd():
         fc += ";" + "".join("[s%d]" % k for k in range(len(slots))) + "amix=inputs=%d:normalize=0:duration=longest" % len(slots) + tempo + "[ao]"
     return b + ["-i", "pipe:0", "-filter_complex", fc, "-map", "0:v:0?", "-map", "[ao]", "-sn", "-dn"] + vc + ar
 
+def qset():
+    # The encoder about to start holds the step this viewer is at (quality.py): never scaled up, half a second of buffer.
+    global TC_HEIGHT, TC_FPS, TC_VBITRATE, TC_BUFSIZE, TC_ABITRATE
+    k = VIEWER.step
+    q = STEPS[k]
+    QD[0], QD[1] = k, None
+    TC_HEIGHT, TC_FPS = "'2*trunc(min(ih,%d)/2)'" % q["height"], q["fps"]
+    TC_VBITRATE, TC_BUFSIZE, TC_ABITRATE = "%dk" % q["video"], "%dk" % (q["video"] // 2), "%dk" % q["audio"]
+    log("quality: %s" % qtext(q))
+
+def qtext(q):
+    return "%dp%d, %.1f Mbps" % (q["height"], round(q["fps"]), q["kbps"] / 1000.0)
+
+def qstep(now):
+    # Called by the writer: another step is another encoder, started at the next keyframe as for the refill. The wait for
+    # that keyframe is counted in video sent: a slow viewer holds the writer up.
+    global LIMIT, STEPS, VIEWER
+    if NEWLIM and not RP[0]:
+        while NEWLIM:      # only the newest: each would be another encoder
+            LIMIT = NEWLIM.pop(0)
+        STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")   # the sound's format stays, whatever the limit
+        VIEWER = VIEWER.moved(STEPS)
+        RP[0], QD[1] = "the quality limit changed; now " + qtext(STEPS[VIEWER.step]), tout
+    k = VIEWER.step
+    if not RP[0] and k != QD[0]:
+        RP[0] = "the viewer's connection is %s; now %s" % ("slow" if k > QD[0] else "keeping up", qtext(STEPS[k]))
+        QD[1] = tout
+    if RP[0] and QD[1] is not None and not SWP[0]:
+        RP[1] = now - (tout - QD[1])
+
 def rtgt():
     return RES
 
@@ -379,6 +415,8 @@ def remux(why=None):
         FET.pop(old.pid, None)
     SPA = SPD
     RP[0] = None
+    if VIEWER:
+        qset()
     if old is not None and NB[0] == 0 and old.poll() is None:
         QF.add(old.pid)   # replaced before any input: its 'no input' errors are expected
         SK.add(old.pid)
@@ -392,6 +430,7 @@ def remux(why=None):
     ADJ[0] = 0.0
     with fql:
         fq.append(ff)
+        QN[ff.pid] = QD[0]
     if old:
         shut[old.pid] = mono()
         try:
@@ -410,6 +449,16 @@ SV = [False]    # this process has fed video to the encoder (rwait's before-firs
 OADJ = [0.0]    # the audio lead the running encoder was started with (a rebuild before any input keeps it)
 AOUT = [("ac3", 6, "5.1") if DOLBY51 else ("aac", 2, "stereo")]   # output audio of this DVR connection
 FEED = aslots.Feeder(ALANG, log, FF) if TRANSCODE else None
+# A quality limit (the hub's COAX_LIMIT): one Viewer picks the step from the writes to it.
+LIMIT = quality.parse(os.environ.get("COAX_LIMIT")) if TRANSCODE else None
+STEPS, VIEWER, NEWLIM = [], None, []
+TCMAX = TC_HEIGHT, TC_FPS, TC_VBITRATE
+if LIMIT:
+    AOUT[0] = ("ac3", 6, "5.1") if DOLBY51 and quality.surround(LIMIT) else ("aac", 2, "stereo")
+    STEPS = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")
+    VIEWER = quality.Viewer(STEPS)
+QD = [0, None]   # step of the newest encoder; the output clock when another was asked for
+QN = {}          # encoder pid -> its step
 
 QF = set()   # encoders replaced before any input; their ffmpeg messages are dropped
 DECN = re.compile(r"^\[(h264|hevc|mpeg2video|aac|ac3|eac3|mp2|mp3) @ 0x[0-9a-f]+\] |\[dec:[a-z0-9_]+ @ 0x[0-9a-f]+\] |^\s*Last message repeated")
@@ -468,7 +517,8 @@ def silent(pid, b):
     # If the encoder sends video without sound (the audio track it plays vanished, or ffmpeg could not follow a
     # change in the provider's audio), it is restarted to pick up the audio again. If sound is still
     # missing, it tries again after 1, 2, 4 ... 10 minutes (not every 15 s); a feed that never had sound is left alone.
-    now = mono()
+    # A slow viewer makes the pump wait: then it is counted in seconds of video sent, not on the clock.
+    now = VIEWER.seen if VIEWER else mono()
     if AQ["pid"] != pid:
         AQ.update(pid=pid, t0=now, a=None, told=False)
     for j in range(0, len(b) - 187, 188):
@@ -487,6 +537,7 @@ def silent(pid, b):
 def pump():
     global skf
     ob = 0
+    qp = None  # the encoder whose output VIEWER judges
     lw = mono()
     kas = None
     t0p = mono()
@@ -501,7 +552,7 @@ def pump():
             time.sleep(0.05)
             continue
         r, _, _ = select.select([p.stdout], [], [], 0.5)
-        if not r and mono() - wb > 10 and mono() - wk > 10:
+        if not r and mono() - max(wb, OWT[0] if VIEWER else 0.0) > 10 and mono() - wk > 10:
             # The writer is blocked feeding the CURRENT encoder (fq[0] is the old one draining; put() writes
             # to ff, the newest): put() has no timeout, so kill ff to unblock the writer with EPIPE and let
             # remux restart in-process (as hlsloop's pump does). (Dec 2026 review)
@@ -570,11 +621,22 @@ def pump():
             if not b:
                 continue
         try:
+            if VIEWER:
+                if p.pid != qp:
+                    qp = p.pid
+                    VIEWER.encoder(QN.pop(qp, 0))
+                qa, qz = quality.last_time(b, -ob % 188), len(b)
+                qw = mono()
             while b:
                 n = os.write(1, b)
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            if VIEWER:
+                qw = mono() - qw
+                VIEWER.sent(mono(), qw, qa, qz)
+                if p.pid in shut:      # the viewer kept it waiting: no reason to cut its end off
+                    shut[p.pid] += qw
             lw = mono()
             kag = False
             if kas is not None:
@@ -711,8 +773,12 @@ try:
         resumed = True
         rg = min(max(j.get("gage", 0.0), 0.0), FAILT)
         log("resuming after an engine restart")
-    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3:
+    if VIEWER and RST and time.time() - j["t"] < RSW and j.get("lim") == list(LIMIT):
+        VIEWER = quality.Viewer(STEPS, *j["q"])   # the same viewer goes on where it was
+    if time.time() - j["t"] < RSW and isinstance(j.get("aout"), list) and len(j["aout"]) == 3 and (j.get("lim") == (LIMIT and list(LIMIT)) or VIEWER and RST and not j.get("copy")):
         AOUT[0] = tuple(j["aout"])   # the same DVR connection keeps its audio format (engine restart, hand switch)
+        if VIEWER:
+            STEPS[:] = quality.steps(LIMIT, *TCMAX, AOUT[0][0] == "ac3")
 except Exception:
     pass
 if os.environ.get("COAX_NEWSTREAM"):
@@ -727,7 +793,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"dl": {str(k): v for k, v in dl.items()}, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), "t": time.time()}, f)
+                json.dump({"dl": {str(k): v for k, v in dl.items()}, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1240,6 +1306,8 @@ def writer():
                 continue
             if TRANSCODE and i == 0 and (mono() - fst > 90):
                 rstep(now, qs, RES * 0.5, RES * 0.8, 3.0)
+            if VIEWER:
+                qstep(now)
             if RP[0] and it[7] < en:
                 k_ = kfo(d, it[7], en) if now - RP[1] < 10 else it[7]
                 if k_ is not None:
@@ -1288,8 +1356,12 @@ try:
     j_ = XJ or json.load(open(st))
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
+        if VIEWER and j_.get("copy") and prim in last:
+            tout = off + last[prim] - 1.4   # a limit set while it passed through: the encoder goes on where the provider's own clock was
 except Exception:
     pass
+if VIEWER:
+    quality.listen(NEWLIM)
 remux()
 threading.Thread(target=pump, daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()

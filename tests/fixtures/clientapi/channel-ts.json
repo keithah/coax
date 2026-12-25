@@ -12,6 +12,7 @@
     {
       "kind": "ts",
       "url": "http://coax:7780/stream/u1.ts",
+      "limit_url": "http://coax:7780/stream/u1.ts",
       "is_realtime": true
     }
   ]

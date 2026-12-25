@@ -120,6 +120,10 @@ def make_stubs(data_dir):
 class StubSession:
     def __init__(self, chunks, hub):
         self.chunks, self.hub, self.closed = chunks, hub, False
+        self.limit, self.hls_viewers = None, {}
+
+    def limit_by(self, viewer, limit_of):
+        self.limit = limit_of(*viewer)
 
     def iter_bytes(self):
         for chunk in self.chunks:
@@ -140,6 +144,9 @@ class StubHub:
         self.chunks = [b"G" * 188 * 10] * 5
 
     at_limit = False
+
+    def relimit(self, limit_of):
+        pass
 
     def tune(self, uuid, ip, ua):
         for channel in self.get_config()["channels"]:

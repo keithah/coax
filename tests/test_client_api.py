@@ -257,6 +257,7 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
 
     def test_lineups_and_capabilities(self):
         self.assertAnswer(self.ask("GET", "/lineups", self.token)[1], "lineups")
+        self.mutate(lambda cfg: cfg.update(quality={"home": None, "away": {"max_kbps": 4000}}))
         answer = self.ask("GET", "/capabilities", self.token)[1]
         self.assertEqual(answer, self.fixture("capabilities"))
 
@@ -858,7 +859,7 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             clock[0] += clientapi.MEDIA_FOR + 600
             yield b"x"
             during.append(self.get(path)[0])
-        tunes = iter([(types.SimpleNamespace(iter_bytes=play, close=lambda: None), False)])
+        tunes = iter([(types.SimpleNamespace(iter_bytes=play, close=lambda: None, limit=None, limit_by=lambda *a: None), False)])
         self.hub.tune = lambda *a: next(tunes, (None, False))
         with remote(), mock.patch.object(clientapi.time, "time", lambda: clock[0]):
             self.assertEqual(self.get(path), (200, "xx"))

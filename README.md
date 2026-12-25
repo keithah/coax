@@ -1877,6 +1877,7 @@ saved in `data/config.json`.
 | Transcode | Transcode warning | With an HDHomeRun provider set up and transcoding off, the Transcode section warns that HDHomeRun channels then play straight from the tuner and never fail over — unless that provider has *Transcode on input* on. See [HDHomeRun](#hdhomerun). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
+| Transcode | Quality limits for coax's apps | The most a live stream may use, one choice for Home and one for Away: no limit (the default), a picture height or a bitrate. See [Quality limits](#quality-limits). |
 | Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
 | Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex** (any Plex account; no Plex server) and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
@@ -3414,6 +3415,33 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
   runs continuously. Measured: about 1.5 to 2% of one core per transcoded channel on a modern CPU. Very
   low-power hardware will feel it more.
 - Interlaced sources are deinterlaced.
+
+### Quality limits
+
+*Settings > Transcode > Quality limits for coax's apps* sets the most a live stream may use: a picture height
+(1080p, 720p or 480p) or a bitrate (12 down to 1 Mbps). There is one choice for Home and one for Away.
+
+- **A bitrate is everything the stream uses,** sound included, averaged over any 10 seconds. A height is only a
+  ceiling: a smaller picture is never enlarged.
+- **Home** applies only to devices signed in to coax's apps. Channels DVR and everything else at home are never
+  limited. **Away** applies to every live stream an app plays outside your home network, IPTV apps with an app password
+  included. A device connected through Tailscale counts as at home.
+- **A device can choose less** in its app, never more than the limit set here.
+- **It adapts.** When a viewer's connection cannot keep up, coax goes down a step (smaller picture, lower bitrate,
+  below 3 Mbps half the frame rate) and comes back up a step after each calm minute. A step the connection could not hold is
+  tried again later, after 10 minutes at most.
+  The change happens in the running stream, without a new connection to the provider. Pausing does not lower the quality.
+- **A change you save reaches the streams playing now.** A stream that had no limit skips about 2 seconds, or stops for a
+  moment while the app connects again when its sound or picture has to change format.
+- **A limited stream is always transcoded,** once for each viewer, even with Transcode off, so every limited viewer
+  costs one encode. The sound keeps one format for the whole stream: Dolby Digital 5.1 when that setting is on and the limit is
+  at least 3 Mbps or 720p, else AAC stereo.
+- **Closed captions stay.** The captions carried in the picture (CEA-608 and 708) are in the limited stream too. A separate
+  subtitle track of the provider's (DVB subtitles, for one) is not, as with any transcoded channel.
+- **Not limited:** on demand titles, *Watch* in the browser (at home and away, also when you open it in VLC), and channels a
+  device plays straight from the source because they are encrypted.
+- A limited device gets live channels as MPEG-TS, never as HLS: coax serves HLS as the provider's own video, which nothing
+  can hold to a limit. With an Away limit, the playlist of a lineup set to direct HLS therefore does not play outside your home.
 
 ### How the GPU is used
 

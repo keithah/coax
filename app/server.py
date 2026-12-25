@@ -55,6 +55,7 @@ ART_CACHE_BYTES = 32 * 1024 * 1024
 ART_CHANNEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 JOB_KEYS = ("id", "state", "done", "total", "phase", "ids", "started", "finished", "error")
 STREAM_CHUNK_TIMEOUT = 60
+LIMITED_SEND_BUFFER = 256 * 1024   # of a stream with a quality limit: 10 Mbps at a round trip of 200 ms
 # Socket timeout for ordinary requests, so a client trickling a body (or stalling mid-headers) cannot hold a
 # handler thread forever: ThreadingHTTPServer spawns a thread per connection. Streaming handlers raise it via
 # _stream_socket(). (The timeout bounds client-socket reads and writes only; a handler working on
@@ -405,6 +406,18 @@ class App:
             configmod.atomic_write(self.automatch_path, json.dumps(job).encode())
         except Exception as exc:  # noqa: BLE001 - a result that cannot be kept on disk is still shown
             log.warning("could not save the auto-match result: %s", exc)
+
+    def limit_of(self, place, asked):
+        """(max height, max kbps) of a viewer (Handler._viewer), 0 for one that is not set, or None without a limit:
+        Settings' for that place and the ones its address asked for, whichever is lower."""
+        server = (self.store.get().get("quality") or {}).get(place) or {}
+        out = tuple(min(filter(None, (server.get(key), own)), default=0) for key, own in zip(configmod.QUALITY_LIMITS, asked))
+        return out if any(out) else None
+
+    def relimit(self):
+        """After Settings changed: a stream that plays gets its new limit now, not at the app's next look."""
+        if self.hub is not None:
+            self.hub.relimit(self.limit_of)
 
     def forget_suggestions(self):
         """After a backup restore: channel ids can be handed out again, so held suggestions no longer fit."""
@@ -2344,6 +2357,8 @@ class Handler(BaseHTTPRequestHandler):
         hub = self.app.hub
         # Asked per channel only when some lineup can say yes.
         served = hub.channel_hls_direct if hub and any(lu.get("direct_hls") for lu in cfg["lineups"]) else None
+        if self.app.limit_of(*self._viewer()):
+            served = None      # only MPEG-TS can be held to a limit: an app that knows nothing of limits gets it too
         return self._named(lazy("app.pvr").channels(cfg, lineup_id, base, catalog_lookup=self._catalog_stream,
                                                     output=lazy("app.guide.output"), hls_served=served))
 
@@ -2380,7 +2395,7 @@ class Handler(BaseHTTPRequestHandler):
                 "expires_in": clientapi.MEDIA_FOR}
 
     def h_client_capabilities(self):
-        return clientapi.capabilities(self.app.store.get(), self.app.catalogs)
+        return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place)
 
     def _drm_source(self, uid, system):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
@@ -2678,10 +2693,23 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    @property
+    def _place(self):
+        return "home" if self.via == "local" else "away"
+
+    def _viewer(self):
+        """(the place whose quality limit of Settings this request has, what its address asks for): App.limit_of. At home
+        only a device of coax's apps has one: Channels DVR and other machines there are never limited, None. Away,
+        everyone is."""
+        return (self._place if self._place == "away" or self.device else None,
+                tuple(parse_int(self.query[key], key, low=low, high=high) if key in self.query else 0
+                      for key, (low, high) in configmod.QUALITY_LIMITS.items()))
+
     def h_stream(self, uuid, on_tuned=None):
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
+        viewer = self._viewer()      # a bad limit takes no line
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
         session, full = hub.tune(uuid, self.client_address[0], self.headers.get("User-Agent", ""))
         if session is None:
@@ -2690,6 +2718,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         if on_tuned is not None:
             on_tuned()
+        session.limit_by(viewer, self.app.limit_of)
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
@@ -2702,9 +2731,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             session.client_gone = self._client_gone
+            small = False
             for chunk in session.iter_bytes():
                 if not chunk:
                     continue
+                if session.limit and not small:    # from the start, or once Settings limit it
+                    small = True   # the engine sees a slow viewer by its own writes waiting: not behind seconds of video held here
+                    try:
+                        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, LIMITED_SEND_BUFFER)
+                    except OSError:
+                        pass
                 self.wfile.write(chunk)
                 self.wfile.flush()
                 sent += len(chunk)
@@ -2732,7 +2768,11 @@ class Handler(BaseHTTPRequestHandler):
     # is h_stream, untouched).
 
     def _hls_channel(self, uuid):
-        """(channel_cfg, session) for HLS serving, or raise ApiError. Tunes on demand."""
+        """(channel_cfg, session) for HLS serving, or raise ApiError. Tunes on demand. Every address of the HLS form
+        comes through here: it is the source's own video, so a limited request gets none of it."""
+        viewer = self._viewer()
+        if self.app.limit_of(*viewer):
+            raise ApiError(404, "a quality limit applies: this channel plays only as MPEG-TS, at /stream/%s.ts" % uuid)
         hub = self.app.hub
         if hub is None:
             raise ApiError(503, "stream hub is not running")
@@ -2742,6 +2782,7 @@ class Handler(BaseHTTPRequestHandler):
             if full:
                 raise ApiError(503, "channel unavailable: every line is busy (stream limit)")
             raise ApiError(404, "no such HLS channel")
+        session.hls_viewers[viewer] = time.time()
         cfg = self.app.store.get()
         ch = next((c for c in cfg.get("channels") or [] if str(c.get("uuid")) == str(uuid)), None)
         return ch, session
@@ -3301,7 +3342,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote", "access") \
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote", "access", "quality") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
@@ -3372,6 +3413,7 @@ class Handler(BaseHTTPRequestHandler):
         for source_id in gone:   # only once the save went through
             forget_source_ids(source_id)
         log.info("settings saved")
+        self.app.relimit()
         # The Plex guide or the zap2it lineups change what the lineups' XMLTV holds: rebuild it now, not in hours.
         if (self.app.store.get().get("xmltv_sources") != before
                 or self.app.store.get().get("plex_guide") != plex_guide
@@ -7631,6 +7673,7 @@ class Handler(BaseHTTPRequestHandler):
                                                     writers=writers,
                                                     lock=getattr(self.app.health, "lock", None))
             self.app.forget_suggestions()
+            self.app.relimit()
             return result
         except FileNotFoundError:
             raise not_found("no backup named %s" % name)

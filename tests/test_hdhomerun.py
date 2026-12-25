@@ -350,7 +350,7 @@ class BridgeHlsCase(ApiTestCase):
             f.write(b"SEG105")
         self.state = {"segs": [[104, 6.006], [105, 6.006]], "init": False, "tgt": 7}
         hub = self.hub
-        self.session = type("S", (), {"instance": 0})()
+        self.session = type("S", (), {"instance": 0, "hls_viewers": {}})()
         hub.hls_session = lambda uuid, ip="", ua="": (self.session, False) \
             if uuid == "u1" else (None, False)
         hub.hls_touch = lambda uuid: object()
