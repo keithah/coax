@@ -7,6 +7,7 @@ request, and no redirect is followed. The video goes from the source to the play
 import base64
 import threading
 import time
+import xml.etree.ElementTree as ET
 from urllib.parse import urljoin, urlsplit
 
 from app import pvr
@@ -14,6 +15,7 @@ from app import pvr
 DEADLINE = 20
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
+MAX_MANIFEST = 4 << 20   # an MPD with an ad period per break
 CERTIFICATE_FOR = 3600
 FRAMING = ("host", "content-length", "transfer-encoding", "connection")   # the request's own, never a stored one
 PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long after its last manifest or license
@@ -46,7 +48,9 @@ def addresses(provider, entry, system):
     if entry.get("widevine"):
         entry = entry["widevine"] if system == "widevine" else {k: v for k, v in entry.items() if k != "widevine"}
     found = pvr.relay_drm(provider, entry)
-    if system not in found or entry.get("manifest_own") or (system == "fairplay" and entry.get("manifest_kind") == "dash"):
+    dash = entry.get("manifest_kind") == "dash"
+    # A DASH manifest FastChannels serves itself can be passed on (manifest()); an HLS one's playlists stay with it.
+    if system not in found or (entry.get("manifest_own") and not dash) or (system == "fairplay" and dash):
         return None
     stored = found[system][1]["license_url"]
     if len(found) > 1 and (system != "fairplay" or "/fairplay/" not in stored.partition("?")[0]):
@@ -62,8 +66,71 @@ def addresses(provider, entry, system):
     return out if out["license"] else None
 
 
+def _listed(segments):
+    """True for a SegmentList that names every file itself: one without an address is a range of the base address."""
+    if segments is None:
+        return False
+    named = {"SegmentURL": "media", "Initialization": "sourceURL"}
+    files = [(child.tag.rpartition("}")[2], child) for child in segments]
+    files = [(name, child) for name, child in files if name in named]
+    return any(name == "SegmentURL" for name, _ in files) and all(child.get(named[name]) for name, child in files)
+
+
+def _stands_alone(provider, body):
+    """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
+    internet and not FastChannels'."""
+    from app.plexserver.server import _local_host
+    from app.providers import fastchannels
+    try:
+        root = ET.fromstring(body)
+    except (ET.ParseError, ValueError, LookupError):
+        return False
+    if root.tag.rpartition("}")[2] != "MPD":
+        return False
+    home = fastchannels.http_origin(urlsplit(fastchannels.base(provider)))
+    here = "http://manifest.invalid/"   # stands for the manifest's own address: nothing may resolve onto it
+    hosts = {}
+
+    def public(address):
+        parts = urlsplit(address)
+        if parts.scheme not in ("http", "https") or parts.netloc == "manifest.invalid":
+            return False
+        if parts.netloc not in hosts:
+            hosts[parts.netloc] = fastchannels.http_origin(parts) != home and not _local_host(address)
+        return hosts[parts.netloc]
+
+    def walk(element, base, templated):
+        name = element.tag.rpartition("}")[2]
+        children = {child.tag.rpartition("}")[2]: child for child in element}
+        if "BaseURL" in children:
+            base = urljoin(base, (children["BaseURL"].text or "").strip())
+        template = children.get("SegmentTemplate")
+        templated = templated or (template is not None and template.get("media") is not None) \
+            or _listed(children.get("SegmentList"))
+        # A Representation with no template and no list is itself a file under the base address.
+        if name == "Representation" and not templated and not public(base):
+            return False
+        if name in ("BaseURL", "Location", "PatchLocation") and not public(urljoin(base, (element.text or "").strip())):
+            return False
+        for key, value in element.attrib.items():
+            if key.rpartition("}")[2] in ("media", "initialization", "sourceURL", "index", "href") \
+                    and not public(urljoin(base, value)):
+                return False
+        # A clock the player asks over HTTP ("direct" holds the time itself, "ntp" names no web address).
+        if name == "UTCTiming" and (element.get("schemeIdUri") or "").startswith("urn:mpeg:dash:utc:http-") \
+                and not all(public(urljoin(base, value)) for value in (element.get("value") or "").split()):
+            return False
+        return all(walk(child, base, templated) for child in element)
+
+    try:
+        return walk(root, here, False)
+    except (ValueError, RecursionError):
+        return False
+
+
 def _ask(step, method, provider, url, data=None, headers=None):
-    """FastChannels' answer: the body, or for the manifest the address it redirects to."""
+    """FastChannels' answer: the body, or for the manifest the address it redirects to (the body, as bytes, when it
+    serves the manifest itself)."""
     import urllib3
     from app.providers import net
     end = time.monotonic() + DEADLINE
@@ -73,9 +140,9 @@ def _ask(step, method, provider, url, data=None, headers=None):
                         headers=None if data is None else dict({"Content-Type": "application/octet-stream"}, **headers))
         if step == "manifest" and resp.is_redirect:
             return urljoin(url, resp.headers["Location"])
-        if resp.status_code != 200 or step == "manifest":   # a manifest it serves itself is not reachable from away
+        if resp.status_code != 200:
             raise RelayError("%s: FastChannels answered HTTP %d" % (step, resp.status_code))
-        body = net.read_body(resp, end, step, MAX_ANSWER)
+        body = net.read_body(resp, end, step, MAX_MANIFEST if step == "manifest" else MAX_ANSWER)
     except (net.ProviderError, urllib3.exceptions.HTTPError, OSError, ValueError):
         raise RelayError("%s: FastChannels did not answer" % step) from None
     finally:
@@ -93,11 +160,16 @@ class Relay:
         self._plays = {}          # (user, device id or address) -> the play
 
     def manifest(self, provider, found):
-        """The source's manifest address, to redirect the player to. Only ever one on the public internet."""
+        """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
+        manifest itself (bytes) when FastChannels serves it and it can be passed on."""
         from app.plexserver.server import _local_host
         url = found["manifest"]
         if _at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url)
+            if isinstance(url, bytes):
+                if not _stands_alone(provider, url):
+                    raise RelayError("manifest: FastChannels answered HTTP 200")
+                return url
         if not url.isascii() or not url.lower().startswith(("http://", "https://")) or _local_host(url):
             raise RelayError("manifest: FastChannels gave no public address")
         return url
