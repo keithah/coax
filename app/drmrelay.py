@@ -66,6 +66,16 @@ def addresses(provider, entry, system):
     return out if out["license"] else None
 
 
+def _listed(segments):
+    """True for a SegmentList that names every file itself: one without an address is a range of the base address."""
+    if segments is None:
+        return False
+    named = {"SegmentURL": "media", "Initialization": "sourceURL"}
+    files = [(child.tag.rpartition("}")[2], child) for child in segments]
+    files = [(name, child) for name, child in files if name in named]
+    return any(name == "SegmentURL" for name, _ in files) and all(child.get(named[name]) for name, child in files)
+
+
 def _stands_alone(provider, body):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
     internet and not FastChannels'."""
@@ -95,8 +105,9 @@ def _stands_alone(provider, body):
         if "BaseURL" in children:
             base = urljoin(base, (children["BaseURL"].text or "").strip())
         template = children.get("SegmentTemplate")
-        templated = templated or (template is not None and template.get("media") is not None)
-        # A Representation with no template is itself a file under the base address.
+        templated = templated or (template is not None and template.get("media") is not None) \
+            or _listed(children.get("SegmentList"))
+        # A Representation with no template and no list is itself a file under the base address.
         if name == "Representation" and not templated and not public(base):
             return False
         if name in ("BaseURL", "Location", "PatchLocation") and not public(urljoin(base, (element.text or "").strip())):

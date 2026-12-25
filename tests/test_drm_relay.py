@@ -226,11 +226,21 @@ class RelayTests(RelayCase):
         self.assertEqual((status, location), (302, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
         self.assertEqual(self.get(location), (200, "application/dash+xml", MPD))
 
+    def test_a_dash_manifest_that_lists_its_segments_is_served_by_coax(self):
+        self.self_served(b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"><Period><AdaptationSet><Representation id="v">'
+                         b'<SegmentList><Initialization sourceURL="https://8.8.8.8/i.mp4"/>'
+                         b'<SegmentURL media="https://8.8.8.8/1.m4s"/></SegmentList>'
+                         b'</Representation></AdaptationSet></Period></MPD>')
+        self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+
     def test_a_dash_manifest_that_needs_fastchannels_is_refused(self):
         period = b'<Period><AdaptationSet><Representation id="v">%s</Representation></AdaptationSet></Period>'
         for inside in (b'<SegmentTemplate media="seg/$Number$.m4s"/>',      # relative: the player would ask coax
                        b'<SegmentTemplate media="http://192.168.1.5/$Number$.m4s"/>',   # not reachable from away
                        b'<SegmentBase indexRange="0-99"/>',                 # the manifest's own address is the file
+                       b'<SegmentList><SegmentURL mediaRange="0-99"/></SegmentList>',          # and here, by range
+                       b'<SegmentList><Initialization range="0-9"/><SegmentURL media="https://8.8.8.8/1.m4s"/></SegmentList>',
+                       b'<SegmentList><SegmentURL media="http://192.168.1.5/1.m4s"/></SegmentList>',
                        b'<BaseURL>/proxy/</BaseURL>'):
             self.self_served(b'<MPD xmlns="urn:mpeg:dash:schema:mpd:2011">' + period % inside + b"</MPD>")
             self.assertStep(self.drm("/3/widevine/manifest"), 424, "manifest: FastChannels answered HTTP 200")
