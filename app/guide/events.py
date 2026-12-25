@@ -2975,7 +2975,7 @@ def _main_ppv(name, sport):
 
 def stream_airing(config, provider, stream, now=None, memo=None):
     """What one provider stream says is on, for the Guide page's search: {"title", "subtitle", "desc", "image",
-    "start", "stop"} with aware datetimes, or None. The stream is read as a channel holding only it would be, so
+    "categories", "start", "stop"} with aware datetimes, or None. The stream is read as a channel holding only it would be, so
     the page and the M3U read a name the same way: a stream in a tagged and selected slot or team group, or any
     stream whose name parse reads as a dated event. start is the listed start (the kickoff), never START_PAD
     earlier. No network: cached schedules only, no Channels DVR lookup, no team ids. A slot with no time on its name
@@ -3093,6 +3093,7 @@ def _shown(airing, logo):
     if not title.strip() or PLACEHOLDER.match(title.strip()) or _NOT_A_PROGRAM.match(title.strip()):
         return None
     return {"title": title, "subtitle": airing["name"] if airing["name"] != title else "", "desc": airing["desc"],
+            "categories": airing.get("categories") or [],
             "image": airing["image"] or logo, "start": airing["kickoff"], "stop": airing["stop"]}
 
 

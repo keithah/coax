@@ -10,8 +10,10 @@ import datetime
 import hashlib
 import importlib
 import logging
+import re
 import time
 
+from app import guide
 from app.guide import xmltv
 
 log = logging.getLogger("coax.pvr")
@@ -249,6 +251,28 @@ def season_episode(episode):
     return part(parts[0]) if parts else 0, part(parts[1]) if len(parts) > 1 else 0
 
 
+# Which words of a guide make which category: the first line that finds one of a program's words decides. A film about a
+# sport is a film, sports news is sports, and a series that only names a sport is a series.
+_CATEGORIES = tuple((name, re.compile(r"(.* )?(%s)( \(.*\))?" % words, re.I)) for name, words in (
+    ("movie", "movies?|films?"),
+    ("sports", r"e?sports?( .*)?|motorsports?|olympics"),
+    ("news", "news.*"),
+    ("kids", r"kids( .*)?|children(['\u2019]s)?( .*)?"),
+    ("series", "series|miniseries|episode|shows?|sitcom|soap( opera)?"),
+    ("sports", "football|soccer|basketball|baseball|softball|hockey|golf|tennis|boxing|martial arts|mma|wrestling|racing"
+               "|rugby|cricket|volleyball|lacrosse"),
+))
+
+
+def category(genres):
+    """A program's one category from its guide's words, "" when they name none. English words only."""
+    words = [w.strip() for g in genres for w in re.split(r"[/,;|&]| - ", g)]
+    for name, wanted in _CATEGORIES:
+        if any(wanted.fullmatch(w) for w in words):
+            return name
+    return ""
+
+
 def _field(prog, name, default=""):
     if isinstance(prog, dict):
         value = prog.get(name, default)
@@ -341,6 +365,7 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers
         log.exception("pvr: game entries lookup failed for lineup %s", lineup_id)
         return []
+    logins = guide.Logins(cfg)
     by_uid = {}
     for elem in progs or []:
         channel = elem.get("channel") or ""
@@ -362,6 +387,7 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
         if not (stop_ts > win_start and start_ts < win_end):
             continue
         season, episode = _elem_episode(elem)
+        icon = elem.find("icon")
         by_uid.setdefault(uid, []).append({
             "epg_uid": epg_uid(uid, start_ts),
             "channel_uid": uid,
@@ -373,6 +399,9 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
             "season": season,
             "episode": episode,
             "year": 0,
+            "category": "sports",
+            "genres": [c.text for c in elem.findall("category") if c.text],
+            "image": logins.link(xmltv._icon_url(icon.get("src") if icon is not None else "")),
         })
     out = []
     for uid in wanted:      # numbered() row order, as for ordinary channels
@@ -387,12 +416,13 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
 
     Only uids output.numbered() lists can appear: programmes for any other coax id are
     dropped, and a requested uid with no listed channel is simply absent (the handler
-    answers 200 []). year is always 0 (the guide index has no year field) and genre/rating
-    are omitted for the same reason. Unknown lineup: numbered raises KeyError.
+    answers 200 []). year is always 0 (the guide index has no year field) and the rating
+    is omitted for the same reason. Unknown lineup: numbered raises KeyError.
     `start`/`end` bound the game programmes (see _game_epg_records); ordinary programmes
     arrive already windowed by the caller's browser.programmes call.
     """
     output = _output(output)
+    logins = guide.Logins(cfg)
     out = []
     game_uids = []
     for ch, _number, _name in output.numbered(cfg, lineup_id):
@@ -407,6 +437,7 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
             if stop <= start_ts:
                 continue
             season, episode = season_episode(_field(prog, "episode", ""))
+            genres = str(_field(prog, "genres", "") or "").splitlines()
             out.append({
                 "epg_uid": epg_uid(uid, start_ts),
                 "channel_uid": uid,
@@ -418,6 +449,9 @@ def epg(cfg, lineup_id, programmes, only_uid=None, output=None, start=None, end=
                 "season": season,
                 "episode": episode,
                 "year": 0,
+                "category": category(genres),
+                "genres": genres,
+                "image": logins.link(xmltv._icon_url(_field(prog, "image", ""))),
             })
     out.extend(_game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end,
                                    game_entries, now))

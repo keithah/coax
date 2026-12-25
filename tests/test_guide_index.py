@@ -572,6 +572,58 @@ class ProviderIndexTest(XmltvTestBase):
         self.assertEqual({c: p.episode for c, [p] in got.items()},
                          {"a": "1.4", "b": ".5", "c": "2.7", "d": "2.", "e": "", "f": "", "g": ".4"})
 
+    def test_genres_are_kept_once_each_and_cut(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            logins = guide.Logins({"providers": [{"lines": [{"username": "someuser", "password": "somepass"}]}]})
+            w = index.Writer("xmltv-p1", now=1000, logins=logins)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, 2000, "One", genres=["Football", " football ", "Sports\nevent", "", None, 5])
+            w.program("a", 2000, 3000, "Two", genres=["%d " % n + "x" * 99 for n in range(20)])
+            w.program("a", 3000, 4000, "Three", genres=["http://host.example/live/someuser/somepass/9.ts"])
+            w.commit()
+            with index.Reader("xmltv-p1") as r:
+                one, two, three = r.programs(["a"], 0, 9999)["a"]
+            self.assertEqual(one.genres, "Football\nSports event")
+            self.assertEqual([len(g) for g in two.genres.split("\n")], [index.GENRE_MAX] * index.GENRES_MAX)
+            self.assertNotIn("somepass", three.genres)
+
+    def test_categories_of_a_provider_guide_are_kept(self):
+        sink = index.provider_sink("p1", "http://p1.test/xmltv")
+        start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime())
+        sink.element(ET.fromstring('<programme channel="a" start="%s"><title>Cats</title><category lang="en">Movie / Drama'
+                                   '</category><category/><category>Animals</category></programme>' % start))
+        sink.commit()
+        with index.open_reader("xmltv-p1") as r:
+            [program] = r.programs(["a"], 0, 2 ** 40)["a"]
+        self.assertEqual(program.genres, "Movie / Drama\nAnimals")
+
+    def test_two_episodes_in_a_slot_each_have_their_own_stop(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("xmltv-p1", now=1000)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, None, "Cats", episode="1.1")
+            w.program("a", 1000, 4600, "Cats", episode="1.2")
+            w.commit()
+            with index.Reader("xmltv-p1") as r:
+                found = {p.episode: (p.stop, r.has_explicit_stop(p)) for p in r.programs(["a"], 0, 9999)["a"]}
+            self.assertEqual(found, {"1.1": (4600, False), "1.2": (4600, True)})
+
+    def test_file_from_before_genres_still_vouches_for_a_stop(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
+            w = index.Writer("xmltv-p1", now=1000)
+            w.channel("a", {"names": ["Cats"]})
+            w.program("a", 1000, 2000, "Cats", "Pilot", episode="1.4", genres=["Series"])
+            w.commit()
+            db = sqlite3.connect(index.path("xmltv-p1"))
+            db.execute("ALTER TABLE program DROP COLUMN genres")
+            db.commit()
+            db.close()
+            with index.Reader("xmltv-p1") as r:
+                [program] = r.programs(["a"], 0, 9999)["a"]
+                self.assertEqual((program.episode, program.genres), ("1.4", ""))
+                self.assertTrue(r.has_explicit_stop(program))
+                self.assertFalse(r.damaged)
+
     def test_file_from_before_episode_numbers_is_read(self):
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(guide, "CACHE_DIR", folder):
             w = index.Writer("xmltv-p1", now=1000)
@@ -580,6 +632,7 @@ class ProviderIndexTest(XmltvTestBase):
             w.commit()
             db = sqlite3.connect(index.path("xmltv-p1"))
             db.execute("ALTER TABLE program DROP COLUMN episode")
+            db.execute("ALTER TABLE program DROP COLUMN genres")
             db.commit()
             db.close()
             with index.Reader("xmltv-p1") as r:
@@ -1485,7 +1538,9 @@ class EventIndexTest(unittest.TestCase):
         with mock.patch.object(events.Guide, "match", return_value=game), \
                 mock.patch.object(eventindex, "_details", return_value=details):
             self.build([{"name": name}])
-        self.assertEqual(self.programs()[1]["p1/1"][0].stop, end.timestamp())
+        [program] = self.programs()[1]["p1/1"]
+        self.assertEqual(program.stop, end.timestamp())
+        self.assertIn("Sports event", program.genres.splitlines())
 
     def test_provider_guide_fills_the_named_segment_without_changing_its_time(self):
         start = int(self.now.timestamp())

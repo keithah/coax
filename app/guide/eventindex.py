@@ -123,7 +123,8 @@ def _rebuild(config, now):
             if airing is not None:
                 writer.channel(key, {"name": name})
                 writer.program(key, airing["start"].timestamp(), airing["stop"].timestamp(),
-                               airing["title"], airing["subtitle"], airing["desc"], airing["image"])
+                               airing["title"], airing["subtitle"], airing["desc"], airing["image"],
+                               genres=airing["categories"])
 
         for provider in config.get("providers") or []:
             if provider.get("enabled", True) is False:

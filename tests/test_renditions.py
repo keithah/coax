@@ -14,7 +14,7 @@ from tests.test_client_api import ClientApiCase, PvrCase, remote
 from tests.test_hdhomerun import BridgeHlsCase
 
 ORIGIN = ("fc", "http://a/main.m3u8")
-LOGIN = "someuser/somepass"
+LOGIN = "some.user/some.pass"   # with dots: the random letters of a `t=` can spell "some", never "some."
 KEY = base64.b64encode(b"k" * 32).decode()
 MASTER = ('#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",LANGUAGE="en",URI="audio/en.m3u8"\n'
           '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="/moved/subs.m3u8"\n'
@@ -78,7 +78,7 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
     def tracks(self):
         status, master, _ = self.get("/stream/u1.m3u8" + self.query)
         self.assertEqual(status, 200)
-        self.assertNotIn("some", master)
+        self.assertNotIn("some.", master)
         return re.findall(r'(?<=URI=")[^"]*', master)
 
     def test_a_track_plays_with_the_t_alone_and_names_no_login(self):
@@ -86,7 +86,7 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
             audio, subs = self.tracks()
             status, text, _ = self.get(audio)
             self.assertEqual(status, 200)
-            for hidden in ("some", "DATERANGE", "PRELOAD", "127.0.0.1"):
+            for hidden in ("some.", "DATERANGE", "PRELOAD", "127.0.0.1"):
                 self.assertNotIn(hidden, text)
             self.assertIn("#EXT-X-MEDIA-SEQUENCE:7", text)
             self.assertEqual(self.get(audio)[1], text)   # a segment keeps its address
@@ -105,7 +105,7 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
         with remote():
             status, master, _ = self.get("/stream/u1.m3u8", cookie)
             self.assertEqual(status, 200)
-            self.assertNotIn("some", master)
+            self.assertNotIn("some.", master)
             self.assertEqual(self.get(re.search(r'(?<=URI=")[^"]*', master)[0], cookie)[0], 200)
 
     def test_a_master_that_moved(self):
@@ -182,7 +182,7 @@ class RelayTests(ClientApiCase, BridgeHlsCase, PvrCase):
                 with mock.patch.dict(FILES, files, clear=True), self.assertLogs("coax", "WARNING") as logs:
                     got, body, _ = self.get(audio)
                 self.assertEqual(got, status)
-                self.assertNotIn("some", str(body) + str(logs.output))
+                self.assertNotIn("some.", str(body) + str(logs.output))
 
 
 class ReadTests(unittest.TestCase):

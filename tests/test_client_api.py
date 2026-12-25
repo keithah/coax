@@ -263,7 +263,7 @@ class ChannelTests(ClientApiCase, PvrChannelsCase):
 
     def test_epg(self):
         self.app._browser = types.SimpleNamespace(
-            programmes=lambda *a: {1: [_prog(1_700_000_000, 1_700_003_600, "News", "Morning", "The news", "1.4")]})
+            programmes=lambda *a: {1: [_prog(1_700_000_000, 1_700_003_600, "News", "Morning", "The news", "1.4", "News\nTalk")]})
         path = "/lineups/main/epg?start=1700000000&end=1700086400&channel=1"
         answer = self.ask("GET", path, self.token)[1]
         self.assertEqual(answer, self.fixture("epg"))
