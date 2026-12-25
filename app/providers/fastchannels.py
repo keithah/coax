@@ -971,7 +971,7 @@ def fairplay(provider, fc_id, deadline=None):
         path = "/api/channels/%s/preview" % quote(fc_id, safe="")
     except UnicodeError:
         raise ProviderError("FastChannels channel id cannot be encoded") from None
-    data = _get_json(provider, path, "FastChannels FairPlay preview", params={"detect": 0, "fairplay": 1},
+    data = _get_json(provider, path, "FastChannels FairPlay preview", params={"detect": 0, "fairplay": "direct"},
                      deadline=deadline)
     channel = data.get("channel") if isinstance(data, dict) and isinstance(data.get("channel"), dict) else {}
     if str(channel.get("license_type") or "").strip().lower() != "fairplay":

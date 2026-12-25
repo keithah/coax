@@ -924,7 +924,7 @@ class ResolveTests(unittest.TestCase):
             "license_url": "https://lic.example/fps", "server_certificate": "Q0VSVA==",
             "license_headers": {"Authorization": "Bearer t"}, "req_data": "e0NIQS1CNjR9", "content_id": "{SKD-HOST}",
             "unwrapper": "json,base64", "unwrapper_params": {"path_data": "licenseData/0"}}))
-        self.assertEqual(self.previews()[0]["query"], {"detect": "0", "fairplay": "1"})
+        self.assertEqual(self.previews()[0]["query"], {"detect": "0", "fairplay": "direct"})
         self.assertEqual(fastchannels.load_state("p9")["resolved"], {})
 
     def test_fairplay_through_the_fc_proxy_gets_absolute_urls(self):
