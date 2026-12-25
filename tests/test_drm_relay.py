@@ -170,12 +170,26 @@ class RelayTests(RelayCase):
             self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
             self.assertEqual([(r["key"], r["headers"].get("X-Source-Secret")) for r in self.fake.requests],
                              [(FP + ".m3u8", None), (FP + "/license", None), ("/play/src/9.mpd", None), ("/play/src/license/9", "s")])
-        for widevine in ({}, dict(beside, manifest_own=True)):   # none, or one the relay cannot pass on
+        # None, or one the relay cannot pass on: an HLS manifest FastChannels serves itself.
+        for widevine in ({}, dict(beside, manifest_own=True, manifest_kind="hls", preview_url="/play/src/9.m3u8")):
             self.resolve(FAIRPLAY, widevine=widevine)
             row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
             self.assertEqual([s["drm"]["type"] for s in row["streams"]], ["fairplay"])
             self.assertEqual((self.drm("/3/widevine/manifest")[0], self.drm("/3/widevine/license", KEY_REQUEST)[0]), (404, 404))
             self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+
+    def test_beside_fairplay_a_dash_manifest_fastchannels_serves_itself_is_passed_on(self):
+        """NBC: FastChannels names FairPlay, and serves the Widevine DASH manifest itself."""
+        self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual([(s["kind"], s["drm"]["type"]) for s in row["streams"]], [("hls", "fairplay"), ("dash", "widevine")])
+        status, _, location = self.drm("/3/widevine/manifest")
+        self.assertEqual(status, 302)
+        self.assertEqual(self.get(location), (200, "application/dash+xml", MPD))
+        status, body = self.ask("GET", "/drm/3/widevine/manifest?as=json", self.token)[:2]
+        self.assertEqual((status, body["location"].partition("?")[0]),
+                         (200, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
 
     def self_served(self, mpd):
         """A channel whose DASH manifest FastChannels serves itself, as the pairing probe stores it."""
