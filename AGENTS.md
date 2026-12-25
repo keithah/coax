@@ -1137,7 +1137,7 @@ Stream ids, URLs and credentials never reach the browser.
   brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
 - `/tv/` (`_serve_page`) serves a client page the owner put into `<data folder>/tv`, to anybody; coax ships none, and without
   the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
-  that leads out are 404. The folder itself may be a link (to switch versions), but not to the data folder or one above it.
+  that leads out are 404. The folder itself may be no link either. Static files go out in pieces, never whole in memory (`_send_static`).
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
   `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a

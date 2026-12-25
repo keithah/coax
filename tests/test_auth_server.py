@@ -230,7 +230,7 @@ class ClientPageTests(ApiTestCase):
         super().setUp()
         self.tunnel = None
         self.addCleanup(lambda: self.tunnel and (self.tunnel.shutdown(), self.tunnel.server_close()))
-        self.app.users.add("Keith", "s3cret-pass")
+        self.app.users.add("Sam", "s3cret-pass")
         self.folder = os.path.join(self.dir, "tv")
         self.put("users-copy.json", "SECRET")
         for name, text in (("index.html", "<p>page"), ("app/main.js", "main"), ("vendor/x.js", "x"), ("sound.wasm", "\0asm"),
@@ -300,18 +300,68 @@ class ClientPageTests(ApiTestCase):
                         self.assertEqual(self.raw(method, path, port=port)[:2], (404, b"not found\n" if method == "GET" else b""), path)
                 self.assertEqual(self.raw("GET", "/tv/inside.js", port=port)[1], b"main")
 
-    def test_the_folder_may_be_a_link(self):
-        """The owner can switch versions with one, but not open the data folder itself."""
+    def test_the_folder_is_no_link(self):
+        """One to backups/ would give the backups to anybody."""
+        self.put("backups/index.html", "SECRET")
         os.rename(self.folder, os.path.join(self.dir, "tv-2"))
-        os.symlink("tv-2", self.folder)
-        self.assertEqual(self.raw("GET", "/tv/")[:2], (200, b"<p>page"))
-        self.assertEqual(self.raw("GET", "/tv/../users-copy.json")[0], 404)
-        for target in (".", self.dir, os.path.dirname(self.dir), "/"):
-            os.remove(self.folder)
+        for target in ("tv-2", "backups", ".", self.dir, "/"):
             os.symlink(target, self.folder)
-            for path in ("/tv", "/tv/users-copy.json", "/tv" + os.path.realpath(self.dir) + "/users-copy.json",
-                         "/tv/%s/users-copy.json" % os.path.basename(self.dir)):
+            for path in ("/tv", "/tv/", "/tv/index.html", "/tv/users-copy.json"):
                 self.assertEqual(self.raw("GET", path)[0], 404, (target, path))
+            os.remove(self.folder)
+
+    def opened(self, fail=None, cut=None):
+        """Every read of a served file lands in the list this gives. fail: open raises it. cut: the file ends there."""
+        reads = []
+
+        def fake(path, mode):
+            if fail:
+                raise fail
+            handle = open(path, mode)
+            real, left = handle.read, [cut]
+
+            def read(size=-1):
+                reads.append(size)
+                data = real(size)
+                if cut is not None:
+                    data, left[0] = data[:left[0]], max(0, left[0] - len(data))
+                return data
+            opened = mock.MagicMock(wraps=handle, read=read)
+            opened.__enter__.return_value = opened
+            opened.__exit__.side_effect = lambda *_: handle.close()
+            return opened
+        patch = mock.patch.object(servermod, "open", fake, create=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return reads
+
+    def test_a_file_is_never_held_whole(self):
+        text = "0123456789" * 60000
+        self.put("tv/big.wasm", text)
+        reads = self.opened()
+        for path in ("/tv/big.wasm", "/app.css"):
+            tag = self.raw("HEAD", path)[2].getheader("ETag")
+            self.assertEqual(self.raw("GET", path, headers={"If-None-Match": tag})[0], 304)
+            self.assertEqual(reads, [], path)
+        status, body, res = self.raw("GET", "/tv/big.wasm")
+        self.assertEqual((status, body, res.getheader("Content-Length")), (200, text.encode(), "600000"))
+        self.assertGreater(len(reads), 2)
+        self.assertTrue(all(0 < size <= 256 * 1024 for size in reads), reads)
+
+    def test_a_file_cut_short_while_it_is_sent_ends_the_connection(self):
+        self.put("tv/big.wasm", "x" * 600000)
+        self.opened(cut=300000)
+        with self.assertNoLogs("coax", "ERROR"), self.assertRaises(http.client.IncompleteRead) as caught:
+            self.raw("GET", "/tv/big.wasm")
+        self.assertEqual(len(caught.exception.partial), 300000)
+
+    def test_a_file_that_cannot_be_opened_is_not_found(self):
+        for error in (PermissionError("no"), FileNotFoundError("gone")):
+            self.opened(fail=error)
+            with self.assertNoLogs("coax", "ERROR"):
+                for method in ("GET", "HEAD"):
+                    for path in ("/tv/", "/tv/app/main.js", "/app.css"):
+                        self.assertEqual(self.raw(method, path)[0], 404, path)
 
     def test_without_the_folder(self):
         os.rename(self.folder, os.path.join(self.dir, "gone"))

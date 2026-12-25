@@ -72,6 +72,7 @@ TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here mus
 # a client page the owner put into the data folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+# "/tv/" is in both: normpath drops the slash, so the page's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
@@ -2003,11 +2004,10 @@ class Handler(BaseHTTPRequestHandler):
     # -- static files
     def _serve_page(self, path, head_only=False):
         """/tv/: a client page the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
-        data = os.path.realpath(self.app.store.data_dir)
-        root = os.path.realpath(os.path.join(data, "tv"))
-        # The folder may be a link, to switch versions with, but not to the data folder or one above it.
+        root = os.path.join(self.app.store.data_dir, "tv")
+        # No link: one to backups/ would give the backups to anybody.
         if any(part.startswith(".") for part in urllib.parse.unquote(path).split("/")) or not os.path.isdir(root) \
-                or os.path.commonpath([root, data]) == root:
+                or os.path.islink(root):
             raise ApiError(404, "not found")
         if path == "/tv":
             return self._send_bytes(302, b"", "text/plain", {"Location": "/tv/", "Cache-Control": "no-store"})
@@ -2023,9 +2023,17 @@ class Handler(BaseHTTPRequestHandler):
         full = os.path.realpath(os.path.join(root, relative))
         if not (full == root or full.startswith(root + os.sep)) or not os.path.isfile(full):
             raise ApiError(404, "not found")
-        stat = os.stat(full)
+        try:
+            handle = open(full, "rb")
+        except OSError:   # not readable, or gone since the check
+            raise ApiError(404, "not found")
+        with handle:
+            self._send_static(handle, relative, own, head_only)
+
+    def _send_static(self, handle, relative, own, head_only):
+        stat = os.fstat(handle.fileno())
         etag = '"%x-%x"' % (stat.st_mtime_ns, stat.st_size)
-        ext = os.path.splitext(full)[1].lower()
+        ext = os.path.splitext(handle.name)[1].lower()
         content_type = MIME_TYPES.get(ext, "application/octet-stream")
         if relative == "index.html" or ext == ".html":
             cache = "no-cache"
@@ -2044,9 +2052,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.end_headers()
             return
-        with open(full, "rb") as handle:
-            body = handle.read()
-        self._send_bytes(200, body, content_type, headers, head_only=head_only)
+        self.send_response(200)
+        for key, value in {"Content-Type": content_type, "Content-Length": str(stat.st_size), **headers}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        left = 0 if head_only else stat.st_size
+        while left:   # in pieces: many slow readers of a large file must not fill the memory
+            try:
+                chunk = handle.read(min(left, 256 * 1024))
+            except OSError:
+                chunk = b""
+            if not chunk:   # the file was cut short: the promised length cannot be sent
+                self.close_connection = True
+                return
+            self.wfile.write(chunk)
+            left -= len(chunk)
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit

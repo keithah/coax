@@ -3326,8 +3326,8 @@ leaves the list the next time coax starts.
 
 **A client page in the browser.** coax can also serve a client that is a web page, so a TV or computer needs only its
 browser. coax comes with none. Put the page's files into a folder named `tv` in coax's data folder, with an `index.html`
-at its top, and open `/tv` on coax's address. To update it, replace the folder; to remove it, delete the folder. `tv` may also
-be a link to another folder that coax can read, for example to switch between two versions. Backups do not include it.
+at its top, and open `/tv` on coax's address. To update it, replace the folder; to remove it, delete the folder. It must be a
+real folder, not a link. Backups do not include it.
 The page's files open without a sign-in, also from outside your home, so keep nothing private in that folder. What the
 page then asks coax for needs the same sign-in as in any app. A page there runs on coax's own address, where a browser may
 be signed in to coax as an admin, so use only one you trust.
