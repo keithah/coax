@@ -581,7 +581,8 @@ def silent(pid, b):
     # If the encoder sends video without sound (the audio track it plays vanished, or ffmpeg could not follow a
     # change in the provider's audio), it is restarted to pick up the audio again. If sound is still
     # missing, it tries again after 1, 2, 4 ... 10 minutes (not every 15 s); a feed that never had sound is left alone.
-    now = mono()
+    # A slow viewer makes the pump wait: then it is counted in seconds of video sent, not on the clock.
+    now = VIEWER.seen if VIEWER else mono()
     if AQ["pid"] != pid:
         AQ.update(pid=pid, t0=now, a=None, told=False)
     for j in range(0, len(b) - 187, 188):
@@ -697,10 +698,7 @@ def pump():
             if VIEWER:
                 qw = mono() - qw
                 VIEWER.sent(mono(), qw, qa, qz)
-                # The viewer kept these waiting, not the encoder: no reason to restart one (silent) or to cut its end off.
-                AQ["t0"] += qw
-                AQ["a"] = AQ["a"] and AQ["a"] + qw
-                if p.pid in shut:
+                if p.pid in shut:      # the viewer kept it waiting: no reason to cut its end off
                     shut[p.pid] += qw
             if ka is not None:
                 if not kq or mono() - ka > 8:

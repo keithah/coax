@@ -278,6 +278,29 @@ class Link:
         self.write(seconds, seconds)
 
 
+class SilentTest(unittest.TestCase):
+    def test_lost_sound_is_counted_in_video_sent(self):
+        """However long the viewer keeps the pump waiting: slow all the time, it still gets the sound back; a pause is none."""
+        from tests.test_engine_adapt import _pes_packet
+        video, sound = _pes_packet(0xE0), _pes_packet(0xC0)
+        for name in ENGINES:
+            for wait, lost, restarts in ((0.0, 9, 0), (0.0, 12, 1), (3.0, 9, 0), (3.0, 12, 1)):
+                v = quality.Viewer(quality.steps((0, 8000), 1080, 59.94, "6M", False))
+                v.encoder(0)
+                clock, kills = [1000.0], 0
+                ns = {"mono": lambda: clock[0], "VIEWER": v}
+                extract(name, ("AQ", "SK", "silent"), ns)
+                for k in range(20 + lost):         # a second of video each, with sound for the first 20
+                    kills += ns["silent"](1, sound if k < 20 else video)
+                    clock[0] += 1 + wait
+                    v.sent(clock[0], wait, float(k), 9999)
+                v.sent(clock[0] + 300, 300.0, 20.0 + lost, 9999)       # a pause
+                clock[0] += 300
+                kills += ns["silent"](1, video) if lost < 9 else 0
+                self.assertEqual(kills, restarts, (name, wait, lost))
+            self.assertGreater(v.moved(v.ladder).seen, 25)             # goes on under another limit
+
+
 class ViewerTest(unittest.TestCase):
     def test_a_good_connection_never_moves(self):
         link = Link()

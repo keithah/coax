@@ -711,7 +711,7 @@ class SilentAudioGuardTest(unittest.TestCase):
 
     def run_guard(self, name, chunks):
         clock = [0.0]
-        ns = {"mono": lambda: clock[0]}
+        ns = {"mono": lambda: clock[0], "VIEWER": None}
         extract(name, ("AQ", "SK", "silent"), ns)
         pid, kills = 100, []
         for t, chunk in chunks:

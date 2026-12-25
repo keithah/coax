@@ -113,6 +113,7 @@ class Viewer:
         self.trial = False       # the last change was a step up that has not had a calm minute yet
         self.calm = None
         self.top = None          # newest timestamp sent
+        self.seen = 0.0          # seconds of video sent, over all encoders
         self._clear()
 
     def moved(self, ladder):
@@ -120,6 +121,7 @@ class Viewer:
         now = self.ladder[self.step]["kbps"] if self.step else math.inf
         new = Viewer(ladder, next((k for k, s in enumerate(ladder) if s["kbps"] <= now), len(ladder) - 1))
         new.sending = -1       # what goes out now is the old limit's
+        new.seen = self.seen
         return new
 
     def _clear(self):
@@ -145,6 +147,7 @@ class Viewer:
             if self.top is None or not -10 < got <= 0:   # audio and video are a little apart; a real jump starts over
                 self.top = at
             got = got if 0 < got < 10 else 0.0
+            self.seen += got
         if self.calm is None:
             self.calm = now
         if self.sending != self.step or self.drain > 0:
