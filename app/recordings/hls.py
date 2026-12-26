@@ -47,13 +47,15 @@ def tracks(master_text: str, base: str) -> list:
 
 def segments(media_text: str, base: str) -> list:
     """The segments of a media playlist, each with the key lines and init segment in force for it."""
-    # shortcut: EXT-X-BYTERANGE is not read, so a source that cuts one file into segments needs it added here.
     found, keys, used, init, duration, discontinuity = [], [], False, "", None, False
     for line in _lines(media_text):
         if line.startswith("#EXT-X-KEY:"):
             if used:
                 keys, used = [], False
             keys.append(line)
+        elif line.startswith("#EXT-X-BYTERANGE:") or (line.startswith("#EXT-X-MAP:") and "BYTERANGE" in _attrs(line)):
+            # Reading the whole file for each range would record the wrong bytes.
+            raise ValueError("byte-range playlists are not supported")
         elif line.startswith("#EXT-X-MAP:"):
             init = urljoin(base, _attrs(line)["URI"])
         elif line.startswith("#EXTINF:"):
@@ -85,6 +87,13 @@ def key_ids(init: bytes) -> list:
     return [kid.hex()] if at >= 0 and len(kid) == 16 else []
 
 
+def _without_groups(line: str) -> str:
+    """A variant line without the subtitle and caption groups, which coax's master does not carry."""
+    head, _, attrs = line.partition(":")
+    return head + ":" + ",".join("%s=%s" % (name, value) for name, value in _ATTR.findall(attrs)
+                                 if name not in ("SUBTITLES", "CLOSED-CAPTIONS") or not value.startswith('"'))
+
+
 def master(track_rows: list, address) -> str:
     out = ["#EXTM3U", "#EXT-X-VERSION:6"]
     for track in track_rows:
@@ -93,7 +102,7 @@ def master(track_rows: list, address) -> str:
             out.append('%s,URI="%s"' % (track["line"], url))
         else:
             # A source with no master has no line, and a master needs one.
-            out += [track["line"] or "#EXT-X-STREAM-INF:BANDWIDTH=1", url]
+            out += [_without_groups(track["line"] or "#EXT-X-STREAM-INF:BANDWIDTH=1"), url]
     return "\n".join(out) + "\n"
 
 

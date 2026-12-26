@@ -80,6 +80,20 @@ class HlsTest(unittest.TestCase):
         bare = hls.master([{"id": "v0", "kind": "video", "line": ""}], same).splitlines()
         self.assertEqual(bare[-2:], ["#EXT-X-STREAM-INF:BANDWIDTH=1", "/r/v0.m3u8"])
 
+    def test_master_drops_groups_it_does_not_carry(self):
+        line = ('#EXT-X-STREAM-INF:SUBTITLES="sub",CLOSED-CAPTIONS="cc",BANDWIDTH=1,CODECS="avc1.640028,mp4a.40.2",'
+                'AUDIO="aud"')
+        out = hls.master([{"id": "v0", "kind": "video", "line": line}], same).splitlines()
+        self.assertEqual(out[-2], '#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"')
+        none = "#EXT-X-STREAM-INF:BANDWIDTH=1,CLOSED-CAPTIONS=NONE"
+        self.assertIn(none, hls.master([{"id": "v0", "kind": "video", "line": none}], same).splitlines())
+
+    def test_segments_refuses_byte_ranges(self):
+        for text in ("#EXTM3U\n#EXTINF:6,\n#EXT-X-BYTERANGE:100@0\nall.m4s\n",
+                     '#EXTM3U\n#EXT-X-MAP:URI="all.mp4",BYTERANGE="100@0"\n#EXTINF:6,\na.m4s\n'):
+            with self.assertRaisesRegex(ValueError, "byte-range playlists are not supported"):
+                hls.segments(text, BASE)
+
     def test_media_lists_only_the_asked_system(self):
         rows = [row("v0-1.mp4", (FAIR, WIDE, READY), "v0-init.mp4"),
                 row("v0-2.mp4", (FAIR, WIDE, READY), "v0-init.mp4", discontinuity=True, duration=6.5)]
