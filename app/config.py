@@ -134,8 +134,7 @@ def default_config():
         # Where coax's provider traffic leaves the house: a SOCKS5 sidecar (Gluetun or WARP) or direct.
         # Off by default, so an upgrade changes nothing until it is switched on in Settings.
         "egress": __import__("app.egress", fromlist=["default_settings"]).default_settings(),
-        # The (future) recorder engine's settings: inert in v1 - nothing reads this block, it only
-        # reserves the shape /client/v1/capabilities reports on. No secrets, so no mask/unmask entry.
+        # The recorder's settings. No secrets, so no mask/unmask entry.
         "recorder": default_recorder(),
         # Remote access through the built-in Cloudflare Tunnel (Settings > Access). mode: off, free (a random
         # trycloudflare.com address) or account (hostname on the user's own domain). api_token is what the user
@@ -157,8 +156,8 @@ def default_tunnel():
 
 
 def default_recorder():
-    """The inert recorder block (see default_config): defaults only, unknown keys survive."""
-    return {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
+    """The recorder block (see default_config): defaults only, unknown keys survive."""
+    return {"enabled": False, "root": "/recordings", "max_gb": 0, "keep_days": 0, "pad": {"pre": 60, "post": 120}}
 
 
 def default_provider():
@@ -671,7 +670,7 @@ def validate(cfg):
     _media_folders(emby, "emby")
     _egress(cfg)
     recorder = cfg.get("recorder")
-    if recorder is None:   # a config that never mentioned the (inert) recorder gets its defaults
+    if recorder is None:   # a config that never mentioned the recorder gets its defaults
         cfg["recorder"] = recorder = default_recorder()
     _require(isinstance(recorder, dict), "recorder must be an object")
 

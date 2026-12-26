@@ -602,7 +602,7 @@ class PvrPureGameEpgTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Task 3: inert recorder config block + capabilities
 
-RECORDER_DEFAULT = {"enabled": False, "root": "", "max_gb": 0, "keep_days": 0,
+RECORDER_DEFAULT = {"enabled": False, "root": "/recordings", "max_gb": 0, "keep_days": 0,
                     "pad": {"pre": 60, "post": 120}}
 # A FastChannels state "resolved" entry of a Widevine channel, and what a channel with a FairPlay variant has beside it.
 FC_ENTRY = {"play_url": "/play/9.m3u8", "xmltv_id": "", "preview_url": "https://prov.example/master.m3u8",
