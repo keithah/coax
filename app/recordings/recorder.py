@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import traceback
+from urllib.parse import urljoin
 
 from app import drmrelay
 from app.recordings import hls
@@ -26,6 +27,8 @@ DEADLINE = 20               # seconds for one request
 STOP_WAIT = 5               # seconds stop() and close() wait for threads
 MAX_PLAYLIST = 16 << 20     # hours of segments with several key systems
 MAX_SEGMENT = 64 << 20
+REDIRECTS = 5
+PRIVATE = -1                # the status of an address that is not on the public internet, which is never fetched
 
 NO_COPY = "this channel has no copy that plays on every device yet"
 NO_FOLDER = "the recordings folder is not available"
@@ -47,13 +50,24 @@ class _Unreadable(Exception):
 
 
 def fetch_source(url, provider, binary):
-    """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer."""
+    """(status, body, final address) of one GET, the body as text for a playlist. Status 0 is no whole answer.
+    The caller has checked url; redirects are followed by hand to check each of them too."""
     import urllib3
     from app.providers import net
     end, nothing = time.monotonic() + DEADLINE, b"" if binary else ""
     resp = None
     try:
-        resp = net.send("GET", url, provider, label="recording", deadline=end, stream=True)
+        resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True)
+        for _ in range(REDIRECTS):
+            if not resp.is_redirect:
+                break
+            url = urljoin(url, resp.headers["Location"])
+            resp.close()
+            if not drmrelay.public(url):
+                return PRIVATE, nothing, url
+            resp = net.send("GET", url, provider, label="recording", deadline=end, follow=False, stream=True)
+        if resp.is_redirect:
+            return 0, nothing, url
         if resp.status_code != 200:
             return resp.status_code, nothing, resp.url
         body = net.read_body(resp, end, "recording", MAX_SEGMENT if binary else MAX_PLAYLIST)
@@ -158,6 +172,14 @@ class _Reader:
         self.systems, self.key_ids = set(rec["systems"]), set(rec["key_ids"])
         self.ask, self.skip, self.wait = True, 0, 0
         self.troubles, self.clean = set(), True
+        self.told = False               # the warning about an address inside this network, once per recording
+
+    def _fetch(self, url, provider, binary):
+        answer = self.owner.fetch(url, provider, binary)
+        if answer[0] == PRIVATE and not self.told:
+            self.told = True
+            log.warning("recording %s (%s): the source named an address inside this network", self.id, self.name)
+        return answer
 
     def _trouble(self, text):
         """Logged once until a poll without trouble."""
@@ -236,7 +258,7 @@ class _Reader:
             if self.stopped.is_set():
                 return False
             track.idle += 1
-            media = _playlist(self.owner.fetch, track.url, self.provider) if track.url else None
+            media = _playlist(self._fetch, track.url, self.provider) if track.url else None
             if media is None:
                 failed = True
                 self._trouble("the playlist of %s did not answer, trying again" % track.id)
@@ -279,7 +301,7 @@ class _Reader:
             except drmrelay.RelayError as error:   # its text never has an address
                 self._trouble(str(error))
                 return
-        master = _playlist(self.owner.fetch, url, self.provider) if url else None
+        master = _playlist(self._fetch, url, self.provider) if url else None
         listed = hls.tracks(*master) if master else []
         if not listed:
             self._trouble("the source gave no playlist, trying again")
@@ -336,8 +358,11 @@ class _Reader:
         """The bytes at a source address, or None. Also None once stopped: nothing is written after that."""
         if self.stopped.is_set():
             return None
-        status, body, _ = self.owner.fetch(url, self.provider, True)
+        status, body, _ = self._fetch(url, self.provider, True)
         if self.stopped.is_set():
+            return None
+        if status == PRIVATE:   # already logged
+            self.clean = False
             return None
         if status != 200 or not body:
             self._trouble("a segment of %s did not come (HTTP %d), trying again" % (track.id, status))
@@ -380,11 +405,17 @@ class Recorders:
 
     def __init__(self, store, relay, config_get, fetch=None, clock=time, load_state=None):
         self.store, self.relay, self.config_get = store, relay, config_get
-        self.fetch, self.clock, self.load_state = fetch or fetch_source, clock, load_state or _load_state
+        self._fetch, self.clock, self.load_state = fetch or fetch_source, clock, load_state or _load_state
         self._lock = threading.Lock()
         self._running = {}       # recording id -> _Reader
         self._starting = set()   # (owner, provider id, stream id) being looked at by start()
         self._closed = False
+
+    def fetch(self, url, provider, binary):
+        """Every read of the source: a playlist must not make coax read its own network and serve that to a user."""
+        if not drmrelay.public(url):
+            return PRIVATE, b"" if binary else "", url
+        return self._fetch(url, provider, binary)
 
     def start(self, owner, channel, provider, entry, stream_id, end):
         """The new recording, or Refused."""

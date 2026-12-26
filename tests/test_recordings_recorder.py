@@ -1,6 +1,7 @@
 """The recorder (app.recordings.recorder) against a made-up source: polls are driven by hand and the clock is fake."""
 import http.server
 import os
+import re
 import tempfile
 import threading
 import unittest
@@ -53,6 +54,7 @@ class Source:
         self.down = False
         self.first, self.count = 100, 6
         self.keys = {}                 # segment number -> its key lines, from there on
+        self.addresses = {}            # name -> the address the playlists give for it instead
         self.inits = {0: b"\x11"}      # segment number -> key id byte of the init segment, from there on
         self.extra = ""                # a line put in every media playlist
         self.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "v.m3u8"]
@@ -80,7 +82,12 @@ class Source:
                 kid = self._at(self.inits, n)
                 out.append('#EXT-X-MAP:URI="%s-init-%d.mp4?t=%s"' % (track, kid[0], TOKEN))
             out += ["#EXTINF:4.0,", "%s-%d.mp4?t=%s" % (track, n, TOKEN)]
-        return "\n".join(out)
+        return self.named("\n".join(out))
+
+    def named(self, text):
+        for name, address in self.addresses.items():
+            text = re.sub(r"%s(\?t=[\w-]+)?" % re.escape(name), address, text)
+        return text
 
     def __call__(self, url, provider, binary):
         self.requests.append(url)
@@ -92,7 +99,7 @@ class Source:
         if name in self.broken or (int(session) in self.expired):
             return 403, b"" if binary else "", url
         if name == "master.m3u8":
-            return 200, "\n".join(["#EXTM3U"] + self.master), url
+            return 200, self.named("\n".join(["#EXTM3U"] + self.master)), url
         if name.endswith(".m3u8"):
             return 200, self.media(name[0]), url
         if int(session) in self.refusing:
@@ -459,6 +466,55 @@ class PollTests(RecorderCase):
         self.assertNotIn("skd://", "".join(logs.output))
 
 
+INSIDE = ("http://127.0.0.1/x.mp4", "http://192.168.1.5/x.mp4", "http://[::1]/x.mp4", "file:///etc/hosts")
+
+
+class AddressTests(RecorderCase):
+    WARNING = "the source named an address inside this network"
+
+    def polls(self, count=recorder.TRIES + 2):
+        """What a recording of some polls logs about addresses; none inside this network was ever asked for."""
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            rec_id = self.start()
+            for _ in range(count):
+                self.poll(rec_id)
+        self.assertEqual([url for url in self.source.requests if url.startswith(INSIDE)], [])
+        self.assertNotRegex("".join(logs.output), r"127\.0|192\.168|::1|etc/hosts")
+        self.assertEqual([line for line in logs.output if self.WARNING in line],
+                         ["WARNING:coax.recordings:recording %s (Raccoon Network HD): %s" % (rec_id, self.WARNING)])
+        return rec_id
+
+    def test_segments_inside_this_network(self):
+        self.source.addresses = {"v-%d.mp4" % (103 + i): url for i, url in enumerate(INSIDE)}
+        rec_id = self.polls()
+        self.assertEqual((self.rows(rec_id), len(self.rows(rec_id, "a0"))), ([], 3))
+        self.poll(rec_id, 5)
+        for _ in range(recorder.TRIES + 1):
+            self.poll(rec_id)
+        self.assertEqual(self.saved(rec_id)[0], "v-107.mp4")
+
+    def test_an_init_segment_inside_this_network(self):
+        self.source.addresses = {"v-init-17.mp4": INSIDE[0]}
+        self.assertEqual(self.rows(self.polls()), [])
+
+    def test_a_playlist_inside_this_network(self):
+        self.source.addresses = {"a.m3u8": INSIDE[1]}
+        rec_id = self.polls()
+        self.assertEqual((len(self.rows(rec_id)), self.rows(rec_id, "a0")), (3, []))
+
+    def test_a_start_reads_no_playlist_inside_this_network(self):
+        self.source.addresses = {"v.m3u8": INSIDE[0]}
+        with self.assertRaises(recorder.Refused):
+            self.start()
+        self.assertNotIn(INSIDE[0], self.source.requests)
+
+    def test_a_public_address_is_fetched(self):
+        self.source.addresses = {"v-104.mp4": "https://8.8.8.8/live/1/other.mp4"}
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertEqual(self.saved(rec_id), ["v-103.mp4", "other.mp4", "v-105.mp4"])
+
+
 class EndTests(RecorderCase):
     def state(self, rec_id):
         rec = self.store.get(rec_id)
@@ -631,11 +687,14 @@ class ThreadTests(RecorderCase):
 
 class FetchTests(unittest.TestCase):
     def setUp(self):
+        seen = self.seen = []
+
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                if self.path == "/moved":
+                seen.append(self.path)
+                if self.path in ("/moved", "/loop"):
                     self.send_response(302)
-                    self.send_header("Location", "/a/list.m3u8")
+                    self.send_header("Location", "/a/list.m3u8" if self.path == "/moved" else "/loop")
                     self.end_headers()
                     return
                 body = b"#EXTM3U"
@@ -653,6 +712,16 @@ class FetchTests(unittest.TestCase):
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.root = "http://127.0.0.1:%d" % self.server.server_port
 
+    def test_a_redirect_into_this_network_is_not_followed(self):
+        self.assertEqual(recorder.fetch_source(self.root + "/moved", PROVIDER, True)[1], b"")
+        self.assertEqual(self.seen, ["/moved"])
+
+    def test_redirects_end(self):
+        with mock.patch("app.plexserver.server._local_host", return_value=False):
+            self.assertEqual(recorder.fetch_source(self.root + "/loop", PROVIDER, True)[:2], (0, b""))
+        self.assertLess(len(self.seen), 12)
+
+    @mock.patch("app.plexserver.server._local_host", lambda url: False)
     def test_the_default_fetch(self):
         self.assertEqual(recorder.fetch_source(self.root + "/moved", PROVIDER, False),
                          (200, "#EXTM3U", self.root + "/a/list.m3u8"))

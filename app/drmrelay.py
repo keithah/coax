@@ -35,6 +35,12 @@ def _at_fastchannels(provider, address):
     return address if same else ""
 
 
+def public(url):
+    """Whether an address a source gave is one on the public internet."""
+    from app.plexserver.server import _local_host
+    return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
+
+
 def addresses(provider, entry, system):
     """{"manifest", "license", and for FairPlay "certificate" (an address or "") and "inline" (base64 or "")}: what the
     relay asks for one channel and key system, or None when the stored fields do not name them. "headers" are those
@@ -94,11 +100,10 @@ class Relay:
 
     def manifest(self, provider, found):
         """The source's manifest address, to redirect the player to. Only ever one on the public internet."""
-        from app.plexserver.server import _local_host
         url = found["manifest"]
         if _at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url)
-        if not url.isascii() or not url.lower().startswith(("http://", "https://")) or _local_host(url):
+        if not public(url):
             raise RelayError("manifest: FastChannels gave no public address")
         return url
 
