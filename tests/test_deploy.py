@@ -66,12 +66,12 @@ class SettingsReferenceTests(unittest.TestCase):
 @unittest.skipUnless(shutil.which("sh"), "no sh")
 class EntrypointTests(unittest.TestCase):
     def run_entrypoint(self, jellyfin_files, emby_owner):
-        """The entrypoint as root, with /jellyfin and /emby pointed at temporary folders and the system tools it
+        """The entrypoint as root, with /jellyfin, /emby and /recordings pointed at temporary folders and the system tools it
         changes things with recorded instead of run."""
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
-        bin_, jf, em, log = (os.path.join(tmp, x) for x in ("bin", "jellyfin", "emby", "log"))
-        for d in (bin_, jf, em, os.path.join(tmp, "data")):
+        bin_, jf, em, rec, log = (os.path.join(tmp, x) for x in ("bin", "jellyfin", "emby", "recordings", "log"))
+        for d in (bin_, jf, em, rec, os.path.join(tmp, "data")):
             os.mkdir(d)
         for name in jellyfin_files:
             open(os.path.join(jf, name), "w").close()
@@ -90,23 +90,24 @@ class EntrypointTests(unittest.TestCase):
         with open(os.path.join(ROOT, "docker-entrypoint.sh")) as f:
             script = f.read()
         script = (script.replace("DATA=/data", "DATA=%s/data" % tmp)
-                  .replace("/jellyfin /emby", "%s %s" % (jf, em)))
+                  .replace("/jellyfin /emby /recordings", "%s %s %s" % (jf, em, rec)))
         path = os.path.join(tmp, "entrypoint.sh")
         with open(path, "w") as f:
             f.write(script)
         env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ.get("PATH", ""))
         subprocess.run(["sh", path, "true"], env=env, check=True, capture_output=True, timeout=30)
         with open(log) as f:
-            return f.read(), jf, em
+            return f.read(), jf, em, rec
 
-    def test_an_empty_folder_docker_made_for_jellyfin_or_emby_is_given_to_coax(self):
-        out, jf, em = self.run_entrypoint([], "0")
+    def test_an_empty_folder_docker_made_for_an_optional_mount_is_given_to_coax(self):
+        out, jf, em, rec = self.run_entrypoint([], "0")
+        self.assertIn("chown 1000:1000 %s\n" % rec, out)
         self.assertIn("chown 1000:1000 %s\n" % jf, out)
         self.assertIn("chown 1000:1000 %s\n" % em, out)
         self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002 ")
 
     def test_a_shared_folder_in_use_is_never_re_owned_but_its_group_is_kept(self):
-        out, jf, em = self.run_entrypoint(["Movies"], "1001")   # Jellyfin's has files, Emby's is someone's
+        out, jf, em, _ = self.run_entrypoint(["Movies"], "1001")   # Jellyfin's has files, Emby's is someone's
         self.assertNotIn(jf, out)
         self.assertNotIn(em, out)
         self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002 ")

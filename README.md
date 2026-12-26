@@ -206,7 +206,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
-      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to an existing folder with room that user 1000 can write. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
+      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to a folder with room. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
     restart: unless-stopped
     networks:
       - default
@@ -420,8 +420,9 @@ EMBY_FOLDER=
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
 # Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
 # without it. See "Recordings of protected channels" in the README.
-# Give it a folder with room. The folder must already exist and user 1000 must be able to write it,
-# or recording stays off. It is outside coax's data folder, so backups stay small.
+# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder already
+# in use is never re-owned: its group is used, so make it group-writable. It is outside coax's data
+# folder, so backups stay small.
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 RECORDINGS_FOLDER=
@@ -667,7 +668,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
-      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to an existing folder with room that user 1000 can write. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
+      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to a folder with room. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
     restart: unless-stopped
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
@@ -884,8 +885,9 @@ EMBY_FOLDER=
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
 # Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
 # without it. See "Recordings of protected channels" in the README.
-# Give it a folder with room. The folder must already exist and user 1000 must be able to write it,
-# or recording stays off. It is outside coax's data folder, so backups stay small.
+# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder already
+# in use is never re-owned: its group is used, so make it group-writable. It is outside coax's data
+# folder, so backups stay small.
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 RECORDINGS_FOLDER=
@@ -2283,9 +2285,10 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 
 - **What is stored:** the source's encrypted segments, exactly as sent. coax does not decrypt them, holds no keys
   and cannot play a recording itself.
-- **Where:** in the recordings folder, set with `RECORDINGS_FOLDER` in `.env`. The folder must already exist and
-  user 1000 must be able to write it. It is outside the data folder, so it is not in backups. When less than 5 GB
-  is free on it, a recording stops and keeps what it saved.
+- **Where:** in the recordings folder, set with `RECORDINGS_FOLDER` in `.env`. coax takes over an empty folder
+  Docker created for it; a folder already in use is never re-owned, its group is used, so make it group-writable.
+  It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
+  keeps what it saved.
 - **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
   devices can play. Any other channel is refused, with the reason.
 - **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12

@@ -706,8 +706,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
     protected recording older than about 10 hours;
   - a real FastChannels or a real license through these routes;
-  - the `/recordings` mount in a container. The entrypoint sets no owner for it, so a folder Docker creates belongs
-    to root and recording stays off.
+  - the `/recordings` mount in a container (the entrypoint's owner and group handling was run only by its test,
+    with the system tools faked).
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
   Known limits:
