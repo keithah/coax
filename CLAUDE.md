@@ -710,14 +710,27 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     with the system tools faked).
   Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
   marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
+  To settle before a release:
+  - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
+    sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
+    than by timestamps could be a segment off; not checked on any player;
+  - only the first video playlist is checked at the start. A separate audio track or another quality level that
+    never has both systems is left out from start to end, and the recording still lists as playable (read, not run);
+  - `capabilities` and every recordings route stat the recordings folder on each request, so a recordings share that
+    hangs holds up every app's start;
+  - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
+    300 s each;
+  - a stalled track asks FastChannels for the manifest again every 60 s until the end;
+  - two users recording one channel are two streams on the source;
+  - nobody has measured the disk a recording of every quality level takes.
   Known limits:
   - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
     on some players;
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
-  - a recording can list as playable with Widevine while its FastChannels entry has no Widevine block;
+  - a key group with both systems and a third key line keeps that line as sent, an https key address included;
   - an unreadable FastChannels state answers 410;
-  - the owner is the account name (accounts have no id); with sign-in at home off, a request without a device token is
-    an admin and can record, list, play and delete every recording.
+  - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
+    token is an admin and can record, list, play and delete every recording.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
