@@ -18,6 +18,7 @@ import json
 import select
 import shutil
 import socket
+import sys
 import logging
 import os
 import posixpath
@@ -37,6 +38,8 @@ from app import drmrelay
 from app import ondemand
 from app import renditions
 from app import viewers
+from app.recordings import recorder
+from app.recordings.store import Store
 
 log = logging.getLogger("coax.server")
 
@@ -79,6 +82,8 @@ XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
+RECORDING_POSITION = r"/client/v1/recordings/([0-9a-f]{32})/position"   # an app sends it every few seconds, no change
+RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
 # Audited as their own events, not as changes.
@@ -298,6 +303,7 @@ class App:
         self.vod = None             # app.vod.Library, set by main
         self.vod_plays = None       # app.vodproxy.Plays, set by main
         self.drm = drmrelay.Relay()
+        self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
@@ -1424,6 +1430,10 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
+        ("GET", r"/client/v1/recordings", "h_client_recordings", "recorder"),
+        ("POST", r"/client/v1/recordings", "h_client_recordings_start", "recorder"),
+        ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
+        ("PUT", RECORDING_POSITION, "h_client_recordings_position", "recorder"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1844,7 +1854,7 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
-                    and not re.fullmatch(DRM_LICENSE, path)
+                    and not re.fullmatch(DRM_LICENSE, path) and not re.fullmatch(RECORDING_POSITION, path)
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -1959,6 +1969,10 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=True).encode("utf-8")   # ascii: a surrogate in a name/config value must not 500 the endpoint
         self._send_bytes(status, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def _send_no_content(self):
+        self.send_response(204)
+        self.end_headers()
 
     def _send_error(self, status, message, as_json=True):
         if as_json:
@@ -2395,7 +2409,8 @@ class Handler(BaseHTTPRequestHandler):
                 "expires_in": clientapi.MEDIA_FOR}
 
     def h_client_capabilities(self):
-        return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place)
+        return clientapi.capabilities(self.app.store.get(), self.app.catalogs, self._place,
+                                      self.app.recorders.store.usable())
 
     def _drm_source(self, uid, system):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404."""
@@ -2445,6 +2460,70 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
+
+    def _recordings_call(self, what, fn, *args):
+        """A 503 when the disk does not do it, never a 404: the app would forget the recording."""
+        try:
+            return fn(*args)
+        except (OSError, KeyError, ValueError) as exc:
+            log.warning("cannot %s: %s", what, type(exc).__name__)
+            raise ApiError(503, "the recordings folder did not answer, try again")
+
+    def _recording(self, rec):
+        """One recording as this caller sees it."""
+        return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
+                                                 self.app.recorders.store, self.user))
+
+    def _own_recording(self, rec_id):
+        """The recording when the caller may change it: their own, or any for an admin."""
+        rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
+        if rec is None:
+            raise not_found("no such recording")
+        if rec["owner"] != self.user and not self.is_admin:
+            raise ApiError(403, "this is another user's recording")
+        return rec
+
+    def h_client_recordings(self):
+        found = self._recordings_call("list the recordings", self.app.recorders.store.all)
+        return {"recordings": [self._recording(rec) for rec in found if self.is_admin or rec["owner"] == self.user]}
+
+    def h_client_recordings_start(self):
+        body = self._body_object(limit=4096)
+        uid, end, now = body.get("channel"), body.get("end"), time.time()
+        if type(uid) is not int:   # not isinstance: true is an int
+            raise bad_request("channel must be the channel's uid")
+        if type(end) not in (int, float) or not now < end <= now + RECORD_AHEAD:
+            raise bad_request("end must be a unix time in the next 12 hours")
+        pvr, cfg = lazy("app.pvr"), self.app.store.get()
+        found = pvr.listed_channel(cfg, uid, lazy("app.guide.output"))
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        channel, name = found
+        source = pvr.drm_source(cfg, channel)
+        if source is None:
+            raise ApiError(409, recorder.NO_COPY)
+        stream_id = pvr._refs(cfg, channel)[0][0]["stream_id"]   # of the main stream, which drm_source read
+        try:
+            rec = self._recordings_call("start a recording", self.app.recorders.start, self.user,
+                                        {"uid": uid, "name": name}, *source, stream_id, end)
+        except recorder.Refused as exc:
+            raise ApiError(409, str(exc))
+        self._send_json(201, self._recording(rec))
+
+    def h_client_recordings_delete(self, rec_id):
+        self._own_recording(rec_id)
+        self._recordings_call("stop recording " + rec_id, self.app.recorders.stop, rec_id)
+        self._recordings_call("delete recording " + rec_id, self.app.recorders.store.delete, rec_id)
+        self._send_no_content()
+
+    def h_client_recordings_position(self, rec_id):
+        position = self._body_object(limit=4096).get("position")
+        if type(position) not in (int, float) or not 0 <= position <= sys.float_info.max:   # NaN and Infinity are JSON here
+            raise bad_request("position must be a number of seconds, 0 or more")
+        self._own_recording(rec_id)
+        self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
+                              self.user, position)
+        self._send_no_content()
 
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is

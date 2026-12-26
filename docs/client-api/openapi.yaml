@@ -460,8 +460,8 @@ paths:
                 type: object
                 required: [recorder, recordings, timers, drm, roles, profiles, link, hls_everywhere, abr]
                 properties:
-                  recorder: {type: string, description: "\"none\": this server does not record."}
-                  recordings: {type: boolean}
+                  recorder: {type: string, description: "\"none\": this server makes no recordings of clear channels."}
+                  recordings: {type: boolean, description: "True: this server can record protected channels, see /client/v1/recordings."}
                   timers: {type: boolean}
                   drm: {type: boolean, description: "A channel some lineup lists comes with DRM data. Its `streams` say what can play it."}
                   roles: {type: boolean}
@@ -528,8 +528,96 @@ paths:
         "404": {$ref: "#/components/responses/NoDrm"}
         "413": {$ref: "#/components/responses/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/recordings:
+    get:
+      summary: The recordings of protected channels, the newest first.
+      description: |
+        The role `recorder` sees its own and an admin sees everyone's. coax saves the encrypted video as the source sends
+        it and never decrypts it.
+      responses:
+        "200":
+          description: The recordings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recordings]
+                properties:
+                  recordings:
+                    type: array
+                    items: {$ref: "#/components/schemas/Recording"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+    post:
+      summary: Record a protected channel from now on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, end]
+              properties:
+                channel: {type: integer, description: "The channel's `uid`."}
+                end: {type: number, description: "Unix seconds, at most 12 hours ahead."}
+      responses:
+        "201":
+          description: It records.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404":
+          description: No lineup lists the channel.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: |
+            It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
+            both key systems, its source did not answer, this user records it already, or the recordings folder is not there.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}:
+    delete:
+      summary: Delete a recording. One in progress is stopped first.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "204": {description: Deleted.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/position:
+    put:
+      summary: Keep where this user stopped watching, for all of their devices.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [position]
+              properties:
+                position: {type: number, minimum: 0, description: "Seconds from the start of the recording."}
+      responses:
+        "204": {description: Saved.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
 components:
   parameters:
+    Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
     Lineup: {name: id, in: path, required: true, schema: {type: string}}
@@ -538,6 +626,21 @@ components:
   responses:
     Error:
       description: Refused. The message says why.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotYours:
+      description: The account's role is below `recorder`, or it is another user's recording and the caller is not an admin.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NoRecording:
+      description: No such recording.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    RecordingsFolder:
+      description: The server cannot read or write its recordings now. Try again, the recording may still be there.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -625,6 +728,33 @@ components:
             wrapper: {type: string}
             unwrapper: {type: string}
             unwrapper_params: {type: object, additionalProperties: {type: string}}
+    Recording:
+      type: object
+      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine]
+      properties:
+        id: {type: string}
+        channel:
+          type: object
+          description: The channel as it was when the recording started.
+          required: [uid, name]
+          properties:
+            uid: {type: integer}
+            name: {type: string}
+        start: {type: integer, description: "Unix seconds."}
+        end: {type: integer, description: "Unix seconds. When it was to end, also for one that stopped before."}
+        state: {type: string, enum: [recording, done, stopped]}
+        reason: {type: string, description: "Why coax stopped it before its end, in words for the user, else empty."}
+        systems: {type: array, items: {type: string, enum: [fairplay, widevine]}, description: "The key systems of what is saved."}
+        playable:
+          type: object
+          description: True for a key system once something is saved that it can play.
+          required: [fairplay, widevine]
+          properties:
+            fairplay: {type: boolean}
+            widevine: {type: boolean}
+        unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source gives no key for it, else null."}
+        position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
+        mine: {type: boolean, description: "The asking user made it."}
     Kind:
       type: string
       enum: [app, tv, home]

@@ -18,6 +18,7 @@ from app import VERSION
 from app import mdns
 from app import pvr
 from app.config import atomic_write
+from app.recordings import hls
 
 log = logging.getLogger("coax.clientapi")
 
@@ -100,9 +101,19 @@ def server_info(server_id, cfg, accounts, tunnel):
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 
 
-def capabilities(cfg, catalogs, place):
-    """place: "home" or "away", where the caller is now."""
+def recording(rec, store, user):
+    """One recording as user sees it. store is app.recordings.store.Store; it can raise OSError."""
+    saved = any(store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
+    return {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
+            "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
+            "playable": {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)},
+            "unlicensed_since": rec.get("unlicensed_since"), "position": store.position(rec["id"], user),
+            "mine": rec["owner"] == user}
+
+
+def capabilities(cfg, catalogs, place, recordings):
+    """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
-    return dict(pvr.capabilities(cfg, catalogs=catalogs), roles=True, profiles=True, link=True,
+    return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})

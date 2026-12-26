@@ -223,6 +223,15 @@ def start_scheduler(store, on_refresh=None):
         log.exception("provider scheduler failed to start")
 
 
+def resume_recordings(app):
+    """Go on with the recordings a restart cut."""
+    try:
+        if app.recorders.store.usable():
+            app.recorders.resume_all()
+    except Exception:  # noqa: BLE001 - live TV works without recordings
+        log.exception("could not go on with the recordings")
+
+
 def main(argv=None):
     setup_logging()
     path = os.environ.get("COAX_CONFIG", configmod.DEFAULT_PATH)
@@ -342,6 +351,7 @@ def main(argv=None):
     except OSError as exc:
         log.error("cannot listen on port %d: %s", port, exc)
         return 2
+    resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same
     try:   # Plex and other apps find each lineup as an HDHomeRun tuner on the LAN
         importlib.import_module("app.hdhr").start(store)
     except Exception:  # noqa: BLE001 - live TV works without discovery
@@ -386,6 +396,7 @@ def main(argv=None):
         httpd.serve_forever(poll_interval=0.5)
     finally:
         httpd.server_close()
+        app.recorders.close()
         if app.tunnel is not None:
             app.tunnel.stop()
         if app.fcsync is not None:

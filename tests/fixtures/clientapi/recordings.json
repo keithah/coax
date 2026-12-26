@@ -1,0 +1,26 @@
+{
+  "recordings": [
+    {
+      "id": "3f0c9a52d7e84b16a1c05d2e9b7f4860",
+      "channel": {
+        "uid": 3,
+        "name": "Raccoon Network HD"
+      },
+      "start": 1700000000,
+      "end": 1700003600,
+      "state": "done",
+      "reason": "",
+      "systems": [
+        "fairplay",
+        "widevine"
+      ],
+      "playable": {
+        "fairplay": true,
+        "widevine": true
+      },
+      "unlicensed_since": null,
+      "position": 1284.5,
+      "mine": true
+    }
+  ]
+}

@@ -87,6 +87,19 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.rows(rec_id, "../v0"), [])
         self.assertRaises(ValueError, self.store.append, rec_id, "../v0", ROW)
 
+    def test_has_rows(self):
+        rec_id = self.new()["id"]
+        path = os.path.join(self.root, rec_id, "v0.jsonl")
+        self.assertFalse(self.store.has_rows(rec_id, "v0"))
+        with open(path, "w") as handle:
+            handle.write('{"file": "v0-')   # torn by a crash
+        self.assertFalse(self.store.has_rows(rec_id, "v0"))
+        os.remove(path)
+        self.store.append(rec_id, "v0", ROW)
+        self.assertTrue(self.store.has_rows(rec_id, "v0"))
+        self.assertFalse(self.store.has_rows(rec_id, "../v0"))
+        self.assertFalse(self.store.has_rows("0" * 32, "v0"))
+
     def test_a_torn_row_does_not_take_the_next_one_with_it(self):
         rec_id = self.new()["id"]
         self.store.append(rec_id, "v0", ROW)
