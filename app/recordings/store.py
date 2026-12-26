@@ -13,6 +13,7 @@ from app.config import atomic_write
 log = logging.getLogger("coax.recordings")
 
 FLOOR = 5 << 30   # bytes free below which nothing new is written
+ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it asks for a key per track, and again
 
 # Ids and names arrive from URLs: always fullmatch, "$" would let a trailing newline through.
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -105,6 +106,16 @@ class Store:
             recording.update(fields)
             _write_json(path, recording)
             return recording
+
+    def refuse(self, rec_id: str, user: str, now: float):
+        """Notes that the source gave no key for a play."""
+        with self._lock:
+            recording = self.get(rec_id)
+            if recording is None:
+                raise KeyError(rec_id)
+            refused = recording["refused"]
+            if not refused or refused[-1]["user"] != user or now - refused[-1]["time"] > ONE_PLAY:
+                self.update(rec_id, refused=refused + [{"time": now, "user": user}])
 
     def delete(self, rec_id: str):
         with self._lock:

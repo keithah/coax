@@ -20,7 +20,12 @@ PLAY_FOR = 120   # a play has no end coax can see: it leaves Status this long af
 
 
 class RelayError(Exception):
-    """What went wrong, naming the step. Never the upstream's answer or address."""
+    """What went wrong, naming the step. Never the upstream's answer or address. status is FastChannels' HTTP status when
+    it is what went wrong, else 0."""
+
+    def __init__(self, text, status=0):
+        super().__init__(text)
+        self.status = status
 
 
 def _at_fastchannels(provider, address):
@@ -80,7 +85,7 @@ def _ask(step, method, provider, url, data=None, headers=None):
         if step == "manifest" and resp.is_redirect:
             return urljoin(url, resp.headers["Location"])
         if resp.status_code != 200 or step == "manifest":   # a manifest it serves itself is not reachable from away
-            raise RelayError("%s: FastChannels answered HTTP %d" % (step, resp.status_code))
+            raise RelayError("%s: FastChannels answered HTTP %d" % (step, resp.status_code), resp.status_code)
         body = net.read_body(resp, end, step, MAX_ANSWER)
     except (net.ProviderError, urllib3.exceptions.HTTPError, OSError, ValueError):
         raise RelayError("%s: FastChannels did not answer" % step) from None

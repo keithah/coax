@@ -24,6 +24,7 @@ log = logging.getLogger("coax.clientapi")
 
 API = 1
 MEDIA_FOR = 6 * 3600   # a media token's life
+RECORDING = "rec:"      # before a recording's id in a media token: no stream address can name a channel like that
 MEDIA_GAP = 120        # one in use when it ends goes on until it is unused this long: a player keeps its address
 
 
@@ -52,10 +53,10 @@ def identity(data_dir):
     return made
 
 
-def mint(key, device_id, channel):
+def mint(key, device_id, channel, life=MEDIA_FOR):
     """The t= of one channel's playlist and segment addresses, for a player that cannot send the device's token.
-    key is identity()'s, channel the uuid in the address."""
-    text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + MEDIA_FOR)
+    key is identity()'s, channel the uuid in the address, or RECORDING and a recording's id."""
+    text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + life)
     mac = hmac.digest(base64.b64decode(key), text, "sha256")
     return base64.urlsafe_b64encode(text + b"|" + mac).decode("ascii").rstrip("=")
 
@@ -101,13 +102,20 @@ def server_info(server_id, cfg, accounts, tunnel):
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 
 
+def playable(rec, store):
+    """{key system: whether something is saved that it can play}."""
+    saved = any(store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
+    return {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)}
+
+
 def recording(rec, store, user):
     """One recording as user sees it. store is app.recordings.store.Store; it can raise OSError."""
-    saved = any(store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
+    refused = rec["refused"]
     return {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
             "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
-            "playable": {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)},
-            "unlicensed_since": rec.get("unlicensed_since"), "position": store.position(rec["id"], user),
+            "playable": playable(rec, store),
+            # One refusal can be a hiccup of the source.
+            "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
             "mine": rec["owner"] == user}
 
 

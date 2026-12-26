@@ -16,7 +16,6 @@ import inspect
 import ipaddress
 import json
 import select
-import shutil
 import socket
 import sys
 import logging
@@ -38,7 +37,7 @@ from app import drmrelay
 from app import ondemand
 from app import renditions
 from app import viewers
-from app.recordings import recorder
+from app.recordings import hls, recorder
 from app.recordings.store import Store
 
 log = logging.getLogger("coax.server")
@@ -83,9 +82,13 @@ HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   
 XC_LIVE = r"/live/([^/]{1,200})/([^/]{1,200})/(\d+)(?:\.ts)?"
 DRM_LICENSE = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/license"   # a player's raw key request, no change
 RECORDING_POSITION = r"/client/v1/recordings/([0-9a-f]{32})/position"   # an app sends it every few seconds, no change
+RECORDING_LICENSE = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/license"   # as DRM_LICENSE
+KEY_REQUEST = DRM_LICENSE + "|" + RECORDING_LICENSE
 RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 # Where a media token (t=) counts, each form in full: "/stream/x/../../index.html" is the web UI.
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
+RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
+RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -1434,6 +1437,12 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/client/v1/recordings", "h_client_recordings_start", "recorder"),
         ("DELETE", r"/client/v1/recordings/([0-9a-f]{32})", "h_client_recordings_delete", "recorder"),
         ("PUT", RECORDING_POSITION, "h_client_recordings_position", "recorder"),
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8", "h_client_recordings_master",
+         "recorder"),
+        ("GET", RECORDING_TRACK, "h_client_recordings_track", "viewer"),   # a t=, else a recorder: _played_recording
+        ("GET", RECORDING_FILE, "h_client_recordings_file", "viewer"),
+        ("GET", r"/client/v1/recordings/([0-9a-f]{32})/fairplay/certificate", "h_client_recordings_certificate", "recorder"),
+        ("POST", RECORDING_LICENSE, "h_client_recordings_license", "recorder"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
@@ -1671,6 +1680,9 @@ class Handler(BaseHTTPRequestHandler):
         if media:
             self.user, self.role, self.device = media["user"], "viewer", media
             return
+        if self.query.get("t") and self._recording_media():   # at home too: a player has to learn that it ended
+            self.close_connection = True   # the body is left unread
+            raise ApiError(401, "this address has ended, load the recording again")
         if self.via == "local" and not self._home_signs_in():
             self.user, self.role, self.trusted = "local", "admin", True
             return
@@ -1687,14 +1699,21 @@ class Handler(BaseHTTPRequestHandler):
         """What the device may do on its account, which has this role."""
         return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
 
+    def _recording_media(self):
+        """The recording whose track or file this address is, as a media token names it, or None."""
+        path = urllib.parse.urlsplit(self.path).path
+        at = re.fullmatch(RECORDING_TRACK, path) or re.fullmatch(RECORDING_FILE, path)
+        return clientapi.RECORDING + at.group(1) if at else None
+
     def _media_device(self):
-        """The device whose t= this stream address carries, or None. One that is not valid counts as none, so at home
-        the stream plays on as for any machine."""
+        """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
+        at home the stream plays on as for any machine."""
         at = re.fullmatch(MEDIA_PATH, urllib.parse.urlsplit(self.path).path)
+        media = at.group(1) if at else self._recording_media()
         token = self.query.get("t")
-        if not at or not token or self.command not in ("GET", "HEAD"):
+        if not media or not token or self.command not in ("GET", "HEAD"):
             return None
-        found = clientapi.media_device(self.app.identity["key"], token, at.group(1))
+        found = clientapi.media_device(self.app.identity["key"], token, media)
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
         if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
                 or not self.app.media_uses.allow(token, found[1]):
@@ -1854,7 +1873,7 @@ class Handler(BaseHTTPRequestHandler):
                                                       self.client_address[0] not in LOCAL_ADDRESSES):
                     raise ApiError(403, "internal API is only available from 127.0.0.1")
                 routed = method in ("POST", "PUT", "DELETE") and path not in AUTH_EVENTS \
-                    and not re.fullmatch(DRM_LICENSE, path) and not re.fullmatch(RECORDING_POSITION, path)
+                    and not re.fullmatch(KEY_REQUEST, path) and not re.fullmatch(RECORDING_POSITION, path)
                 self._check_role(name, role)
                 # The HLS routes too: their GET tunes a line (hub.hls_session) and holds it until the idle reaper.
                 hls_head = {"h_stream_master": "application/vnd.apple.mpegurl",
@@ -1939,7 +1958,7 @@ class Handler(BaseHTTPRequestHandler):
         # body (a backup zip) and a DRM license call the player's raw key request, so the JSON-body
         # rule below does not apply to exactly those. The cross-site checks above still apply, everywhere.
         path = urllib.parse.urlsplit(self.path).path
-        if self.command == "POST" and (path == "/api/dvr/backups/restore/upload" or re.fullmatch(DRM_LICENSE, path)):
+        if self.command == "POST" and (path == "/api/dvr/backups/restore/upload" or re.fullmatch(KEY_REQUEST, path)):
             return
         kind = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
         if (self.headers.get("Content-Length") or "0").strip() != "0" and kind != "application/json":
@@ -2418,11 +2437,14 @@ class Handler(BaseHTTPRequestHandler):
         found = pvr.listed_channel(cfg, int(uid), lazy("app.guide.output"))
         if found is None:
             raise not_found("unknown channel %s" % uid)
-        source = pvr.drm_source(cfg, found[0])
-        addresses = source and drmrelay.addresses(*source, system)
+        source = pvr.drm_source(cfg, found[0]) or ({}, {})
+        return (found[1], *source, self._drm_addresses(*source, system))
+
+    def _drm_addresses(self, provider, entry, system):
+        addresses = entry and drmrelay.addresses(provider, entry, system)
         if not addresses:
             raise not_found("this channel is not available with %s" % system)
-        return (found[1], *source, addresses)
+        return addresses
 
     def _drm_play(self, uid, channel, system):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
@@ -2439,13 +2461,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_drm_certificate(self, uid):
         _channel, provider, entry, found = self._drm_source(uid, "fairplay")
+        self._send_certificate(provider, entry, found)
+
+    def _send_certificate(self, provider, entry, found):
         try:
             body = self.app.drm.certificate(provider, entry, found)
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
-    def h_client_drm_license(self, uid, system):
+    def _key_request(self):
         try:
             key_request = self._raw_body(drmrelay.MAX_KEY_REQUEST)   # read before any refusal: the connection lives on
             if not key_request:
@@ -2453,11 +2478,22 @@ class Handler(BaseHTTPRequestHandler):
         except ApiError:
             self.close_connection = True   # the body is left unread
             raise
-        channel, provider, _entry, found = self._drm_source(uid, system)
+        return key_request
+
+    def _license(self, provider, entry, system, key_request, refused=None):
+        """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
+        found = self._drm_addresses(provider, entry, system)
         try:
-            body = self.app.drm.license(provider, found, key_request)
+            return self.app.drm.license(provider, found, key_request)
         except drmrelay.RelayError as exc:
+            if refused and 400 <= exc.status < 500:
+                refused()
             raise ApiError(424, str(exc))
+
+    def h_client_drm_license(self, uid, system):
+        key_request = self._key_request()
+        channel, provider, entry, _found = self._drm_source(uid, system)
+        body = self._license(provider, entry, system, key_request)
         self._drm_play(uid, channel, system)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
@@ -2483,11 +2519,15 @@ class Handler(BaseHTTPRequestHandler):
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
                                                  self.app.recorders.store, self._recorder_user))
 
-    def _own_recording(self, rec_id):
-        """The recording when the caller may change it: their own, or any for an admin."""
+    def _any_recording(self, rec_id):
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
         if rec is None:
             raise not_found("no such recording")
+        return rec
+
+    def _own_recording(self, rec_id):
+        """The recording when the caller may play and change it: their own, or any for an admin."""
+        rec = self._any_recording(rec_id)
         if rec["owner"] != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
         return rec
@@ -2534,6 +2574,95 @@ class Handler(BaseHTTPRequestHandler):
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
                               self._recorder_user, position)
         self._send_no_content()
+
+    def _played_recording(self, rec_id):
+        """The recording a track or file is asked of. A t= was made for it (_media_device) by a caller who may play it;
+        without one the caller has to be one."""
+        if self.media_token:
+            return self._any_recording(rec_id)
+        self._check_role("a recording's track or file", "recorder")
+        return self._own_recording(rec_id)
+
+    def _needs_system(self, rec, system):
+        if not self._recordings_call("read recording " + rec["id"], clientapi.playable, rec, self.app.recorders.store)[system]:
+            raise not_found("this recording does not play with %s" % system)
+
+    def _recording_address(self, rec_id, system, token):
+        """What gives a name in a playlist its address."""
+        query = token and "?t=" + token
+        return lambda name: "/client/v1/recordings/%s/%s/%s%s" % (
+            rec_id, system if name.endswith(".m3u8") else "files", name, query)
+
+    def _recording_entry(self, rec):
+        """(provider, entry) of the recorded stream as FastChannels has it now, (None, None) once it is gone."""
+        provider = next((p for p in self.app.store.get()["providers"]
+                         if p["id"] == rec["provider"] and p.get("enabled", True) is not False), None)
+        entry = provider and lazy("app.providers.fastchannels").load_state(provider["id"])["resolved"].get(str(rec["stream"]))
+        return (provider, entry) if entry else (None, None)
+
+    def h_client_recordings_master(self, rec_id, system):
+        rec = self._own_recording(rec_id)
+        self._needs_system(rec, system)
+        token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], clientapi.RECORDING + rec_id,
+                                               rec["end"] - rec["start"] + clientapi.MEDIA_FOR)   # at home none is needed
+        headers = {"Cache-Control": "no-store"}
+        content_id = system == "fairplay" and (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
+        if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id):   # it goes into a header
+            headers["X-Coax-Fairplay-Content-Id"] = content_id
+        body = hls.master(rec["tracks"], self._recording_address(rec_id, system, token or ""))
+        self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", headers)
+
+    def h_client_recordings_track(self, rec_id, system, track_id):
+        rec = self._played_recording(rec_id)
+        self._needs_system(rec, system)
+        if not any(track["id"] == track_id and track.get("url") != "" for track in rec["tracks"]):
+            raise not_found("no such track")
+        # Read after rec: one that is over then has all of its rows here.
+        rows = self._recordings_call("read recording " + rec_id, self.app.recorders.store.rows, rec_id, track_id)
+        try:
+            body = hls.media(rows, system, rec["state"] != "recording",
+                             self._recording_address(rec_id, system, self.media_token))   # the same t= at every reload
+        except ValueError as exc:
+            raise not_found(str(exc))
+        self._send_bytes(200, body.encode(), "application/vnd.apple.mpegurl", {"Cache-Control": "no-store"})
+
+    def h_client_recordings_file(self, rec_id, name):
+        self._played_recording(rec_id)
+        path = self._recordings_call("read recording " + rec_id, self.app.recorders.store.path, rec_id, name)
+        if path is None:
+            raise not_found("no such file")
+        self._send_file(path, renditions.TYPES[name.rpartition(".")[2]], ranges=True)
+
+    def _recording_source(self, rec_id, system):
+        """(provider, entry) that a certificate or key for the recording comes from."""
+        rec = self._own_recording(rec_id)
+        self._needs_system(rec, system)
+        provider, entry = self._recording_entry(rec)
+        if not entry:
+            raise ApiError(410, "this channel is gone from FastChannels, so its recordings cannot get a key")
+        return provider, entry
+
+    def h_client_recordings_certificate(self, rec_id):
+        provider, entry = self._recording_source(rec_id, "fairplay")
+        self._send_certificate(provider, entry, self._drm_addresses(provider, entry, "fairplay"))
+
+    def h_client_recordings_license(self, rec_id, system):
+        key_request = self._key_request()
+        provider, entry = self._recording_source(rec_id, system)
+        body = self._license(provider, entry, system, key_request, lambda: self._note_license(rec_id, refused=True))
+        self._note_license(rec_id, refused=False)
+        self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
+
+    def _note_license(self, rec_id, refused):
+        """Keeps whether the source still gives keys for the recording. The player's answer never depends on it."""
+        store = self.app.recorders.store
+        try:
+            if refused:
+                store.refuse(rec_id, self._recorder_user, time.time())
+            elif (store.get(rec_id) or {}).get("refused"):
+                store.update(rec_id, refused=[])
+        except (OSError, KeyError, ValueError) as exc:
+            log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account. A browser at home has no account (it is
@@ -3084,21 +3213,47 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_file(self, path, ctype):
+    def _send_file(self, path, ctype, ranges=False):
+        """ranges: answer a request for a part of the file with that part."""
         # Open first, size from that fd, stream from the same fd: the engine can evict the
         # file at any moment, and a 200 already sent must never turn into a failed open.
         try:
             f = open(path, "rb")
         except FileNotFoundError:
             raise ApiError(404, "segment not stored (yet)")
+        except OSError as exc:
+            log.warning("cannot read %s: %s", os.path.basename(path), type(exc).__name__)
+            raise ApiError(503, "the file could not be read, try again")
         try:
             size = os.fstat(f.fileno()).st_size
-            self.send_response(200)
+            start, end = 0, size - 1
+            part = lazy("app.vodproxy").parse_range(self.headers.get("Range")) if ranges else None
+            if part:
+                first, last = part
+                start = max(0, size - last) if first is None else first
+                end = end if first is None or last is None else min(last, end)
+                if start > end:
+                    return self._send_bytes(416, b"", ctype, {"Content-Range": "bytes */%d" % size,
+                                                              "Cache-Control": "no-store"})
+            self.send_response(206 if part else 200)
             self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Length", str(end - start + 1))
+            if ranges:
+                self.send_header("Accept-Ranges", "bytes")
+            if part:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            shutil.copyfileobj(f, self.wfile, 1024 * 256)
+            if self.command == "HEAD":
+                return
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(left, 1024 * 256))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
         finally:
             f.close()
 

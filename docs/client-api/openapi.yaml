@@ -615,8 +615,114 @@ paths:
         "403": {$ref: "#/components/responses/NotYours"}
         "404": {$ref: "#/components/responses/NoRecording"}
         "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/master.m3u8:
+    get:
+      summary: Play a recording. Ask it for each play.
+      description: |
+        Play it when `playable` says so for the key system, also while it still records. Every address in it carries a `t=`
+        of its own and needs no header. The `t=` is good for this recording only, for its length and 6 hours and as long as
+        the device is signed in; then an address answers 401, so load this one again. Treat it as a secret.
+        The key is not saved: the device asks for one at each play, see the license address. At home without a token the
+        addresses carry no `t=` and need none.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+      responses:
+        "200":
+          description: The HLS master playlist, with the key lines of this key system only.
+          headers:
+            X-Coax-Fairplay-Content-Id:
+              description: The content ID for the FairPlay key request. Absent when the one in the playlist's key line is right.
+              schema: {type: string}
+          content:
+            application/vnd.apple.mpegurl: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/{track}.m3u8:
+    get:
+      summary: One track's playlist, as the master names it.
+      description: It has no end (`EXT-X-ENDLIST`) while the recording is in progress. Takes the `t=` in the address or the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+        - {name: track, in: path, required: true, schema: {type: string}}
+        - {$ref: "#/components/parameters/MediaToken"}
+      responses:
+        "200":
+          description: The HLS media playlist.
+          content:
+            application/vnd.apple.mpegurl: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/files/{name}:
+    get:
+      summary: An init segment or a segment, encrypted as the source sent it.
+      description: Takes the `t=` in the address or the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {$ref: "#/components/parameters/MediaToken"}
+        - {name: Range, in: header, schema: {type: string}, description: "One range of bytes."}
+      responses:
+        "200":
+          description: The file.
+          content:
+            video/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            audio/aac: {schema: {type: string, format: binary}}
+        "206": {description: The part `Range` asks for.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "416": {description: The file is shorter than where `Range` starts.}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/fairplay/certificate:
+    get:
+      summary: The source's FairPlay certificate, for a recording.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The certificate's bytes.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "410": {$ref: "#/components/responses/ChannelGone"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/license:
+    post:
+      summary: The key for the player's raw key request, for a recording.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+      requestBody:
+        required: true
+        description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
+        content:
+          application/octet-stream: {schema: {type: string, format: binary}}
+      responses:
+        "200":
+          description: The answer for the player, as it is.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "410": {$ref: "#/components/responses/ChannelGone"}
+        "413": {$ref: "#/components/responses/Error"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
 components:
   parameters:
+    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token the playlist's addresses carry."}
     Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
@@ -636,6 +742,16 @@ components:
           schema: {$ref: "#/components/schemas/Error"}
     NoRecording:
       description: No such recording.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotPlayable:
+      description: No such recording or track, or it does not play with this key system.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    ChannelGone:
+      description: FastChannels no longer has the channel, so no key can come for its recordings.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -752,7 +868,7 @@ components:
           properties:
             fairplay: {type: boolean}
             widevine: {type: boolean}
-        unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source gives no key for it, else null."}
+        unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source refuses its key, after two plays it refused, else null. A key that comes clears it."}
         position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
         mine: {type: boolean, description: "The asking user made it."}
     Kind:
