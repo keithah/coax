@@ -26,7 +26,8 @@ def tracks(master_text: str, base: str) -> list:
     found, count, variant = [], {"video": 0, "audio": 0}, None
 
     def add(kind, line, url):
-        found.append({"id": "%s%d" % (kind[0], count[kind]), "kind": kind, "line": line, "url": urljoin(base, url)})
+        found.append({"id": "%s%d" % (kind[0], count[kind]), "kind": kind, "line": line,
+                      "url": urljoin(base, url) if url else ""})
         count[kind] += 1
 
     lines = _lines(master_text)
@@ -35,8 +36,9 @@ def tracks(master_text: str, base: str) -> list:
             variant = line
         elif line.startswith("#EXT-X-MEDIA:"):
             attrs = _attrs(line)
-            if attrs.get("TYPE") == "AUDIO" and attrs.get("URI"):
-                add("audio", re.sub(r',URI="[^"]*"|URI="[^"]*",', "", line), attrs["URI"])
+            if attrs.get("TYPE") == "AUDIO":
+                # No URI means the sound is inside the video segments; the group still has to be defined.
+                add("audio", re.sub(r',URI="[^"]*"|URI="[^"]*",', "", line), attrs.get("URI", ""))
         elif variant and not line.startswith("#"):
             add("video", variant, line)
             variant = None
@@ -57,7 +59,10 @@ def segments(media_text: str, base: str) -> list:
             # Reading the whole file for each range would record the wrong bytes.
             raise ValueError("byte-range playlists are not supported")
         elif line.startswith("#EXT-X-MAP:"):
-            init = urljoin(base, _attrs(line)["URI"])
+            uri = _attrs(line).get("URI")
+            if not uri:
+                raise ValueError("EXT-X-MAP has no URI")
+            init = urljoin(base, uri)
         elif line.startswith("#EXTINF:"):
             duration = float(line[len("#EXTINF:"):].split(",")[0])
         elif line == "#EXT-X-DISCONTINUITY":
@@ -98,7 +103,9 @@ def master(track_rows: list, address) -> str:
     out = ["#EXTM3U", "#EXT-X-VERSION:6"]
     for track in track_rows:
         url = address(track["id"] + ".m3u8")
-        if track["kind"] == "audio":
+        if track.get("url") == "":
+            out.append(track["line"])
+        elif track["kind"] == "audio":
             out.append('%s,URI="%s"' % (track["line"], url))
         else:
             # A source with no master has no line, and a master needs one.
@@ -109,12 +116,14 @@ def master(track_rows: list, address) -> str:
 def media(rows: list, system: str, ended: bool, address) -> str:
     out = ["#EXTM3U", "#EXT-X-VERSION:6",
            "#EXT-X-TARGETDURATION:%d" % max((math.ceil(row["duration"]) for row in rows), default=1),
-           "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:%s" % ("VOD" if ended else "EVENT")]
+           "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:EVENT"]
     keys, init = [], ""
     for row in rows:
         if row["discontinuity"]:
             out.append("#EXT-X-DISCONTINUITY")
         wanted = [line for line in row["keys"] if _system(line) == system]
+        if not wanted and any(_attrs(line).get("METHOD") != "NONE" for line in row["keys"]):
+            raise ValueError("part of this recording has no %s key" % system)
         if wanted != keys:
             # Clear segments after protected ones must say so, or the last key stays in force.
             out += wanted or [_NO_KEY]

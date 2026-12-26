@@ -39,11 +39,12 @@ class HlsTest(unittest.TestCase):
         found = sorted(hls.tracks(MASTER, BASE), key=lambda t: t["id"])
         self.assertEqual([(t["id"], t["kind"], t["url"]) for t in found], [
             ("a0", "audio", "https://8.8.8.8/live/audio/en.m3u8"),
+            ("a1", "audio", ""),
             ("v0", "video", "https://8.8.8.8/live/hi/index.m3u8"),
             ("v1", "video", "https://1.1.1.1/lo.m3u8")])
         self.assertEqual(found[0]["line"],
                          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English, main",DEFAULT=YES')
-        self.assertEqual(found[1]["line"], MASTER.splitlines()[4])
+        self.assertEqual(found[2]["line"], MASTER.splitlines()[4])
 
     def test_tracks_takes_a_media_playlist_as_one_video_track(self):
         text = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.m4s\n"
@@ -94,6 +95,38 @@ class HlsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "byte-range playlists are not supported"):
                 hls.segments(text, BASE)
 
+    def test_media_refuses_protected_rows_without_the_asked_key(self):
+        rows = [row("v0-1.mp4", (FAIR, WIDE)), row("v0-2.mp4", (key("com.apple.streamingkeydelivery", 2),))]
+        with self.assertRaisesRegex(ValueError, "part of this recording has no widevine key"):
+            hls.media(rows, hls.WIDEVINE, False, same)
+
+    def test_a_muxed_only_audio_group_stays_defined(self):
+        muxed = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Muxed",DEFAULT=YES'
+        found = hls.tracks("#EXTM3U\n%s\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO=\"aud\"\nv.m3u8\n" % muxed, BASE)
+        self.assertEqual(found[0], {"id": "a0", "kind": "audio", "line": muxed, "url": ""})
+        self.assertEqual(hls.master(found, same).splitlines()[2:],
+                         [muxed, '#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="aud"', "/r/v0.m3u8"])
+
+    def test_a_muxed_default_keeps_its_place_beside_an_alternate(self):
+        muxed = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Muxed",DEFAULT=YES'
+        alternate = '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Other"'
+        found = hls.tracks('#EXTM3U\n%s\n%s,URI="o.m3u8"\n#EXT-X-STREAM-INF:BANDWIDTH=1,AUDIO="aud"\nv.m3u8\n'
+                           % (muxed, alternate), BASE)
+        self.assertEqual([(t["id"], t["url"]) for t in found if t["kind"] == "audio"],
+                         [("a0", ""), ("a1", "https://8.8.8.8/live/o.m3u8")])
+        self.assertEqual(hls.master(found, same).splitlines()[2:4], [muxed, alternate + ',URI="/r/a1.m3u8"'])
+
+    def test_a_map_without_a_uri_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "EXT-X-MAP has no URI"):
+            hls.segments("#EXTM3U\n#EXT-X-MAP:\n#EXTINF:6,\na.m4s\n", BASE)
+
+    def test_a_new_init_segment_is_written_before_its_first_row(self):
+        rows = [row("v0-1.mp4", (), "i1.mp4"), row("v0-2.mp4", (), "i1.mp4"), row("v0-3.mp4", (), "i2.mp4")]
+        lines = hls.media(rows, hls.FAIRPLAY, False, same).splitlines()
+        wanted = ['#EXT-X-MAP:URI="/r/i1.mp4"', "/r/v0-1.mp4", "/r/v0-2.mp4", '#EXT-X-MAP:URI="/r/i2.mp4"',
+                  "/r/v0-3.mp4"]
+        self.assertEqual([line for line in lines if line in wanted], wanted)
+
     def test_media_lists_only_the_asked_system(self):
         rows = [row("v0-1.mp4", (FAIR, WIDE, READY), "v0-init.mp4"),
                 row("v0-2.mp4", (FAIR, WIDE, READY), "v0-init.mp4", discontinuity=True, duration=6.5)]
@@ -105,7 +138,8 @@ class HlsTest(unittest.TestCase):
             "#EXT-X-DISCONTINUITY", "#EXTINF:6.500,", "/r/v0-2.mp4"])
         self.assertNotIn("streamingkeydelivery", text)
         done = hls.media(rows, hls.FAIRPLAY, True, same)
-        self.assertIn("#EXT-X-PLAYLIST-TYPE:VOD", done)
+        self.assertIn("#EXT-X-PLAYLIST-TYPE:EVENT", done)
+        self.assertNotIn("VOD", done)
         self.assertTrue(done.endswith("#EXT-X-ENDLIST\n"))
 
     def test_key_change_is_kept(self):
