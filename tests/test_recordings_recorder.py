@@ -57,6 +57,7 @@ class Source:
         self.addresses = {}            # name -> the address the playlists give for it instead
         self.inits = {0: b"\x11"}      # segment number -> key id byte of the init segment, from there on
         self.extra = ""                # a line put in every media playlist
+        self.extras = {}               # track -> a line put in its playlist only
         self.master = [AUDIO + ',URI="a.m3u8"', VARIANT, "v.m3u8"]
         self.requests = []
         self.on_fetch = None
@@ -72,7 +73,7 @@ class Source:
         return table[max(started)] if started else default
 
     def media(self, track):
-        out = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:%d" % self.first] + ([self.extra] if self.extra else [])
+        out = ["#EXTM3U", "#EXT-X-MEDIA-SEQUENCE:%d" % self.first] + [self.extra, self.extras.get(track, "")]
         keys = kid = None
         for n in range(self.first, self.first + self.count):
             if self._at(self.keys, n, both()) != keys:
@@ -124,14 +125,16 @@ class RecorderCase(unittest.TestCase):
         self.store = store.Store(self.root)
         self.source, self.clock = Source(), Clock()
         self.resolved = {"s1": ENTRY}
+        state = mock.patch.object(recorder, "_load_state", lambda provider_id: {"resolved": self.resolved})
+        state.start()
+        self.addCleanup(state.stop)
         self.recorders = self.make()
         usage = mock.patch("app.recordings.store.shutil.disk_usage", return_value=Usage(9, 0, 1 << 40))
         self.usage = usage.start()
         self.addCleanup(usage.stop)
 
     def make(self, kind=ByHand):
-        return kind(self.store, self.source, lambda: {"providers": [PROVIDER]}, fetch=self.source, clock=self.clock,
-                    load_state=lambda provider_id: {"resolved": self.resolved})
+        return kind(self.store, self.source, lambda: {"providers": [PROVIDER]}, fetch=self.source, clock=self.clock)
 
     def start(self, seconds=600, owner="pat"):
         return self.recorders.start(owner, CHANNEL, PROVIDER, ENTRY, "s1", self.clock.now + seconds)["id"]
@@ -141,6 +144,11 @@ class RecorderCase(unittest.TestCase):
         self.source.first += slide
         self.clock.now += slide * 4
         return self.recorders._running[rec_id].poll_once()
+
+    def wait(self, rec_id, seconds):
+        """The clock goes on by this much, the source does not; one poll."""
+        self.clock.now += seconds
+        return self.poll(rec_id)
 
     def rows(self, rec_id, track="v0"):
         return self.store.rows(rec_id, track)
@@ -320,27 +328,100 @@ class PollTests(RecorderCase):
             pass
         self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 140)])
 
-    def test_missing_segment_does_not_hold_the_rest(self):
-        rec_id = self.start()
+    def missing(self, count=9):
+        """A recording whose next segment, v-106, starts to fail now."""
+        rec_id = self.start(seconds=6000)
         self.poll(rec_id)
-        self.source.count = 9
-        self.source.broken = {"v-106.mp4"}
-        for _ in range(recorder.TRIES + 1):
-            self.poll(rec_id)
+        self.source.count, self.source.broken = count, {"v-106.mp4"}
+        self.wait(rec_id, 4 * (count - 6))
+        return rec_id
+
+    def test_a_backlog_elsewhere_skips_no_segment(self):
+        rec_id = self.missing(count=100)
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertEqual(self.saved(rec_id, "a0")[-1], "a-199.mp4")
+        self.assertEqual(len(self.rows(rec_id)), 3)
+        self.source.broken = set()
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 200)])
+        self.assertEqual(self.gaps(rec_id), [False] * 97)
+
+    def test_a_backlog_elsewhere_stops_nothing(self):
+        rec_id = self.start(seconds=6000)
+        self.poll(rec_id)
+        self.source.count, self.source.extras = 100, {"v": "#EXT-X-BYTERANGE:100@0"}
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertEqual(self.saved(rec_id, "a0")[-1], "a-199.mp4")
+        self.assertEqual(self.store.get(rec_id)["state"], "recording")
+
+    def test_a_segment_that_comes_in_time_is_no_gap(self):
+        rec_id = self.missing()
+        for _ in range(13):
+            self.wait(rec_id, 23)
+        self.assertEqual(len(self.rows(rec_id)), 3)
+        self.source.broken = set()
+        self.poll(rec_id)
+        self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 109)])
+        self.assertEqual(self.gaps(rec_id), [False] * 6)
+
+    def test_a_segment_that_never_comes_is_a_gap(self):
+        rec_id = self.missing()
+        self.wait(rec_id, 299)
+        self.assertEqual((len(self.rows(rec_id)), len(self.rows(rec_id, "a0"))), (3, 6))
+        self.wait(rec_id, 1)
         self.assertEqual(self.saved(rec_id)[3:], ["v-107.mp4", "v-108.mp4"])
         self.assertEqual(self.gaps(rec_id)[3:], [True, False])
 
-    def test_an_outage_that_ends_mid_poll_skips_nothing(self):
+    def test_an_init_segment_is_held_too(self):
         rec_id = self.start()
         self.poll(rec_id)
-        self.source.count = 14
-        self.source.broken = {"v-%d.mp4" % n for n in range(106, 114)}
-        for _ in range(recorder.TRIES - 1):
-            self.poll(rec_id)
-        self.source.on_fetch = lambda url: "v-107" in url and self.source.broken.clear()
+        self.source.inits, self.source.broken = {0: b"\x11", 106: b"\x22", 107: b"\x33"}, {"v-init-34.mp4"}
+        self.poll(rec_id, 2)
+        self.wait(rec_id, 299)
+        self.assertEqual(len(self.rows(rec_id)), 3)
+        self.wait(rec_id, 1)
+        self.assertEqual((self.saved(rec_id)[3:], self.gaps(rec_id)[3:]), (["v-107.mp4"], [True]))
+
+    def test_a_segment_gone_from_the_playlist_is_a_gap(self):
+        rec_id = self.missing()
+        self.poll(rec_id, 7)
+        self.assertEqual(self.saved(rec_id)[3:], ["v-%d.mp4" % n for n in range(107, 116)])
+        self.assertEqual(self.gaps(rec_id)[3:], [True] + [False] * 8)
+
+    def test_a_missing_segment_at_the_end_is_a_gap(self):
+        rec_id = self.start(seconds=8)
         self.poll(rec_id)
-        self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 114)])
-        self.assertEqual(self.gaps(rec_id), [False] * 11)
+        self.source.broken = {"v-106.mp4"}
+        self.poll(rec_id, 1)
+        self.assertIsNone(self.poll(rec_id, 1))
+        self.assertEqual((self.saved(rec_id)[3:], self.gaps(rec_id)[3:]), (["v-107.mp4"], [True]))
+        self.assertEqual(self.store.get(rec_id)["state"], "done")
+
+    def test_an_outage_past_the_end_ends_the_recording(self):
+        rec_id = self.start(seconds=8)
+        self.poll(rec_id)
+        self.source.count, self.source.refusing = 1000, {1}
+        asked = len(self.source.requests)
+
+        def slow(url):
+            self.clock.now += 20 * (".m3u8" not in url)
+        self.source.on_fetch = slow
+        self.clock.now += 8
+        while self.poll(rec_id) == 0:
+            pass
+        self.assertLess(len(self.source.requests) - asked, 25)
+        self.assertEqual(self.store.get(rec_id)["state"], "done")
+
+    def test_an_unreachable_playlist_never_stops_it(self):
+        rec_id = self.start(seconds=90000)
+        self.poll(rec_id)
+        self.source.broken = {"v.m3u8", "a.m3u8"}
+        for _ in range(20):
+            self.assertEqual(self.wait(rec_id, 4000), recorder.POLL)
+        self.assertEqual(self.store.get(rec_id)["state"], "recording")
 
     def test_one_manifest_request_per_recording(self):
         rec_id = self.start()
@@ -364,14 +445,14 @@ class PollTests(RecorderCase):
     def test_numbering_that_starts_over(self):
         rec_id = self.start()
         self.poll(rec_id)
-        self.source.first = 0
-        for _ in range(recorder.TRIES + 1):
-            self.poll(rec_id)
-            self.clock.now += 1
+        self.source.first = -1
+        for _ in range(5):
+            self.poll(rec_id, 1)
+        self.assertEqual(len(self.rows(rec_id)), 3)
         self.poll(rec_id, 1)
-        saved = self.saved(rec_id)[3:]
-        self.assertEqual((saved[0], saved[-1]), ("v-4.mp4", "v-6.mp4"))
-        self.assertEqual(self.gaps(rec_id)[3:], [True, False, False])
+        self.poll(rec_id, 1)
+        self.assertEqual(self.saved(rec_id)[3:], ["v-%d.mp4" % n for n in range(5, 12)])
+        self.assertEqual(self.gaps(rec_id)[3:], [True] + [False] * 6)
         numbers = [int(name[3:-4]) for name in self.files(rec_id)]
         self.assertEqual(numbers, sorted(set(numbers)))
 
@@ -400,8 +481,8 @@ class PollTests(RecorderCase):
         self.poll(rec_id)
         self.source.refusing, self.source.session = {1}, 2
         self.poll(rec_id, 1)
-        for _ in range(recorder.IDLE):
-            self.poll(rec_id)
+        for _ in range(20):
+            self.wait(rec_id, 4)
         self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 107)])
 
     def test_an_old_playlist_right_after_a_gap(self):
@@ -434,7 +515,10 @@ class PollTests(RecorderCase):
         self.poll(rec_id)
         self.source.down, asked = True, self.source.asked
         for _ in range(100):
-            self.assertEqual(self.poll(rec_id), recorder.POLL)
+            self.poll(rec_id)
+        self.assertLess(self.source.asked - asked, 2)
+        for _ in range(100):
+            self.assertEqual(self.wait(rec_id, 4), recorder.POLL)
         self.assertLess(self.source.asked - asked, 12)
 
     def test_muxed_audio_is_listed_not_fetched(self):
@@ -472,7 +556,7 @@ INSIDE = ("http://127.0.0.1/x.mp4", "http://192.168.1.5/x.mp4", "http://[::1]/x.
 class AddressTests(RecorderCase):
     WARNING = "the source named an address inside this network"
 
-    def polls(self, count=recorder.TRIES + 2):
+    def polls(self, count=7):
         """What a recording of some polls logs about addresses; none inside this network was ever asked for."""
         with self.assertLogs("coax.recordings", "WARNING") as logs:
             rec_id = self.start()
@@ -488,10 +572,8 @@ class AddressTests(RecorderCase):
         self.source.addresses = {"v-%d.mp4" % (103 + i): url for i, url in enumerate(INSIDE)}
         rec_id = self.polls()
         self.assertEqual((self.rows(rec_id), len(self.rows(rec_id, "a0"))), ([], 3))
-        self.poll(rec_id, 5)
-        for _ in range(recorder.TRIES + 1):
-            self.poll(rec_id)
-        self.assertEqual(self.saved(rec_id)[0], "v-107.mp4")
+        self.poll(rec_id, 8)
+        self.assertEqual(self.saved(rec_id)[0], "v-108.mp4")
 
     def test_an_init_segment_inside_this_network(self):
         self.source.addresses = {"v-init-17.mp4": INSIDE[0]}
@@ -545,26 +627,38 @@ class EndTests(RecorderCase):
         self.assertEqual(self.state(rec_id), ("stopped", "the recordings disk is full"))
         self.assertEqual(self.saved(rec_id), ["v-103.mp4", "v-104.mp4", "v-105.mp4"])
 
-    def test_channel_gone_from_fastchannels(self):
-        rec_id = self.start()
+    def test_a_channel_gone_from_fastchannels_goes_on(self):
+        rec_id = self.start(seconds=1000)
         self.poll(rec_id)
         self.resolved = {}
-        self.assertEqual(self.poll(rec_id, 1), recorder.POLL)
-        self.resolved = {"s1": ENTRY}
-        self.poll(rec_id, 20)
-        self.resolved = {}
-        self.assertEqual(self.poll(rec_id, 1), recorder.POLL)
-        self.clock.now += recorder.GONE_AFTER
-        self.assertIsNone(self.poll(rec_id))
-        self.assertEqual(self.state(rec_id), ("stopped", "the channel is gone from FastChannels"))
+        for _ in range(100):
+            self.assertEqual(self.poll(rec_id, 1), recorder.POLL)
+        self.source.expired, self.source.session = {1}, 2
+        self.poll(rec_id, 1)
+        self.poll(rec_id, 1)
+        self.assertEqual((self.gaps(rec_id), self.saved(rec_id)[-1]), ([False] * 105, "v-207.mp4"))
+        self.assertIsNone(self.poll(rec_id, 200))
+        self.assertEqual(self.state(rec_id), ("done", ""))
+
+    def test_a_good_read_starts_the_unreadable_time_again(self):
+        rec_id = self.start(seconds=6000)
+        self.poll(rec_id)
+        for _ in range(3):
+            self.source.extra = "#EXT-X-BYTERANGE:100@0"
+            self.poll(rec_id)
+            for _ in range(13):
+                self.assertEqual(self.wait(rec_id, 23), recorder.POLL)
+            self.source.extra = ""
+            self.assertEqual(self.poll(rec_id, 1), recorder.POLL)
+        self.assertEqual(self.gaps(rec_id), [False] * 6)
 
     def test_a_form_it_cannot_read_stops(self):
         rec_id = self.start()
         self.poll(rec_id)
         self.source.extra = "#EXT-X-BYTERANGE:100@0"
-        for _ in range(recorder.TRIES - 1):
-            self.assertEqual(self.poll(rec_id), recorder.POLL)
-        self.assertIsNone(self.poll(rec_id))
+        self.assertEqual(self.poll(rec_id), recorder.POLL)
+        self.assertEqual(self.wait(rec_id, 299), recorder.POLL)
+        self.assertIsNone(self.wait(rec_id, 1))
         self.assertEqual(self.state(rec_id), ("stopped", "this channel's stream is in a form coax cannot record yet"))
 
     def test_a_store_that_cannot_be_read_goes_on(self):
@@ -636,6 +730,19 @@ class ResumeTests(RecorderCase):
         self.recorders = self.make()
         self.recorders.resume_all()
         self.assertEqual(self.recorders._running, {})
+
+
+class StopTests(RecorderCase):
+    def test_a_stop_the_store_refuses_can_be_repeated(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        with mock.patch.object(self.store, "update", side_effect=OSError("x")), self.assertRaises(OSError):
+            self.recorders.stop(rec_id)
+        self.assertEqual(self.poll(rec_id, 1), recorder.POLL)
+        self.assertEqual(self.saved(rec_id)[-1], "v-106.mp4")
+        self.recorders.stop(rec_id)
+        self.assertEqual((self.recorders._running, self.store.get(rec_id)["state"]), ({}, "stopped"))
+        self.start()
 
 
 class ThreadTests(RecorderCase):

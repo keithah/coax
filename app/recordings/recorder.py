@@ -20,9 +20,11 @@ log = logging.getLogger("coax.recordings")
 POLL = 4.0                  # seconds between playlist reads
 NEWEST = 3                  # segments a recording starts with
 BATCH = 10                  # segments of one track per poll, so a long backlog cannot starve the other tracks
-TRIES = 5                   # polls before a missing segment, a lower numbering or an unreadable playlist is believed
-IDLE = 15                   # polls without a new segment before the addresses are asked for again
-GONE_AFTER = 60             # seconds a stream is missing before it is gone: an unreadable state file looks empty too
+HOLD = 300                  # seconds a segment that does not come holds up its track before it is skipped
+UNREADABLE_FOR = 300        # seconds a playlist cannot be read before the recording stops
+BEHIND_FOR = 20             # seconds of a lower numbering before it is a new one, not an old playlist from a cache
+IDLE = 60                   # seconds without a new segment before the addresses are asked for again
+ASK_MOST = 60               # seconds between two such requests, at most
 DEADLINE = 20               # seconds for one request
 STOP_WAIT = 5               # seconds stop() and close() wait for threads
 MAX_PLAYLIST = 16 << 20     # hours of segments with several key systems
@@ -36,7 +38,6 @@ DUPLICATE = "you are already recording this channel"
 UNREADABLE = "this channel's stream is in a form coax cannot record yet"
 UNANSWERED = "this channel's stream did not answer, try again"
 FULL = "the recordings disk is full"
-GONE = "the channel is gone from FastChannels"
 
 _SEQUENCE = re.compile(r"^#EXT-X-MEDIA-SEQUENCE:\s*(\d+)", re.MULTILINE)
 
@@ -112,11 +113,18 @@ def shared_copy(provider, entry, fetch, relay):
     return url if groups and all(hls.systems(keys, fmp4) >= wanted for keys, fmp4 in groups) else None
 
 
+def _since(track, name, now):
+    """When this trouble began: now, unless it is noted already."""
+    if getattr(track, name) is None:
+        setattr(track, name, now)
+    return getattr(track, name)
+
+
 class _Track:
     """One track's place in the source. Segments are known by their media sequence number, which is also the number in
     the file name: addresses change with their tokens, and a restarted coax goes on from the last row."""
 
-    def __init__(self, track_id, last=None, through=0.0):
+    def __init__(self, track_id, now, last=None, through=0.0):
         self.id = track_id
         self.url = None         # None until a master lists this track
         self.last = last        # the number of the last segment saved
@@ -124,7 +132,9 @@ class _Track:
         self.offset = 0         # file number minus the source's, once the source has started over
         self.gap = False        # the next segment does not follow the last one
         self.init = ("", "")    # (address, file name) of the init segment last saved
-        self.tries = self.behind = self.idle = self.garbled = 0
+        self.saved_at = now     # when a segment was last saved
+        self.held = (None, 0)   # (number, since when) of a segment that does not come
+        self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
 
     def new(self, text, segments, now):
         """[(number, segment, about when it ended)] of the segments not saved yet, oldest first."""
@@ -138,12 +148,11 @@ class _Track:
         if not segments:
             return []
         if self.last is not None and first <= self.last + 1 <= newest + 1:
-            self.behind = 0
+            self.behind = None
             return [(first + i, segments[i], ends[i]) for i in range(self.last + 1 - first, len(segments))]
         if self.last is None:
             at = max(0, len(segments) - NEWEST)
-        elif newest < self.last and self.behind < TRIES:
-            self.behind += 1   # an old playlist from a cache, until it stays
+        elif newest < self.last and now - _since(self, "behind", now) < BEHIND_FOR:
             return []
         else:
             # The window moved past what is saved, or the source numbers anew: only the time says what is new.
@@ -151,7 +160,7 @@ class _Track:
             if newest < self.last:
                 self.offset += self.last + 2 - (first + at)
                 first = self.last + 2 - at
-            self.gap, self.behind, self.tries = True, 0, 0
+            self.gap, self.behind = True, None
         self.last, self.through = first + at - 1, ends[at] - segments[at]["duration"]
         return [(first + i, segments[i], ends[i]) for i in range(at, len(segments))]
 
@@ -159,7 +168,7 @@ class _Track:
 class _Reader:
     """One recording. poll_once() is the whole of its work; the thread only waits between calls."""
 
-    def __init__(self, recorders, rec, url):
+    def __init__(self, recorders, rec, url, provider, entry):
         self.owner, self.store = recorders, recorders.store
         self.id, self.name = rec["id"], rec["channel"]["name"]
         self.provider_id, self.stream = rec["provider"], rec["stream"]
@@ -167,10 +176,10 @@ class _Reader:
         self.url = url         # the source address start() got, used once: a second ask could be a second stream
         self.stopped = threading.Event()
         self.thread = None
-        self.provider = self.entry = self.missing = None
+        self.provider, self.entry = provider, entry   # None after a restart, until _ask looks them up
         self.tracks = None              # the _Tracks with a playlist, once read from the store
         self.systems, self.key_ids = set(rec["systems"]), set(rec["key_ids"])
-        self.ask, self.skip, self.wait = True, 0, 0
+        self.ask, self.ask_at, self.ask_wait = True, 0.0, POLL
         self.troubles, self.clean = set(), True
         self.told = False               # the warning about an address inside this network, once per recording
 
@@ -210,11 +219,7 @@ class _Reader:
         last, more = now >= self.end, False
         self.clean = True
         try:
-            if not self._listed(now):
-                self.owner._finish(self.id, "stopped", GONE)
-                return None
-            if self.provider is not None:
-                more = self._poll(rec)
+            more = self._poll(rec)
         except Full:
             self.owner._finish(self.id, "stopped", FULL)
             return None
@@ -236,16 +241,13 @@ class _Reader:
             return None
         return min(POLL, max(0, self.end - self.owner.clock.time()))
 
-    def _listed(self, now):
+    def _look_up(self):
+        """The provider and the channel's entry as FastChannels has them now, or the last ones known."""
         provider = next((p for p in self.owner.config_get().get("providers") or [] if p.get("id") == self.provider_id),
                         None)
-        entry = self.owner.load_state(self.provider_id)["resolved"].get(self.stream) if provider else None
-        if entry is not None:
-            self.provider, self.entry, self.missing = provider, entry, None
-            return True
-        if self.missing is None:
-            self.missing = now
-        return now - self.missing < GONE_AFTER
+        if provider:
+            self.provider = provider
+            self.entry = _load_state(self.provider_id)["resolved"].get(self.stream) or self.entry
 
     def _poll(self, rec):
         """Reads every playlist, then saves what is new. Whether there is more to save right away."""
@@ -257,45 +259,47 @@ class _Reader:
         for track in self.tracks:
             if self.stopped.is_set():
                 return False
-            track.idle += 1
             media = _playlist(self._fetch, track.url, self.provider) if track.url else None
             if media is None:
-                failed = True
+                failed, track.unreadable = True, None
                 self._trouble("the playlist of %s did not answer, trying again" % track.id)
                 continue
             try:
                 segments = hls.segments(*media)
             except ValueError:
-                track.garbled += 1
-                if track.garbled >= TRIES:
+                now = self.owner.clock.time()
+                if now - _since(track, "unreadable", now) >= UNREADABLE_FOR:
                     raise _Unreadable() from None
                 failed = True
                 self._trouble("the playlist of %s cannot be read, trying again" % track.id)
                 continue
-            track.garbled = 0
+            track.unreadable = None
             new.append((track, track.new(media[0], segments, self.owner.clock.time())))
         more = [self._save_new(track, segments) for track, segments in new]
-        self.ask = failed or any(track.idle >= IDLE for track in self.tracks)
+        now = self.owner.clock.time()
+        self.ask = failed or any(now - track.saved_at >= IDLE for track in self.tracks)
         if not self.ask:
-            self.skip = self.wait = 0
+            self.ask_at, self.ask_wait = 0.0, POLL
         return any(more)
 
     def _track(self, rec, track_id):
         rows = self.store.rows(self.id, track_id)
         if not rows:
-            return _Track(track_id)
+            return _Track(track_id, self.owner.clock.time())
         last = int(rows[-1]["file"].rpartition("-")[2].partition(".")[0])
-        return _Track(track_id, last, rec["start"] + sum(row["duration"] for row in rows[NEWEST:]))
+        return _Track(track_id, self.owner.clock.time(), last,
+                      rec["start"] + sum(row["duration"] for row in rows[NEWEST:]))
 
     def _ask(self, rec):
         """Asks FastChannels for the source's addresses, less and less often while that does not help."""
-        if self.skip:
-            self.skip -= 1
+        now = self.owner.clock.time()
+        if now < self.ask_at:
             return
-        self.skip, self.wait = self.wait, min(2 * self.wait + 1, IDLE)
+        self.ask_at, self.ask_wait = now + self.ask_wait, min(2 * self.ask_wait, ASK_MOST)
         url, self.url = self.url, None
         if not url:
-            found = drmrelay.addresses(self.provider, self.entry, hls.FAIRPLAY)
+            self._look_up()
+            found = self.entry and drmrelay.addresses(self.provider, self.entry, hls.FAIRPLAY)
             try:
                 url = found and self.owner.relay.manifest(self.provider, found)
             except drmrelay.RelayError as error:   # its text never has an address
@@ -317,7 +321,7 @@ class _Reader:
                     self.store.add_track(self.id, kept)
                     stored.append(kept)
                     if track["url"]:
-                        self.tracks.append(_Track(track["id"]))
+                        self.tracks.append(_Track(track["id"], now))
         self._address(stored, listed)
 
     def _address(self, stored, listed):
@@ -335,23 +339,23 @@ class _Reader:
                     tracks.remove(track)
 
     def _save_new(self, track, new):
-        if not new or track.through >= self.end:
-            return False
-        rest = new[1:BATCH]
-        if not self._save(track, *new[0]):
-            track.tries += 1
-            if track.tries < TRIES:
+        """Saves the next few segments in order. Whether there are more to save right away."""
+        for number, segment, ended in new[:BATCH]:
+            if track.through >= self.end:
                 return False
-            # A segment missing for good must not hold up the rest until it leaves the window, hours on some sources.
-            # It is skipped only when a later one can be had and it still cannot, so an outage loses nothing.
-            later = new[1 + track.tries % TRIES:][:BATCH]
-            if not later or self._get(track, later[0][1]["url"]) is None:
+            if self._save(track, number, segment, ended):
+                continue
+            if self.stopped.is_set():
                 return False
-            if not self._save(track, *new[0]):
-                rest = later
-        for segment in rest:
-            if track.through >= self.end or not self._save(track, *segment):
+            now = self.owner.clock.time()
+            if track.held[0] != number:
+                track.held = (number, now)
+            if now < self.end:
+                if now - track.held[1] < HOLD:
+                    return False
+            elif now - max(self.end, track.saved_at) >= HOLD:   # nothing comes any more: the recording has to end
                 return False
+            track.last, track.through, track.gap = number, ended, True
         return len(new) > BATCH and track.through < self.end
 
     def _get(self, track, url):
@@ -390,7 +394,7 @@ class _Reader:
             "map": track.init[1] if segment["map"] else "",
             "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1})
         track.last, track.through, track.gap = number, end, False
-        track.tries = track.idle = 0
+        track.saved_at = self.owner.clock.time()
         return True
 
     def _learn(self, systems, key_ids):
@@ -403,9 +407,9 @@ class _Reader:
 class Recorders:
     """The recordings in progress. One Store and one Relay, shared by every thread."""
 
-    def __init__(self, store, relay, config_get, fetch=None, clock=time, load_state=None):
+    def __init__(self, store, relay, config_get, fetch=None, clock=time):
         self.store, self.relay, self.config_get = store, relay, config_get
-        self._fetch, self.clock, self.load_state = fetch or fetch_source, clock, load_state or _load_state
+        self._fetch, self.clock = fetch or fetch_source, clock
         self._lock = threading.Lock()
         self._running = {}       # recording id -> _Reader
         self._starting = set()   # (owner, provider id, stream id) being looked at by start()
@@ -444,7 +448,7 @@ class Recorders:
             except OSError as error:
                 log.warning("cannot create a recording of %s: %s", channel["name"], type(error).__name__)
                 raise Refused(NO_FOLDER) from None
-            self._launch(rec, copy)
+            self._launch(rec, copy, provider, entry)
         finally:
             with self._lock:
                 self._starting.discard(wanted)
@@ -453,13 +457,14 @@ class Recorders:
 
     def stop(self, rec_id):
         """Ends a recording before its end, keeping what is saved. Nothing to do for one that is over or unknown."""
+        # The state goes first: if it cannot be written the thread goes on, and stop() can be called again.
+        self._finish(rec_id, "stopped")
         with self._lock:
             reader = self._running.pop(rec_id, None)
         if reader:
             reader.stopped.set()
             if reader.thread:
                 reader.thread.join(STOP_WAIT)
-        self._finish(rec_id, "stopped")
 
     def resume_all(self):
         """After a restart: goes on with every recording whose end is ahead, and marks the others done."""
@@ -492,11 +497,11 @@ class Recorders:
             if reader.thread:
                 reader.thread.join(max(0, until - time.monotonic()))
 
-    def _launch(self, rec, url=None):
+    def _launch(self, rec, url=None, provider=None, entry=None):
         with self._lock:
             if self._closed or rec["id"] in self._running:
                 return
-            reader = self._running[rec["id"]] = _Reader(self, rec, url)
+            reader = self._running[rec["id"]] = _Reader(self, rec, url, provider, entry)
             self._spawn(reader)
 
     def _spawn(self, reader):
