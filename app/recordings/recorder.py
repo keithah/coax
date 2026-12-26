@@ -262,7 +262,7 @@ class _Reader:
                 return False
             media = _playlist(self._fetch, track.url, self.provider) if track.url else None
             if media is None:
-                failed, track.unreadable = True, None
+                failed, track.unreadable, track.behind = True, None, None
                 self._trouble("the playlist of %s did not answer, trying again" % track.id)
                 continue
             try:

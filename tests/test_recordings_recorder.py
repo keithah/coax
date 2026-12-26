@@ -503,6 +503,19 @@ class PollTests(RecorderCase):
         self.poll(rec_id)
         self.assertEqual(self.saved(rec_id), ["v-%d.mp4" % n for n in range(103, 107)])
 
+    def test_old_playlists_around_an_outage_are_ignored(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.source.first -= 2
+        self.poll(rec_id)
+        self.source.down = True
+        for _ in range(6):
+            self.wait(rec_id, 4)
+        self.source.down = False
+        self.poll(rec_id)
+        for track in ("v0", "a0"):
+            self.assertEqual(self.saved(rec_id, track), ["%s-%d.mp4" % (track[0], n) for n in range(103, 106)])
+
     def test_expired_address_is_asked_again(self):
         rec_id = self.start()
         self.poll(rec_id)
