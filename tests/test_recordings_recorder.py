@@ -220,6 +220,13 @@ class StartTests(RecorderCase):
         self.store.root = os.path.join(self.root, "missing")
         self.refused("the recordings folder is not available")
 
+    def test_a_disk_below_the_floor_is_refused(self):
+        self.usage.return_value = Usage(9, 9, store.FLOOR - 1)
+        self.refused("the recordings disk is full")
+        self.assertEqual((os.listdir(self.root), self.source.asked), ([], 0))
+        self.usage.return_value = Usage(9, 9, store.FLOOR)
+        self.start()
+
     def test_same_owner_and_stream_is_refused(self):
         first = self.start()
         self.refused("you are already recording this channel")

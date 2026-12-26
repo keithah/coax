@@ -30,7 +30,7 @@ class RecordingsCase(RelayCase):
         self.source = Source()
         self.app.recorders = ByHand(store.Store(self.root), self.app.drm, self.store.get, fetch=self.source)
         usage = mock.patch("app.recordings.store.shutil.disk_usage", return_value=Usage(9, 0, 1 << 40))
-        usage.start()
+        self.usage = usage.start()
         self.addCleanup(usage.stop)
         self.app.users.add("Pat", PASSWORD, "recorder")
         self.app.users.add("Rae", PASSWORD, "recorder")
@@ -163,6 +163,11 @@ class StartTests(RecordingsCase):
         self.assertEqual(self.start(), (409, {"error": recorder.UNANSWERED}))
         self.app.recorders.store.root = os.path.join(self.root, "gone")
         self.assertEqual(self.start(), (409, {"error": recorder.NO_FOLDER}))
+
+    def test_a_full_disk(self):
+        self.usage.return_value = Usage(9, 9, store.FLOOR - 1)
+        self.assertEqual(self.start(), (409, {"error": recorder.FULL}))
+        self.assertEqual(os.listdir(self.root), [])
 
     def test_what_is_not_a_request(self):
         now = time.time()

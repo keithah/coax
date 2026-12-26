@@ -47,6 +47,9 @@ class Store:
     def usable(self) -> bool:
         return os.path.isdir(self.root) and os.access(self.root, os.W_OK)
 
+    def full(self) -> bool:
+        return shutil.disk_usage(self.root).free < FLOOR
+
     def _folder(self, rec_id):
         if not isinstance(rec_id, str) or not _ID.fullmatch(rec_id):
             return None
@@ -196,7 +199,7 @@ class Store:
             path = self.path(rec_id, name)
             if path is None:
                 raise ValueError("bad file name %r" % name)
-            if shutil.disk_usage(self.root).free < FLOOR:
+            if self.full():
                 raise Full()
             atomic_write(path, body)
 

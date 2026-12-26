@@ -435,6 +435,8 @@ class Recorders:
         wanted = (owner, provider["id"], str(stream_id))
         if not self.store.usable():
             raise Refused(NO_FOLDER)
+        if self.store.full():
+            raise Refused(FULL)
         with self._lock:
             if wanted in self._starting or any(
                     rec["state"] == "recording" and (rec["owner"], rec["provider"], rec["stream"]) == wanted
