@@ -24,7 +24,7 @@ log = logging.getLogger("coax.clientapi")
 
 API = 1
 MEDIA_FOR = 6 * 3600   # a media token's life
-RECORDING = "rec:"      # before a recording's id in a media token: no stream address can name a channel like that
+RECORDING = "recording"   # the kind of a recording's media token
 MEDIA_GAP = 120        # one in use when it ends goes on until it is unused this long: a player keeps its address
 
 
@@ -53,16 +53,22 @@ def identity(data_dir):
     return made
 
 
-def mint(key, device_id, channel, life=MEDIA_FOR):
+def _signature(key, kind, text):
+    """Each kind but a channel's has a key of its own: a channel's uuid can be any text, so also what another kind names."""
+    key = base64.b64decode(key)
+    return hmac.digest(hmac.digest(key, b"coax " + kind.encode(), "sha256") if kind else key, text, "sha256")
+
+
+def mint(key, device_id, channel, life=MEDIA_FOR, kind=""):
     """The t= of one channel's playlist and segment addresses, for a player that cannot send the device's token.
-    key is identity()'s, channel the uuid in the address, or RECORDING and a recording's id."""
+    key is identity()'s, channel the uuid in the address. With kind RECORDING, channel is a recording's id."""
     text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + life)
-    mac = hmac.digest(base64.b64decode(key), text, "sha256")
+    mac = _signature(key, kind, text)
     return base64.urlsafe_b64encode(text + b"|" + mac).decode("ascii").rstrip("=")
 
 
-def media_device(key, token, channel):
-    """(the id of the device a t= was made for, when it ends), or None: not one of coax's, or another channel's."""
+def media_device(key, token, channel, kind=""):
+    """(the id of the device a t= was made for, when it ends), or None: not one of coax's, or another channel's or kind's."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", token):   # b64decode skips what is not base64, and playlists repeat it
         return None
     try:
@@ -70,7 +76,7 @@ def media_device(key, token, channel):
     except ValueError:
         return None
     text, mac = raw[:-33], raw[-33:]
-    if not hmac.compare_digest(mac, b"|" + hmac.digest(base64.b64decode(key), text, "sha256")):
+    if not hmac.compare_digest(mac, b"|" + _signature(key, kind, text)):
         return None
     device_id, uid, expiry = text.decode().split("|")
     return (device_id, int(expiry)) if uid == channel else None

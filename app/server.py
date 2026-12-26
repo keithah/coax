@@ -1700,10 +1700,10 @@ class Handler(BaseHTTPRequestHandler):
         return authmod.lower_role(role, (device.get("top") or "admin") if self._pin_lifted(device) else device["cap"])
 
     def _recording_media(self):
-        """The recording whose track or file this address is, as a media token names it, or None."""
+        """The id of the recording whose track or file this address is, or None."""
         path = urllib.parse.urlsplit(self.path).path
         at = re.fullmatch(RECORDING_TRACK, path) or re.fullmatch(RECORDING_FILE, path)
-        return clientapi.RECORDING + at.group(1) if at else None
+        return at.group(1) if at else None
 
     def _media_device(self):
         """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
@@ -1713,7 +1713,7 @@ class Handler(BaseHTTPRequestHandler):
         token = self.query.get("t")
         if not media or not token or self.command not in ("GET", "HEAD"):
             return None
-        found = clientapi.media_device(self.app.identity["key"], token, media)
+        found = clientapi.media_device(self.app.identity["key"], token, media, "" if at else clientapi.RECORDING)
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
         if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
                 or not self.app.media_uses.allow(token, found[1]):
@@ -2603,8 +2603,9 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_recordings_master(self, rec_id, system):
         rec = self._own_recording(rec_id)
         self._needs_system(rec, system)
-        token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], clientapi.RECORDING + rec_id,
-                                               rec["end"] - rec["start"] + clientapi.MEDIA_FOR)   # at home none is needed
+        token = self.device and clientapi.mint(   # at home without a device none is needed
+            self.app.identity["key"], self.device["id"], rec_id, rec["end"] - rec["start"] + clientapi.MEDIA_FOR,
+            clientapi.RECORDING)
         headers = {"Cache-Control": "no-store"}
         content_id = system == "fairplay" and (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
         if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id):   # it goes into a header

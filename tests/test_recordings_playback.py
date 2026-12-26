@@ -49,9 +49,9 @@ class PlaybackCase(RecordingsCase):
     def addresses(self, playlist):
         return [a or b for a, b in re.findall(r'(?m)^(/client/\S+)$|URI="(/client/[^"]*)"', playlist)]
 
-    def mint(self, scope=None, life=600):
+    def mint(self, rec_id=None, life=600, kind=clientapi.RECORDING):
         device = next(d for d in self.app.devices.list() if d["user"] == "Pat")
-        return clientapi.mint(self.app.identity["key"], device["id"], scope or "rec:" + self.rec, life)
+        return clientapi.mint(self.app.identity["key"], device["id"], rec_id or self.rec, life, kind)
 
     def file(self):
         return self.app.recorders.store.rows(self.rec, "v0")[0]["file"]
@@ -170,6 +170,10 @@ class FileTests(PlaybackCase):
             for token, query in ((self.pat, ""), (None, "?t=" + self.mint()), (self.pat, "?t=" + self.mint())):
                 self.assertEqual(self.call("files/" + name + query, token)[0], 404, name)
 
+    def test_a_name_too_long_for_the_disk(self):
+        with self.assertNoLogs("coax.server", "WARNING"):
+            self.assertEqual(self.call("files/%s.mp4" % ("a" * 300), self.pat)[0], 404)
+
     def test_a_part_of_a_file(self):
         name = self.file()
         path = "files/%s?t=%s" % (name, self.mint())
@@ -179,7 +183,8 @@ class FileTests(PlaybackCase):
                 ("bytes=0-", 206, whole, "0-%d" % (size - 1)), ("bytes=2-3", 206, whole[2:4], "2-3"),
                 ("bytes=2-9999", 206, whole[2:], "2-%d" % (size - 1)), ("bytes=-3", 206, whole[-3:], "%d-%d" % (size - 3, size - 1)),
                 ("bytes=-9999", 206, whole, "0-%d" % (size - 1)), ("bytes=%d-" % size, 416, b"", "*"),
-                ("bytes=0-1,3-4", 200, whole, None), ("bytes=5-2", 200, whole, None), ("rows=1-2", 200, whole, None)):
+                ("bytes=0-1,3-4", 200, whole, None), ("bytes=5-2", 200, whole, None), ("rows=1-2", 200, whole, None),
+                ("bytes=%s-" % ("9" * 5000), 200, whole, None), ("bytes=-" + "9" * 5000, 200, whole, None)):
             got, body, response = self.call(path, Range=asked)
             self.assertEqual((got, body), (status, want), asked)
             self.assertEqual(response.getheader("Content-Range"), at and "bytes %s/%d" % (at, size), asked)
@@ -230,7 +235,7 @@ class WhoTests(PlaybackCase):
 
     def test_an_unknown_one(self):
         self.app.recorders.stop(self.rec)
-        query, token = "?t=" + self.mint("rec:" + UNKNOWN), self.pat
+        query, token = "?t=" + self.mint(UNKNOWN), self.pat
         answers = dict.fromkeys(self.PATHS + ("files/v0-1.mp4",))
         self.rec = UNKNOWN
         for path in answers:
@@ -246,12 +251,33 @@ class WhoTests(PlaybackCase):
             self.assertEqual(self.call("/client/v1/recordings?t=" + self.mint())[0], 401)
             self.assertEqual(self.call("widevine/v0.m3u8?t=" + self.mint(), body=b"x")[0], 401)
         uuid = str(self.store.get()["channels"][-1]["uuid"])
-        bad = [self.mint(scope) for scope in ("rec:" + other, self.rec, uuid)] + [self.mint(life=-1), self.mint()[:-4], "1"]
+        bad = [self.mint(other), self.mint(uuid), self.mint(kind=""), self.mint(life=-1), self.mint()[:-4], "1"]
         for token in bad:
             self.assertEqual(self.call("files/%s?t=%s" % (self.file(), token))[0], 401)   # at home too
             with remote():
                 self.assertEqual(self.call("widevine/v0.m3u8?t=" + token)[0], 401)
                 self.assertEqual(self.call("/stream/%s.m3u8?t=%s" % (uuid, self.mint()))[0], 401)
+
+    def test_no_channel_name_makes_one(self):
+        """A manager can give a channel any uuid, and a viewer gets a token for that channel."""
+        ours = self.addresses(self.text("widevine/master.m3u8", self.pat))[0].partition("?t=")[2]
+        for uuid in ("rec:" + self.rec, self.rec):
+            self.mutate(lambda cfg: cfg["channels"][-1].update(uuid=uuid))
+            status, answer = self.ask("GET", "/channels/3/media-token", self.viewer)
+            self.assertEqual(status, 200)
+            with remote():
+                for path in ("files/" + self.file(), "widevine/v0.m3u8"):
+                    self.assertEqual(self.call(path + "?t=" + ours)[0], 200)
+                    self.assertEqual(self.call(path + "?t=" + answer["t"])[0], 401, (uuid, path))
+                self.assertEqual(self.call("/stream/%s.m3u8?t=%s" % (uuid, ours))[0], 401)
+
+    def test_one_recordings_token_on_another(self):
+        ours = self.addresses(self.text("widevine/master.m3u8", self.pat))[0].partition("?t=")[2]
+        self.rec = self.started(self.rae)
+        self.poll(self.rec)
+        with remote():
+            for path in ("files/" + self.file(), "widevine/v0.m3u8"):
+                self.assertEqual(self.call(path + "?t=" + ours)[0], 401, path)
 
     def test_one_that_ended_is_made_again(self):
         path = "files/" + self.file()
@@ -266,7 +292,7 @@ class WhoTests(PlaybackCase):
         rec = self.app.recorders.store.update(self.rec, end=self.app.recorders.store.get(self.rec)["start"] + 9 * 3600)
         with mock.patch.object(clientapi.time, "time", return_value=5000):
             token = self.addresses(self.text("widevine/master.m3u8", self.pat))[0].partition("?t=")[2]
-        found = clientapi.media_device(self.app.identity["key"], token, "rec:" + rec["id"])
+        found = clientapi.media_device(self.app.identity["key"], token, rec["id"], clientapi.RECORDING)
         self.assertEqual(found[1], 5000 + 9 * 3600 + clientapi.MEDIA_FOR)
 
 

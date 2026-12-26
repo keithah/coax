@@ -116,7 +116,8 @@ class StoreTests(unittest.TestCase):
         path = self.store.path(rec_id, "v0-1.m4s")
         self.assertEqual(path, os.path.realpath(os.path.join(self.root, rec_id, "v0-1.m4s")))
         self.assertEqual(self.read(rec_id, "v0-1.m4s"), b"segment")
-        for name in ("../recording.json", "/etc/passwd", "a%2f..%2fb.mp4", "recording.json", "a.mp4\n", "A.mp4", ""):
+        for name in ("../recording.json", "/etc/passwd", "a%2f..%2fb.mp4", "recording.json", "a.mp4\n", "A.mp4", "",
+                     "a" * 65 + ".mp4"):
             self.assertIsNone(self.store.path(rec_id, name), name)
             self.assertRaises(ValueError, self.store.write, rec_id, name, b"x")
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, rec_id))), ["recording.json", "v0-1.m4s"])

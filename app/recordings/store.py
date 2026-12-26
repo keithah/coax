@@ -18,7 +18,7 @@ ONE_PLAY = 120    # seconds in which a user's refused licenses are one play: it 
 # Ids and names arrive from URLs: always fullmatch, "$" would let a trailing newline through.
 _ID = re.compile(r"[0-9a-f]{32}")
 _TRACK = re.compile(r"[a-z0-9-]+")
-_NAME = re.compile(r"[a-z0-9-]+\.(mp4|m4s|ts|aac)")
+_NAME = re.compile(r"[a-z0-9-]{1,64}\.(mp4|m4s|ts|aac)")
 
 
 class Full(Exception):
