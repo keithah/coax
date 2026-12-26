@@ -17,7 +17,9 @@ TOKEN = "made-up-token"
 PROVIDER = {"id": "fc1", "type": "fastchannels", "server": "http://127.0.0.1:5000"}
 FP = "/play/src/9/fairplay"
 ENTRY = {"license_type": "fairplay", "xmltv_id": "src.9", "preview_url": FP + ".m3u8", "license_url": FP + "/license",
-         "server_certificate_url": FP + "/certificate"}
+         "server_certificate_url": FP + "/certificate",
+         "widevine": {"license_type": "widevine", "preview_url": "/play/src/9.mpd", "manifest_kind": "dash",
+                      "license_url": "/play/src/license/9"}}
 FAIRPLAY_KEY = '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://%s",KEYFORMAT="com.apple.streamingkeydelivery"'
 WIDEVINE_KEY = ('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="data:text/plain;base64,%s",'
                 'KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"')
@@ -190,6 +192,13 @@ class SharedCopyTests(RecorderCase):
     def test_mpeg_ts_segments(self):
         self.source.inits = {}
         self.assertIsNone(self.copy())
+
+    def test_no_widevine_license_address(self):
+        """The playlist has a Widevine key all the same."""
+        without = {key: value for key, value in ENTRY.items() if key != "widevine"}
+        for entry in (without, dict(without, widevine=dict(ENTRY["widevine"], license_url=""))):
+            self.assertIsNone(recorder.shared_copy(PROVIDER, entry, self.source, self.source))
+        self.assertEqual(self.source.asked, 0)
 
     def test_no_fairplay_entry(self):
         self.assertIsNone(recorder.shared_copy(PROVIDER, {}, self.source, self.source))

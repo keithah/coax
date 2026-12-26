@@ -18,11 +18,13 @@ from tests.test_drm_relay import FAIRPLAY, FP, WIDEVINE, RelayCase
 from tests.test_recordings_recorder import CDN, TOKEN, ByHand, Source, Usage
 
 UNKNOWN = "0" * 32
+BESIDE = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
 
 
 class RecordingsCase(RelayCase):
     def setUp(self):
         super().setUp()
+        self.resolve(FAIRPLAY, widevine=BESIDE)
         self.fake.set(FP + ".m3u8", (302, {"Location": "%s/1/master.m3u8?t=%s" % (CDN, TOKEN)}, b""))
         self.root = tempfile.mkdtemp(dir=self.dir)
         self.source = Source()
@@ -146,6 +148,11 @@ class StartTests(RecordingsCase):
         self.assertEqual(self.start(channel=99)[0], 404)
         self.assertEqual(self.list(), [])
 
+    def test_a_channel_without_a_widevine_license(self):
+        self.resolve(FAIRPLAY)
+        self.assertEqual(self.start(), (409, {"error": recorder.NO_COPY}))
+        self.assertEqual(self.list(), [])
+
     def test_the_stream_that_plays_is_the_one_recorded(self):
         """A stream switched off in front of it is not the channel's main one."""
         self.mutate(lambda cfg: cfg["channels"][-1]["streams"].insert(0, {"provider": "p1", "stream_id": "4", "disabled": True}))
@@ -154,7 +161,6 @@ class StartTests(RecordingsCase):
     def test_a_source_that_does_not_answer(self):
         self.fake.set(FP + ".m3u8", (503, {}, b""))
         self.assertEqual(self.start(), (409, {"error": recorder.UNANSWERED}))
-        self.resolve(FAIRPLAY)
         self.app.recorders.store.root = os.path.join(self.root, "gone")
         self.assertEqual(self.start(), (409, {"error": recorder.NO_FOLDER}))
 

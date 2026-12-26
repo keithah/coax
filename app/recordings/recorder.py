@@ -92,10 +92,11 @@ def _playlist(fetch, url, provider):
 
 
 def shared_copy(provider, entry, fetch, relay):
-    """The source playlist address when every protected segment in the first video playlist has both key systems on
-    fMP4, else None. Refused or RelayError when the source does not answer, ValueError when it cannot be read."""
+    """The source playlist address when both key systems have a license address and every protected segment in the first
+    video playlist has both on fMP4, else None. Refused or RelayError when the source does not answer, ValueError when
+    it cannot be read."""
     found = drmrelay.addresses(provider, entry, hls.FAIRPLAY)
-    if not found:
+    if not (found and drmrelay.addresses(provider, entry, hls.WIDEVINE)):
         return None
     url = relay.manifest(provider, found)
     master = _playlist(fetch, url, provider)

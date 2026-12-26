@@ -9,18 +9,16 @@ from unittest import mock
 from app import audit
 from app import clientapi
 from tests.test_auth_server import remote
-from tests.test_drm_relay import FAIRPLAY, FP, KEY_REQUEST, WIDEVINE
-from tests.test_recordings_api import UNKNOWN, RecordingsCase
+from tests.test_drm_relay import FAIRPLAY, FP, KEY_REQUEST
+from tests.test_recordings_api import BESIDE, UNKNOWN, RecordingsCase
 from tests.test_recordings_recorder import FAIRPLAY_KEY, MUXED, TOKEN, VARIANT
 
-BESIDE = {k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}
 GONE = {"error": "this channel is gone from FastChannels, so its recordings cannot get a key"}
 
 
 class PlaybackCase(RecordingsCase):
     def setUp(self):
         super().setUp()
-        self.resolve(FAIRPLAY, widevine=BESIDE)
         self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
         self.rec = self.started()
         self.poll(self.rec)
