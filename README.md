@@ -55,6 +55,7 @@ server. Everything you set lives in one folder, `./data`.
 - [HDHomeRun](#hdhomerun)
 - [HLS or MPEG-TS](#hls-or-mpeg-ts)
 - [Recordings](#recordings)
+- [Recordings of protected channels](#recordings-of-protected-channels)
 - [Guide](#guide)
 - [Sports](#sports)
 - [Event channels](#event-channels)
@@ -205,6 +206,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
+      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to an existing folder with room that user 1000 can write. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
     restart: unless-stopped
     networks:
       - default
@@ -413,6 +415,16 @@ JELLYFIN_FOLDER=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 EMBY_FOLDER=
+
+
+# ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
+# Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
+# without it. See "Recordings of protected channels" in the README.
+# Give it a folder with room. The folder must already exist and user 1000 must be able to write it,
+# or recording stays off. It is outside coax's data folder, so backups stay small.
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+RECORDINGS_FOLDER=
 
 
 # ----- EGRESS_NETWORK (Settings > VPN and WARP) ------------------------------------------------------
@@ -655,6 +667,7 @@ services:
       - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
       - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
       - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
+      - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to an existing folder with room that user 1000 can write. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
     restart: unless-stopped
 
   # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
@@ -866,6 +879,16 @@ JELLYFIN_FOLDER=
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 EMBY_FOLDER=
+
+
+# ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
+# Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
+# without it. See "Recordings of protected channels" in the README.
+# Give it a folder with room. The folder must already exist and user 1000 must be able to write it,
+# or recording stays off. It is outside coax's data folder, so backups stay small.
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+RECORDINGS_FOLDER=
 
 
 # #####################################################################################################
@@ -1597,7 +1620,7 @@ Behind the VPN, coax reaches `coax-plex` through your home network: the identity
 
 To add GPU transcoding, video on demand in Channels DVR, Jellyfin or Emby, add the matching option to the `coax` line
 (the compose files show each one): `--device /dev/dri` or `--runtime nvidia`, `-v <Imports folder>:/imports`,
-`-v <Jellyfin folder>:/jellyfin`, `-v <Emby folder>:/emby`. To update, `docker pull` each image, then remove and run the containers again
+`-v <Jellyfin folder>:/jellyfin`, `-v <Emby folder>:/emby`, `-v <recordings folder>:/recordings`. To update, `docker pull` each image, then remove and run the containers again
 with the same commands; everything coax keeps is in `data`.
 
 ## First run
@@ -2252,6 +2275,28 @@ recording stops, and the ending would be cut off. coax handles this:
 The log line is `recording: <show> on ch N extended by Ns on top of its own padding (...)`, and Channels DVR
 shows the later end time. This needs the *DVR server URL* in Settings. If your provider runs more than
 about 45 seconds behind the broadcast, add a little end padding for those channels yourself.
+
+## Recordings of protected channels
+
+coax's own [client apps](#client-apps) can record a protected (DRM) FastChannels channel. This is separate from
+Channels DVR, which is not affected. coax does not come with an app, and this works only through the client API.
+
+- **What is stored:** the source's encrypted segments, exactly as sent. coax does not decrypt them, holds no keys
+  and cannot play a recording itself.
+- **Where:** in the recordings folder, set with `RECORDINGS_FOLDER` in `.env`. The folder must already exist and
+  user 1000 must be able to write it. It is outside the data folder, so it is not in backups. When less than 5 GB
+  is free on it, a recording stops and keeps what it saved.
+- **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
+  devices can play. Any other channel is refused, with the reason.
+- **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
+  hours ahead, and belongs to the account that started it. An admin sees all of them. At home, every app
+  that has neither signed in nor picked a profile counts as one shared owner.
+- **Playing it:** each play asks the source for a license, so a recording plays only as long as the source keeps
+  licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
+  as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does
+  not do for FairPlay.
+- **On your source account:** each recording is one more stream while it runs, also when two people record the
+  same channel. It uses none of your provider lines.
 
 ## Guide
 
@@ -3287,7 +3332,8 @@ in *For other players* in Settings > Outputs.
 ## Client apps
 
 coax has an API for its own apps on phones, TVs and computers: `/client/v1`. coax does not come with an app. An app signs in with it, lists your
-lineups, channels and guide, and plays live channels. Recordings and on demand are not part of it. The API is written
+lineups, channels and guide, plays live channels and makes
+[recordings of protected channels](#recordings-of-protected-channels). On demand is not part of it. The API is written
 down in [docs/client-api/openapi.yaml](docs/client-api/openapi.yaml) for anyone building an app. The
 [Kodi add-on](#live-tv-in-kodi) uses it too. Channels DVR, Plex, Jellyfin, Emby and IPTV apps do not, and nothing about
 them depends on it.
@@ -3585,7 +3631,7 @@ minutes. For IPv6 the whole /64 network counts as one address, so devices sharin
 | Role | What it can do |
 | --- | --- |
 | Viewer | The Guide and Watch |
-| Recorder | The same as a Viewer |
+| Recorder | What a Viewer can, and [recordings of protected channels](#recordings-of-protected-channels) in coax's own apps |
 | Manager | Every page and most settings: channels, lineups, matching, guide sources, provider groups. Not deleting these, adding a provider or changing its address, changing the Base URL, the port or the Channels DVR address, seeing or changing provider logins, downloading, deleting or restoring backups, connecting Plex, Jellyfin or Emby, stopping recordings or doing maintenance in Channels DVR, downloading the log, Settings > VPN, Settings > Access or the audit |
 | Admin | Everything |
 
