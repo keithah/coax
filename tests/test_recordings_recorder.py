@@ -211,6 +211,10 @@ class StartTests(RecorderCase):
             self.start(**more)
         self.assertEqual(str(caught.exception), text)
 
+    def test_a_manifest_served_as_bytes_is_no_shared_copy(self):
+        self.source.manifest = lambda provider, found: b"<MPD/>"
+        self.assertIsNone(recorder.shared_copy(PROVIDER, ENTRY, self.source, self.source))
+
     def test_no_shared_copy_is_refused(self):
         self.source.keys = {0: both()[:1]}
         self.refused("this channel has no copy that plays on every device yet")

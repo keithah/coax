@@ -99,6 +99,8 @@ def shared_copy(provider, entry, fetch, relay):
     if not (found and drmrelay.addresses(provider, entry, hls.WIDEVINE)):
         return None
     url = relay.manifest(provider, found)
+    if isinstance(url, bytes):   # a manifest FastChannels serves itself is DASH: no copy to save
+        return None
     master = _playlist(fetch, url, provider)
     if master is None:
         raise Refused(UNANSWERED)
@@ -303,6 +305,7 @@ class _Reader:
             found = self.entry and drmrelay.addresses(self.provider, self.entry, hls.FAIRPLAY)
             try:
                 url = found and self.owner.relay.manifest(self.provider, found)
+                url = None if isinstance(url, bytes) else url
             except drmrelay.RelayError as error:   # its text never has an address
                 self._trouble(str(error))
                 return
