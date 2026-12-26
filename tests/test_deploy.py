@@ -77,9 +77,9 @@ class EntrypointTests(unittest.TestCase):
             open(os.path.join(jf, name), "w").close()
         tools = {
             "id": 'case "$1" in -u) echo 0;; -G) [ -n "${2:-}" ] && echo 1000 || echo 0;; esac',
-            # /emby's owner as the test says, everything else owned by root; groups 5001 (/jellyfin), 5002 (/emby)
+            # /emby's owner as the test says, everything else owned by root; groups 5001 (/jellyfin), 5002 (/emby), 5003 (/recordings)
             "stat": 'case "$2" in %%u) [ "$3" = "%s" ] && echo %s || echo 0;; %%g) case "$3" in %s) echo 5001;; '
-                    '%s) echo 5002;; *) echo 4321;; esac;; esac' % (em, emby_owner, jf, em),
+                    '%s) echo 5002;; %s) echo 5003;; *) echo 4321;; esac;; esac' % (em, emby_owner, jf, em, rec),
             "chown": 'echo "chown $*" >> "%s"' % log,
             "setpriv": 'echo "setpriv $*" >> "%s"' % log,
         }
@@ -104,13 +104,13 @@ class EntrypointTests(unittest.TestCase):
         self.assertIn("chown 1000:1000 %s\n" % rec, out)
         self.assertIn("chown 1000:1000 %s\n" % jf, out)
         self.assertIn("chown 1000:1000 %s\n" % em, out)
-        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002 ")
+        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002,5003 ")
 
     def test_a_shared_folder_in_use_is_never_re_owned_but_its_group_is_kept(self):
         out, jf, em, _ = self.run_entrypoint(["Movies"], "1001")   # Jellyfin's has files, Emby's is someone's
         self.assertNotIn(jf, out)
         self.assertNotIn(em, out)
-        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002 ")
+        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002,5003 ")
 
 
 if __name__ == "__main__":

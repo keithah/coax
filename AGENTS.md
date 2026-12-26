@@ -1255,8 +1255,8 @@ Stream ids, URLs and credentials never reach the browser.
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
   (`pvr.drm_source`), an end at most 12 hours ahead (`RECORD_AHEAD`). `recorder.shared_copy` asks the relay for the
   FairPlay play address and takes it only when every protected segment of the first video playlist has both a FairPlay
-  and a Widevine key on fMP4; else 409 with the reason. The same owner and stream twice is refused; two owners get two
-  recordings.
+  and a Widevine key on fMP4; else 409 with the reason. The same owner and stream is refused while the first is still recording;
+  two owners get two recordings.
 - The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment
   and a window that moved past what is saved become a discontinuity. It asks FastChannels for fresh addresses when a
@@ -1269,8 +1269,9 @@ Stream ids, URLs and credentials never reach the browser.
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
   own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
 - License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry
-  of the recorded provider and stream id, listed or not; gone from FastChannels is 410. A 4xx from the license relay is
-  noted; two plays (`ONE_PLAY` 120 s apart) make `unlicensed_since`, and a later license clears it.
+  of the recorded provider and stream id, listed or not; gone from FastChannels, or its provider switched off, is 410. A 4xx from the license relay is
+  noted; two refusals (from two users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later
+  license clears it.
 - Owner: the account name, `""` for a request at home with no sign-in and no token. Recorder role and above; an admin
   plays, deletes and lists every recording.
 
@@ -1492,7 +1493,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - One reader, so one stream on the source, per recording; never an engine or a provider line.
 - A recording's media token is signed with a key of its own.
 - The recorder's give-up limits count clock time, never polls: a segment that does not come is skipped after 300 s
-  (`HOLD`), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
+  (`HOLD`; after the recording's end it is skipped at once, and the track gives up 300 s after the later of the end
+  and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
   answer is retried until the end.
 - The recorder fetches the source's addresses, redirects included, from public addresses only.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.

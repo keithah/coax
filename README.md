@@ -420,9 +420,9 @@ EMBY_FOLDER=
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
 # Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
 # without it. See "Recordings of protected channels" in the README.
-# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder already
-# in use is never re-owned: its group is used, so make it group-writable. It is outside coax's data
-# folder, so backups stay small.
+# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder that
+# already holds something must be owned by user 1000 (coax) or be writable by its group, which cannot
+# be root. It is outside coax's data folder, so backups stay small.
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 RECORDINGS_FOLDER=
@@ -885,9 +885,9 @@ EMBY_FOLDER=
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
 # Where coax saves recordings of protected (DRM) channels. Only needed for that; live TV works
 # without it. See "Recordings of protected channels" in the README.
-# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder already
-# in use is never re-owned: its group is used, so make it group-writable. It is outside coax's data
-# folder, so backups stay small.
+# Give it a folder with room. coax takes over an empty folder Docker created for it. A folder that
+# already holds something must be owned by user 1000 (coax) or be writable by its group, which cannot
+# be root. It is outside coax's data folder, so backups stay small.
 # Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
 # Default: /dev/null
 RECORDINGS_FOLDER=
@@ -1620,7 +1620,7 @@ docker run -d --name coax --network container:coax-gluetun --restart unless-stop
 Behind the VPN, coax reaches `coax-plex` through your home network: the identity server URL in coax Settings is
 `http://<this host's LAN IP>:33400`, and that address must be inside `LAN_SUBNETS`.
 
-To add GPU transcoding, video on demand in Channels DVR, Jellyfin or Emby, add the matching option to the `coax` line
+To add GPU transcoding, video on demand in Channels DVR, Jellyfin or Emby, or recordings of protected channels, add the matching option to the `coax` line
 (the compose files show each one): `--device /dev/dri` or `--runtime nvidia`, `-v <Imports folder>:/imports`,
 `-v <Jellyfin folder>:/jellyfin`, `-v <Emby folder>:/emby`, `-v <recordings folder>:/recordings`. To update, `docker pull` each image, then remove and run the containers again
 with the same commands; everything coax keeps is in `data`.
@@ -2286,14 +2286,15 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 - **What is stored:** the source's encrypted segments, exactly as sent. coax does not decrypt them, holds no keys
   and cannot play a recording itself.
 - **Where:** in the recordings folder, set with `RECORDINGS_FOLDER` in `.env`. coax takes over an empty folder
-  Docker created for it; a folder already in use is never re-owned, its group is used, so make it group-writable.
-  It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
+  Docker created for it. A folder that already holds something must be owned by user 1000 (coax) or be writable by
+  its group, which cannot be root. It is outside the data folder, so it is not in backups. When less than 5 GB is free on it, a recording stops and
   keeps what it saved.
 - **Which channels:** only one whose source has a single copy that both FairPlay devices (Apple) and Widevine
   devices can play. Any other channel is refused, with the reason.
 - **Who:** an account with the Recorder role or higher. A recording runs from now until a set time, at most 12
-  hours ahead, and belongs to the account that started it. An admin sees all of them. At home, every app
-  that has neither signed in nor picked a profile counts as one shared owner.
+  hours ahead, and belongs to the account that started it. An admin sees all of them. At home, while *Require
+  sign-in at home* is off, any app can record with no account, and can list, play and delete every recording,
+  everyone's included. Turning it on makes recordings per account.
 - **Playing it:** each play asks the source for a license, so a recording plays only as long as the source keeps
   licensing it. How long that is depends on the source. A recording the source has refused on two plays is listed
   as no longer licensed, not deleted. coax can tell only when FastChannels passes the refusal on, which it does

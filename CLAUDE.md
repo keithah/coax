@@ -716,8 +716,8 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
   - a recording can list as playable with Widevine while its FastChannels entry has no Widevine block;
   - an unreadable FastChannels state answers 410;
-  - the owner is the account name (accounts have no id), and every request at home without a sign-in or a device token
-    is one owner.
+  - the owner is the account name (accounts have no id); with sign-in at home off, a request without a device token is
+    an admin and can record, list, play and delete every recording.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real
