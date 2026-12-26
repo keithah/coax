@@ -715,7 +715,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
     sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
     than by timestamps could be a segment off; not checked on any player;
   - only the first video playlist is checked at the start. A separate audio track or another quality level that
-    never has both systems is left out from start to end, and the recording still lists as playable (read, not run);
+    never has both systems is left out from start to end, and the recording still lists as playable (an audio track
+    left empty this way was reproduced offline). A source that goes to one key system for good after the start gives a
+    recording that ends done with only its first segments, the one sign being a log line;
+  - the client API document does not list the full disk among the reasons a start is refused;
   - `capabilities` and every recordings route stat the recordings folder on each request, so a recordings share that
     hangs holds up every app's start;
   - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
