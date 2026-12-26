@@ -9,7 +9,7 @@ from collections import namedtuple
 from unittest import mock
 
 from app import drmrelay
-from app.recordings import recorder, store
+from app.recordings import hls, recorder, store
 
 Usage = namedtuple("Usage", "total used free")
 CDN = "https://8.8.8.8/live"
@@ -276,6 +276,35 @@ class PollTests(RecorderCase):
         self.source.keys = {106: both("two")}
         self.poll(rec_id, 2)
         self.assertEqual([row["keys"] for row in self.rows(rec_id)], [list(both())] * 3 + [list(both("two"))] * 2)
+
+    def test_a_group_not_every_device_can_play_is_left_out(self):
+        rec_id = self.start(seconds=6000)
+        self.poll(rec_id)
+        self.source.keys = {106: both()[:1], 108: ('#EXT-X-KEY:METHOD=AES-128,URI="https://8.8.8.8/key?t=%s"' % TOKEN,),
+                            110: both("two"), 112: ("#EXT-X-KEY:METHOD=NONE",)}
+        self.source.inits = {0: b"\x11", 106: b"\x22", 110: b"\x33"}
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            for _ in range(9):
+                self.poll(rec_id, 1)
+        self.assertEqual(logs.output, ["WARNING:coax.recordings:recording %s (Raccoon Network HD): segments that not "
+                                       "every device can play are left out" % rec_id])
+        good = [103, 104, 105, 110, 111, 112, 113, 114]
+        for track in ("v0", "a0"):
+            self.assertEqual(self.saved(rec_id, track), ["%s-%d.mp4" % (track[0], n) for n in good])
+            self.assertEqual(self.gaps(rec_id, track), [False] * 3 + [True] + [False] * 4)
+            for system in (hls.FAIRPLAY, hls.WIDEVINE):
+                self.assertEqual(hls.media(self.rows(rec_id, track), system, True, str).count("#EXTINF"), len(good))
+            with open(os.path.join(self.root, rec_id, track + ".jsonl"), encoding="utf-8") as handle:
+                self.assertNotIn("https", handle.read())
+        self.assertEqual([url for url in self.source.requests if re.search(r"-10[6-9]\.mp4|init-34", url)], [])
+
+    def test_left_out_segments_do_not_ask_for_new_addresses(self):
+        rec_id = self.start(seconds=6000)
+        self.poll(rec_id)
+        self.source.keys = {106: both()[:1]}
+        for _ in range(30):
+            self.poll(rec_id, 1)
+        self.assertEqual((len(self.rows(rec_id)), self.source.asked), (3, 1))
 
     def test_failed_segment_is_retried(self):
         rec_id = self.start()

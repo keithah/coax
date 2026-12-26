@@ -108,9 +108,8 @@ def shared_copy(provider, entry, fetch, relay):
     if media is None:
         raise Refused(UNANSWERED)
     groups = {(segment["keys"], bool(segment["map"])) for segment in hls.segments(*media)
-              if any("METHOD=NONE" not in line for line in segment["keys"])}
-    wanted = {hls.FAIRPLAY, hls.WIDEVINE}
-    return url if groups and all(hls.systems(keys, fmp4) >= wanted for keys, fmp4 in groups) else None
+              if hls.protected(segment["keys"])}
+    return url if groups and all(hls.on_every_device(keys, fmp4) for keys, fmp4 in groups) else None
 
 
 def _since(track, name, now):
@@ -132,7 +131,7 @@ class _Track:
         self.offset = 0         # file number minus the source's, once the source has started over
         self.gap = False        # the next segment does not follow the last one
         self.init = ("", "")    # (address, file name) of the init segment last saved
-        self.saved_at = now     # when a segment was last saved
+        self.saved_at = now     # when a segment was last saved or left out
         self.held = (None, 0)   # (number, since when) of a segment that does not come
         self.behind = self.unreadable = None   # since when the numbering is lower, or the playlist cannot be read
 
@@ -182,6 +181,7 @@ class _Reader:
         self.ask, self.ask_at, self.ask_wait = True, 0.0, POLL
         self.troubles, self.clean = set(), True
         self.told = False               # the warning about an address inside this network, once per recording
+        self.left_out = False           # the warning about segments not every device can play, once per recording
 
     def _fetch(self, url, provider, binary):
         answer = self.owner.fetch(url, provider, binary)
@@ -343,6 +343,14 @@ class _Reader:
         for number, segment, ended in new[:BATCH]:
             if track.through >= self.end:
                 return False
+            if not hls.on_every_device(segment["keys"], bool(segment["map"])):
+                if not self.left_out:
+                    self.left_out = True
+                    log.warning("recording %s (%s): segments that not every device can play are left out",
+                                self.id, self.name)
+                track.last, track.through, track.gap = number, ended, True
+                track.saved_at = self.owner.clock.time()   # the source is not idle, new addresses would not help
+                continue
             if self._save(track, number, segment, ended):
                 continue
             if self.stopped.is_set():

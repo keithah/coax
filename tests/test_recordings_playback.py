@@ -132,8 +132,8 @@ class PlaylistTests(PlaybackCase):
 
     def test_a_part_without_the_key(self):
         """Never a playlist: it would play up to there and stop."""
-        self.source.first, self.source.keys = 106, {106: (FAIRPLAY_KEY % "two",)}
-        self.poll(self.rec)
+        self.app.recorders.store.append(self.rec, "v0", {"file": "v0-106.mp4", "duration": 4.0, "map": "",
+                                                         "keys": [FAIRPLAY_KEY % "two"], "discontinuity": False})
         status, body, _ = self.call("widevine/v0.m3u8", self.pat)
         self.assertEqual((status, json.loads(body)), (404, {"error": "part of this recording has no widevine key"}))
         self.text("fairplay/v0.m3u8", self.pat)

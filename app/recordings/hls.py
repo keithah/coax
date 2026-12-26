@@ -85,6 +85,15 @@ def systems(keys: tuple, fmp4: bool) -> set:
     return found if fmp4 else found - {WIDEVINE}
 
 
+def protected(keys: tuple) -> bool:
+    return any(_attrs(line).get("METHOD") != "NONE" for line in keys)
+
+
+def on_every_device(keys: tuple, fmp4: bool) -> bool:
+    """Whether segments under these key lines are clear, or play with FairPlay and with Widevine."""
+    return not protected(keys) or systems(keys, fmp4) >= {FAIRPLAY, WIDEVINE}
+
+
 def key_ids(init: bytes) -> list:
     """The default key id of an fMP4 init segment, from its tenc box."""
     at = init.find(b"tenc")
@@ -122,7 +131,7 @@ def media(rows: list, system: str, ended: bool, address) -> str:
         if row["discontinuity"]:
             out.append("#EXT-X-DISCONTINUITY")
         wanted = [line for line in row["keys"] if _system(line) == system]
-        if not wanted and any(_attrs(line).get("METHOD") != "NONE" for line in row["keys"]):
+        if not wanted and protected(row["keys"]):
             raise ValueError("part of this recording has no %s key" % system)
         if wanted != keys:
             # Clear segments after protected ones must say so, or the last key stays in force.
