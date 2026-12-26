@@ -1,0 +1,119 @@
+"""HLS playlists of protected channels: what a source playlist lists, and coax's own playlist for one key system.
+Nothing here reads or writes anything, and no segment is decrypted."""
+import math
+import re
+from urllib.parse import urljoin
+
+FAIRPLAY = "fairplay"
+WIDEVINE = "widevine"
+KEYFORMATS = {"com.apple.streamingkeydelivery": FAIRPLAY,
+              "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed": WIDEVINE}
+
+_ATTR = re.compile(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)')
+_NO_KEY = "#EXT-X-KEY:METHOD=NONE"
+
+
+def _attrs(line: str) -> dict:
+    return {name: value.strip('"') for name, value in _ATTR.findall(line.partition(":")[2])}
+
+
+def _lines(text: str) -> list:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def tracks(master_text: str, base: str) -> list:
+    """The video variants and audio renditions of a master playlist. A media playlist is its own one video track."""
+    found, count, variant = [], {"video": 0, "audio": 0}, None
+
+    def add(kind, line, url):
+        found.append({"id": "%s%d" % (kind[0], count[kind]), "kind": kind, "line": line, "url": urljoin(base, url)})
+        count[kind] += 1
+
+    lines = _lines(master_text)
+    for line in lines:
+        if line.startswith("#EXT-X-STREAM-INF:"):
+            variant = line
+        elif line.startswith("#EXT-X-MEDIA:"):
+            attrs = _attrs(line)
+            if attrs.get("TYPE") == "AUDIO" and attrs.get("URI"):
+                add("audio", re.sub(r',URI="[^"]*"|URI="[^"]*",', "", line), attrs["URI"])
+        elif variant and not line.startswith("#"):
+            add("video", variant, line)
+            variant = None
+    if not found and any(line.startswith("#EXTINF:") for line in lines):
+        add("video", "", base)
+    return found
+
+
+def segments(media_text: str, base: str) -> list:
+    """The segments of a media playlist, each with the key lines and init segment in force for it."""
+    # shortcut: EXT-X-BYTERANGE is not read, so a source that cuts one file into segments needs it added here.
+    found, keys, used, init, duration, discontinuity = [], [], False, "", None, False
+    for line in _lines(media_text):
+        if line.startswith("#EXT-X-KEY:"):
+            if used:
+                keys, used = [], False
+            keys.append(line)
+        elif line.startswith("#EXT-X-MAP:"):
+            init = urljoin(base, _attrs(line)["URI"])
+        elif line.startswith("#EXTINF:"):
+            duration = float(line[len("#EXTINF:"):].split(",")[0])
+        elif line == "#EXT-X-DISCONTINUITY":
+            discontinuity = True
+        elif not line.startswith("#") and duration is not None:
+            found.append({"url": urljoin(base, line), "duration": duration, "keys": tuple(keys), "map": init,
+                          "discontinuity": discontinuity})
+            used, duration, discontinuity = True, None, False
+    return found
+
+
+def _system(line: str):
+    return KEYFORMATS.get(_attrs(line).get("KEYFORMAT"))
+
+
+def systems(keys: tuple, fmp4: bool) -> set:
+    """The key systems that can play segments under these key lines."""
+    found = {_system(line) for line in keys} - {None}
+    # Widevine cannot play MPEG-TS SAMPLE-AES.
+    return found if fmp4 else found - {WIDEVINE}
+
+
+def key_ids(init: bytes) -> list:
+    """The default key id of an fMP4 init segment, from its tenc box."""
+    at = init.find(b"tenc")
+    kid = init[at + 12:at + 28]
+    return [kid.hex()] if at >= 0 and len(kid) == 16 else []
+
+
+def master(track_rows: list, address) -> str:
+    out = ["#EXTM3U", "#EXT-X-VERSION:6"]
+    for track in track_rows:
+        url = address(track["id"] + ".m3u8")
+        if track["kind"] == "audio":
+            out.append('%s,URI="%s"' % (track["line"], url))
+        else:
+            # A source with no master has no line, and a master needs one.
+            out += [track["line"] or "#EXT-X-STREAM-INF:BANDWIDTH=1", url]
+    return "\n".join(out) + "\n"
+
+
+def media(rows: list, system: str, ended: bool, address) -> str:
+    out = ["#EXTM3U", "#EXT-X-VERSION:6",
+           "#EXT-X-TARGETDURATION:%d" % max((math.ceil(row["duration"]) for row in rows), default=1),
+           "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:%s" % ("VOD" if ended else "EVENT")]
+    keys, init = [], ""
+    for row in rows:
+        if row["discontinuity"]:
+            out.append("#EXT-X-DISCONTINUITY")
+        wanted = [line for line in row["keys"] if _system(line) == system]
+        if wanted != keys:
+            # Clear segments after protected ones must say so, or the last key stays in force.
+            out += wanted or [_NO_KEY]
+            keys = wanted
+        if row["map"] and row["map"] != init:
+            init = row["map"]
+            out.append('#EXT-X-MAP:URI="%s"' % address(init))
+        out += ["#EXTINF:%.3f," % row["duration"], address(row["file"])]
+    if ended:
+        out.append("#EXT-X-ENDLIST")
+    return "\n".join(out) + "\n"

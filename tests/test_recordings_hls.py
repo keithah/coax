@@ -1,0 +1,112 @@
+"""HLS reading and playlist building for recordings, on made-up playlists."""
+import unittest
+
+from app.recordings import hls
+
+BASE = "https://8.8.8.8/live/master.m3u8?token=abc"
+
+
+def key(keyformat, n=1):
+    return '#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://made-up-%d",KEYFORMAT="%s"' % (n, keyformat)
+
+
+FAIR = key("com.apple.streamingkeydelivery")
+WIDE = key("urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed")
+READY = key("com.microsoft.playready")
+PRM = key("PRMNAGRA")
+
+MASTER = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English, main",URI="audio/en.m3u8",DEFAULT=YES
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Muxed"
+#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="sub",NAME="English",URI="sub/en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"
+hi/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,AUDIO="aud"
+https://1.1.1.1/lo.m3u8
+"""
+
+
+def same(name):
+    return "/r/" + name
+
+
+def row(file, keys, init="", discontinuity=False, duration=6.006):
+    return {"file": file, "duration": duration, "keys": list(keys), "map": init, "discontinuity": discontinuity}
+
+
+class HlsTest(unittest.TestCase):
+    def test_tracks_reads_variants_and_audio(self):
+        found = sorted(hls.tracks(MASTER, BASE), key=lambda t: t["id"])
+        self.assertEqual([(t["id"], t["kind"], t["url"]) for t in found], [
+            ("a0", "audio", "https://8.8.8.8/live/audio/en.m3u8"),
+            ("v0", "video", "https://8.8.8.8/live/hi/index.m3u8"),
+            ("v1", "video", "https://1.1.1.1/lo.m3u8")])
+        self.assertEqual(found[0]["line"],
+                         '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English, main",DEFAULT=YES')
+        self.assertEqual(found[1]["line"], MASTER.splitlines()[4])
+
+    def test_tracks_takes_a_media_playlist_as_one_video_track(self):
+        text = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\na.m4s\n"
+        self.assertEqual(hls.tracks(text, BASE), [{"id": "v0", "kind": "video", "line": "", "url": BASE}])
+        self.assertEqual(hls.tracks("<html>gone</html>", BASE), [])
+
+    def test_segments_carry_the_keys_in_force(self):
+        second = key("com.apple.streamingkeydelivery", 2)
+        text = "\n".join(["#EXTM3U", '#EXT-X-MAP:URI="init.mp4"', FAIR, WIDE,
+                          "#EXTINF:6.006,", "a.m4s", "#EXTINF:6,title", "b.m4s",
+                          second, "#EXT-X-DISCONTINUITY", "#EXTINF:4,", "https://1.1.1.1/c.m4s"])
+        found = hls.segments(text, BASE)
+        self.assertEqual([s["keys"] for s in found], [(FAIR, WIDE), (FAIR, WIDE), (second,)])
+        self.assertEqual([s["url"] for s in found], ["https://8.8.8.8/live/a.m4s", "https://8.8.8.8/live/b.m4s",
+                                                     "https://1.1.1.1/c.m4s"])
+        self.assertEqual([s["duration"] for s in found], [6.006, 6.0, 4.0])
+        self.assertEqual([s["discontinuity"] for s in found], [False, False, True])
+        self.assertEqual({s["map"] for s in found}, {"https://8.8.8.8/live/init.mp4"})
+
+    def test_systems(self):
+        keys = (FAIR, WIDE, READY, PRM)
+        self.assertEqual(hls.systems(keys, True), {hls.FAIRPLAY, hls.WIDEVINE})
+        self.assertEqual(hls.systems(keys, False), {hls.FAIRPLAY})
+        self.assertEqual(hls.systems(("#EXT-X-KEY:METHOD=NONE",), True), set())
+
+    def test_master_points_each_track_at_its_playlist(self):
+        text = hls.master(hls.tracks(MASTER, BASE), same)
+        lines = text.splitlines()
+        self.assertEqual(lines[0], "#EXTM3U")
+        self.assertIn('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English, main",DEFAULT=YES,URI="/r/a0.m3u8"',
+                      lines)
+        self.assertEqual(lines[lines.index(MASTER.splitlines()[4]) + 1], "/r/v0.m3u8")
+        self.assertNotIn("8.8.8.8", text)
+        bare = hls.master([{"id": "v0", "kind": "video", "line": ""}], same).splitlines()
+        self.assertEqual(bare[-2:], ["#EXT-X-STREAM-INF:BANDWIDTH=1", "/r/v0.m3u8"])
+
+    def test_media_lists_only_the_asked_system(self):
+        rows = [row("v0-1.mp4", (FAIR, WIDE, READY), "v0-init.mp4"),
+                row("v0-2.mp4", (FAIR, WIDE, READY), "v0-init.mp4", discontinuity=True, duration=6.5)]
+        text = hls.media(rows, hls.WIDEVINE, False, same)
+        self.assertEqual(text.splitlines(), [
+            "#EXTM3U", "#EXT-X-VERSION:6", "#EXT-X-TARGETDURATION:7", "#EXT-X-MEDIA-SEQUENCE:0",
+            "#EXT-X-PLAYLIST-TYPE:EVENT", WIDE, '#EXT-X-MAP:URI="/r/v0-init.mp4"',
+            "#EXTINF:6.006,", "/r/v0-1.mp4",
+            "#EXT-X-DISCONTINUITY", "#EXTINF:6.500,", "/r/v0-2.mp4"])
+        self.assertNotIn("streamingkeydelivery", text)
+        done = hls.media(rows, hls.FAIRPLAY, True, same)
+        self.assertIn("#EXT-X-PLAYLIST-TYPE:VOD", done)
+        self.assertTrue(done.endswith("#EXT-X-ENDLIST\n"))
+
+    def test_key_change_is_kept(self):
+        second = key("com.apple.streamingkeydelivery", 2)
+        rows = [row("v0-1.ts", (FAIR,)), row("v0-2.ts", (second,)),
+                row("v0-3.ts", ("#EXT-X-KEY:METHOD=NONE",))]
+        lines = hls.media(rows, hls.FAIRPLAY, True, same).splitlines()
+        wanted = [FAIR, "/r/v0-1.ts", second, "/r/v0-2.ts", "#EXT-X-KEY:METHOD=NONE", "/r/v0-3.ts"]
+        self.assertEqual([line for line in lines if line in wanted], wanted)
+
+    def test_key_ids(self):
+        self.assertEqual(hls.key_ids(b"xxxx" + b"tenc" + bytes(8) + b"\x11" * 16), ["11" * 16])
+        self.assertEqual(hls.key_ids(b"xxxx" + bytes(24)), [])
+        self.assertEqual(hls.key_ids(b"tenc" + bytes(10)), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
