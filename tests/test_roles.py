@@ -123,8 +123,15 @@ MATRIX = {
         "POST /client/v1/link/approve", "GET /client/v1/lineups", "GET /client/v1/lineups/main/channels",
         "GET /client/v1/lineups/main/epg", "GET /client/v1/channels/1/media-token", "GET /client/v1/capabilities", "GET /client/v1/drm/1/widevine/manifest",
         "GET /client/v1/drm/1/fairplay/certificate", "POST /client/v1/drm/1/fairplay/license",
+        # A t= is a viewer; without one the handler wants a recorder (tests/test_recordings_playback.py).
+        "GET /client/v1/recordings/%s/widevine/v0.m3u8" % ("0" * 32), "GET /client/v1/recordings/%s/files/v0-1.mp4" % ("0" * 32),
         "PUT /api/users/Sam/pin", "DELETE /api/users/Sam/pin",   # its own; an admin any (tests/test_client_api.py)
         "DELETE /api/devices/abc"],         # its own devices only (tests/test_devices.py)
+    "recorder": [   # its own; an admin any (tests/test_recordings_api.py)
+        "GET /client/v1/recordings", "POST /client/v1/recordings", "DELETE /client/v1/recordings/" + "0" * 32,
+        "PUT /client/v1/recordings/%s/position" % ("0" * 32), "GET /client/v1/recordings/%s/widevine/master.m3u8" % ("0" * 32),
+        "GET /client/v1/recordings/%s/fairplay/certificate" % ("0" * 32),
+        "POST /client/v1/recordings/%s/fairplay/license" % ("0" * 32)],
     "manager": [
         "GET /api/status", "GET /api/log", "POST /api/status/stop", "POST /api/channels/1/switch",
         "POST /api/channels/1/feed", "POST /api/channels/1/unblock", "POST /api/dvr/monitor/stop",
@@ -182,7 +189,8 @@ class RouteRoleTests(ApiTestCase):
                     or pattern.replace("\\", "") in servermod.XC_PATHS
                 self.assertEqual(role == "machine", machine)
                 self.assertEqual(role == "open", pattern in servermod.OPEN_PATHS)
-                if method == "DELETE" and name not in ("h_devices_revoke", "h_users_pin_clear"):   # its own
+                if method == "DELETE" and name not in ("h_devices_revoke", "h_users_pin_clear",
+                                                      "h_client_recordings_delete"):   # its own
                     self.assertEqual(role, "admin")
 
     def test_each_role_can_do_what_the_table_says(self):

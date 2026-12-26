@@ -32,6 +32,10 @@ app/
   pvr.py             the lineups, channels (with every way to play each) and EPG /client/v1 answers with
   renditions.py      a direct HLS channel's separate audio and subtitle tracks, read through coax for a signed-in device
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
+  recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
+    hls.py           reads a source playlist and builds coax's own for one key system; no I/O
+    store.py         one folder per recording: recording.json, <track>.jsonl rows, segment files, positions.json
+    recorder.py      one thread per recording saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one DVR connection = one Session = one engine process = one line slot; recovery
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
@@ -1131,7 +1135,7 @@ Stream ids, URLs and credentials never reach the browser.
   address is true (loopback, RFC 1918, link-local, fc00::/7, fe80::/10, 100.64.0.0/10 for Tailscale) and it has no
   `X-Forwarded-For` or `X-Real-IP` (a proxy in front): a header can only take trust away. Every 7781 request is remote.
   In this order: a bearer token is that device's account (a bad one is 401, never local or the cookie); a valid `t=`
-  on a `/stream` address is its device's account as a viewer; a local request is user `local`, an admin, with no
+  on a `/stream` address, or a recording's track or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
   brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
@@ -1143,7 +1147,7 @@ Stream ids, URLs and credentials never reach the browser.
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
   `users.json` that cannot be read refuses instead (`Users.none_made`), and sign-ins, link starts and new accounts answer 503. *Open in VLC* plays
   `/api/watch`, so it stops working with it.
-- Roles (`auth.ROLES`): viewer, recorder (the same rights as viewer today), manager, admin. The fourth column of
+- Roles (`auth.ROLES`): viewer, recorder (a viewer plus recordings of protected channels), manager, admin. The fourth column of
   `ROUTES` is the least role, `open`, or `machine` (any account; an Xtream Codes login is checked by its handler).
   `_check_role` runs before the handler, for HEAD too; a route without a role is refused with 500, and
   `tests/test_roles.py` fails. An account without a stored role is an admin (it is from before roles); an unknown role
@@ -1250,6 +1254,34 @@ Stream ids, URLs and credentials never reach the browser.
   manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
+
+### Recordings of protected channels (app/recordings/)
+
+- Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
+  (`pvr.drm_source`), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
+  refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
+  FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
+  the first video playlist has both a FairPlay and a Widevine key on fMP4. Else 409 with the reason. The same owner and
+  stream is refused while the first is still recording; two owners get two recordings.
+- The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
+  segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment
+  and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
+  without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
+  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at
+  `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
+  cannot be read). `main.resume_recordings` goes on after a restart.
+- The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
+  writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
+  `recorder.enabled`, `max_gb`, `keep_days` and `pad` are not read by this code. Not in backups.
+- Playback: `<system>/master.m3u8`, then track playlists and files. `hls.media` lists only that system's key lines and
+  has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
+  own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
+- License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry
+  of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
+  provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
+  users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
+- Owner: the account name, `""` for a request at home with no sign-in and no token. Recorder role and above; an admin
+  plays, deletes and lists every recording.
 
 ## Web UI (app/web)
 
@@ -1463,6 +1495,16 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   exception is answering whoever a secret was made for (a token, a link's device code, a `t=`, an app password).
 - An account below admin never receives a provider login, masked or not, and its save cannot change one.
 - The DRM relay never fetches an address taken from a request.
+- The recorder never decrypts, and stores no key or license.
+- No source playlist or segment address is written to disk or logged (the key lines of a saved segment are stored
+  verbatim, their URI included).
+- One reader, so one stream on the source, per recording; never an engine or a provider line.
+- A recording's media token is signed with a key of its own.
+- The recorder's give-up limits count clock time, never polls: a segment that does not come is skipped after 300 s
+  (`HOLD`; after the recording's end it is skipped at once, and the track gives up 300 s after the later of the end
+  and the last save), a playlist that cannot be read stops the recording after 300 s (`UNREADABLE_FOR`). A source that does not
+  answer is retried until the end.
+- The recorder fetches the source's addresses, redirects included, from public addresses only.
 - One DVR connection, one engine, one slot. Kill the engine before releasing the slot.
 - Never two connections on one provider line beyond its limit. Probes use other lines or the DVR's shared tuner;
   the one exception is the Switch format probe, which may take a free connection on the line playing when that

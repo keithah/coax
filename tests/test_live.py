@@ -69,6 +69,7 @@ class Store:
 def make_cfg():
     return {
         "server": {"base_url": "http://coax:7780"},
+        "recorder": {"root": ""},
         "channels_dvr": {"url": "", "enabled": True},
         "jellyfin": {"enabled": True, "live_enabled": True, "url": "http://jf:8096", "api_key": "k"},
         "emby": {"enabled": True, "live_enabled": True, "url": "http://em:8096", "api_key": "k"},

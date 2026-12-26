@@ -18,11 +18,13 @@ from app import VERSION
 from app import mdns
 from app import pvr
 from app.config import atomic_write
+from app.recordings import hls
 
 log = logging.getLogger("coax.clientapi")
 
 API = 1
 MEDIA_FOR = 6 * 3600   # a media token's life
+RECORDING = "recording"   # the kind of a recording's media token
 MEDIA_GAP = 120        # one in use when it ends goes on until it is unused this long: a player keeps its address
 
 
@@ -51,16 +53,22 @@ def identity(data_dir):
     return made
 
 
-def mint(key, device_id, channel):
+def _signature(key, kind, text):
+    """Each kind but a channel's has a key of its own: a channel's uuid can be any text, so also what another kind names."""
+    key = base64.b64decode(key)
+    return hmac.digest(hmac.digest(key, b"coax " + kind.encode(), "sha256") if kind else key, text, "sha256")
+
+
+def mint(key, device_id, channel, life=MEDIA_FOR, kind=""):
     """The t= of one channel's playlist and segment addresses, for a player that cannot send the device's token.
-    key is identity()'s, channel the uuid in the address."""
-    text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + MEDIA_FOR)
-    mac = hmac.digest(base64.b64decode(key), text, "sha256")
+    key is identity()'s, channel the uuid in the address. With kind RECORDING, channel is a recording's id."""
+    text = b"%s|%s|%d" % (device_id.encode(), channel.encode(), time.time() + life)
+    mac = _signature(key, kind, text)
     return base64.urlsafe_b64encode(text + b"|" + mac).decode("ascii").rstrip("=")
 
 
-def media_device(key, token, channel):
-    """(the id of the device a t= was made for, when it ends), or None: not one of coax's, or another channel's."""
+def media_device(key, token, channel, kind=""):
+    """(the id of the device a t= was made for, when it ends), or None: not one of coax's, or another channel's or kind's."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", token):   # b64decode skips what is not base64, and playlists repeat it
         return None
     try:
@@ -68,7 +76,7 @@ def media_device(key, token, channel):
     except ValueError:
         return None
     text, mac = raw[:-33], raw[-33:]
-    if not hmac.compare_digest(mac, b"|" + hmac.digest(base64.b64decode(key), text, "sha256")):
+    if not hmac.compare_digest(mac, b"|" + _signature(key, kind, text)):
         return None
     device_id, uid, expiry = text.decode().split("|")
     return (device_id, int(expiry)) if uid == channel else None
@@ -100,9 +108,26 @@ def server_info(server_id, cfg, accounts, tunnel):
             "remote_url": state["url"] if state.get("state") == "connected" else ""}
 
 
-def capabilities(cfg, catalogs, place):
-    """place: "home" or "away", where the caller is now."""
+def playable(rec, store):
+    """{key system: whether something is saved that it can play}."""
+    saved = any(store.has_rows(rec["id"], track["id"]) for track in rec["tracks"])
+    return {system: saved and system in rec["systems"] for system in (hls.FAIRPLAY, hls.WIDEVINE)}
+
+
+def recording(rec, store, user):
+    """One recording as user sees it. store is app.recordings.store.Store; it can raise OSError."""
+    refused = rec["refused"]
+    return {"id": rec["id"], "channel": rec["channel"], "start": int(rec["start"]), "end": int(rec["end"]),
+            "state": rec["state"], "reason": rec["reason"], "systems": rec["systems"],
+            "playable": playable(rec, store),
+            # One refusal can be a hiccup of the source.
+            "unlicensed_since": int(refused[0]["time"]) if len(refused) > 1 else None, "position": store.position(rec["id"], user),
+            "mine": rec["owner"] == user}
+
+
+def capabilities(cfg, catalogs, place, recordings):
+    """place: "home" or "away", where the caller is now. recordings: whether coax can save any."""
     limits = cfg.get("quality") or {}
-    return dict(pvr.capabilities(cfg, catalogs=catalogs), roles=True, profiles=True, link=True,
+    return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True,
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")})

@@ -460,8 +460,8 @@ paths:
                 type: object
                 required: [recorder, recordings, timers, drm, roles, profiles, link, hls_everywhere, abr]
                 properties:
-                  recorder: {type: string, description: "\"none\": this server does not record."}
-                  recordings: {type: boolean}
+                  recorder: {type: string, description: "\"none\": this server makes no recordings of clear channels."}
+                  recordings: {type: boolean, description: "True: this server can record protected channels, see /client/v1/recordings."}
                   timers: {type: boolean}
                   drm: {type: boolean, description: "A channel some lineup lists comes with DRM data. Its `streams` say what can play it."}
                   roles: {type: boolean}
@@ -563,8 +563,202 @@ paths:
         "404": {$ref: "#/components/responses/NoDrm"}
         "413": {$ref: "#/components/responses/Error"}
         "424": {$ref: "#/components/responses/DrmStep"}
+  /client/v1/recordings:
+    get:
+      summary: The recordings of protected channels, the newest first.
+      description: |
+        The role `recorder` sees its own and an admin sees everyone's. coax saves the encrypted video as the source sends
+        it and never decrypts it.
+      responses:
+        "200":
+          description: The recordings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [recordings]
+                properties:
+                  recordings:
+                    type: array
+                    items: {$ref: "#/components/schemas/Recording"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+    post:
+      summary: Record a protected channel from now on.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, end]
+              properties:
+                channel: {type: integer, description: "The channel's `uid`."}
+                end: {type: number, description: "Unix seconds, at most 12 hours ahead."}
+      responses:
+        "201":
+          description: It records.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Recording"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404":
+          description: No lineup lists the channel.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "409":
+          description: |
+            It cannot be recorded, and the message says why in words for the user. The channel has no copy that plays with
+            both key systems, its source did not answer, this user records it already, or the recordings folder is not there.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}:
+    delete:
+      summary: Delete a recording. One in progress is stopped first.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "204": {description: Deleted.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/position:
+    put:
+      summary: Keep where this user stopped watching, for all of their devices.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [position]
+              properties:
+                position: {type: number, minimum: 0, description: "Seconds from the start of the recording."}
+      responses:
+        "204": {description: Saved.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/master.m3u8:
+    get:
+      summary: Play a recording. Ask it for each play.
+      description: |
+        Play it when `playable` says so for the key system, also while it still records. Every address in it carries a `t=`
+        of its own and needs no header. The `t=` is good for this recording only, for its length and 6 hours and as long as
+        the device is signed in; then an address answers 401, so load this one again. Treat it as a secret.
+        The key is not saved: the device asks for one at each play, see the license address. At home without a token the
+        addresses carry no `t=` and need none.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+      responses:
+        "200":
+          description: The HLS master playlist, with the key lines of this key system only.
+          headers:
+            X-Coax-Fairplay-Content-Id:
+              description: The content ID for the FairPlay key request. Absent when the one in the playlist's key line is right.
+              schema: {type: string}
+          content:
+            application/vnd.apple.mpegurl: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/{track}.m3u8:
+    get:
+      summary: One track's playlist, as the master names it.
+      description: It has no end (`EXT-X-ENDLIST`) while the recording is in progress. Takes the `t=` in the address or the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+        - {name: track, in: path, required: true, schema: {type: string}}
+        - {$ref: "#/components/parameters/MediaToken"}
+      responses:
+        "200":
+          description: The HLS media playlist.
+          content:
+            application/vnd.apple.mpegurl: {schema: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/files/{name}:
+    get:
+      summary: An init segment or a segment, encrypted as the source sent it.
+      description: Takes the `t=` in the address or the device's token.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {$ref: "#/components/parameters/MediaToken"}
+        - {name: Range, in: header, schema: {type: string}, description: "One range of bytes."}
+      responses:
+        "200":
+          description: The file.
+          content:
+            video/mp4: {schema: {type: string, format: binary}}
+            video/mp2t: {schema: {type: string, format: binary}}
+            audio/aac: {schema: {type: string, format: binary}}
+        "206": {description: The part `Range` asks for.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NoRecording"}
+        "416": {description: The file is shorter than where `Range` starts.}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/fairplay/certificate:
+    get:
+      summary: The source's FairPlay certificate, for a recording.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+      responses:
+        "200":
+          description: The certificate's bytes.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "410": {$ref: "#/components/responses/ChannelGone"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
+  /client/v1/recordings/{id}/{system}/license:
+    post:
+      summary: The key for the player's raw key request, for a recording.
+      parameters:
+        - {$ref: "#/components/parameters/Recording"}
+        - {$ref: "#/components/parameters/System"}
+      requestBody:
+        required: true
+        description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
+        content:
+          application/octet-stream: {schema: {type: string, format: binary}}
+      responses:
+        "200":
+          description: The answer for the player, as it is.
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/NotYours"}
+        "404": {$ref: "#/components/responses/NotPlayable"}
+        "410": {$ref: "#/components/responses/ChannelGone"}
+        "413": {$ref: "#/components/responses/Error"}
+        "424": {$ref: "#/components/responses/DrmStep"}
+        "503": {$ref: "#/components/responses/RecordingsFolder"}
 components:
   parameters:
+    MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token the playlist's addresses carry."}
+    Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
     Lineup: {name: id, in: path, required: true, schema: {type: string}}
@@ -573,6 +767,31 @@ components:
   responses:
     Error:
       description: Refused. The message says why.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotYours:
+      description: The account's role is below `recorder`, or it is another user's recording and the caller is not an admin.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NoRecording:
+      description: No such recording.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotPlayable:
+      description: No such recording or track, or it does not play with this key system.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    ChannelGone:
+      description: FastChannels no longer has the channel, so no key can come for its recordings.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    RecordingsFolder:
+      description: The server cannot read or write its recordings now. Try again, the recording may still be there.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/Error"}
@@ -660,6 +879,33 @@ components:
             wrapper: {type: string}
             unwrapper: {type: string}
             unwrapper_params: {type: object, additionalProperties: {type: string}}
+    Recording:
+      type: object
+      required: [id, channel, start, end, state, reason, systems, playable, unlicensed_since, position, mine]
+      properties:
+        id: {type: string}
+        channel:
+          type: object
+          description: The channel as it was when the recording started.
+          required: [uid, name]
+          properties:
+            uid: {type: integer}
+            name: {type: string}
+        start: {type: integer, description: "Unix seconds."}
+        end: {type: integer, description: "Unix seconds. When it was to end, also for one that stopped before."}
+        state: {type: string, enum: [recording, done, stopped]}
+        reason: {type: string, description: "Why coax stopped it before its end, in words for the user, else empty."}
+        systems: {type: array, items: {type: string, enum: [fairplay, widevine]}, description: "The key systems of what is saved."}
+        playable:
+          type: object
+          description: True for a key system once something is saved that it can play.
+          required: [fairplay, widevine]
+          properties:
+            fairplay: {type: boolean}
+            widevine: {type: boolean}
+        unlicensed_since: {type: [integer, "null"], description: "Unix seconds since when the source refuses its key, after two plays it refused, else null. A key that comes clears it."}
+        position: {type: number, description: "Seconds, where the asking user stopped watching. 0: not started."}
+        mine: {type: boolean, description: "The asking user made it."}
     Kind:
       type: string
       enum: [app, tv, home]

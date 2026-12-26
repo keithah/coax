@@ -695,7 +695,45 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - Kodi through `/client/v1`: the add-on still has to be moved to it (the installed one only knows the old routes), so
   nothing was run in a real Kodi, Widevine through the relay included.
 - Client API limits: a channel no lineup serves as HLS goes to apps as MPEG-TS only, which AVPlayer cannot play; the
-  recorder role has a viewer's rights until there is a recorder; *Open in VLC* gets 401 with Require sign-in at home on.
+  recorder role adds only recordings of protected channels; *Open in VLC* gets 401 with Require sign-in at home on.
+- Recordings of protected channels (step 1), Dec 25: tested offline only. One offline end to end (real server and
+  recorder thread, made-up segment bytes, a fake fetch in place of the source) served every saved segment of both
+  systems byte for byte; `ffprobe` read the playlist and stopped at the made-up key. No license or certificate route
+  was called, and nothing was decrypted or played. Not run:
+  - 10 minutes recorded from a real protected channel on the home FastChannels;
+  - that recording played the same day in Chrome (Widevine), on the iPhone XR and on an Apple TV (FairPlay);
+  - resuming from the phone on another device;
+  - playing it again a day and a week later. The week-old play is the gate for a release: nobody has played a
+    protected recording older than about 10 hours;
+  - a real FastChannels or a real license through these routes;
+  - the `/recordings` mount in a container (the entrypoint's owner and group handling was run only by its test,
+    with the system tools faked).
+  Needs FastChannels: its FairPlay license proxy answers 502 for every source failure, so a FairPlay refusal is never
+  marked; a source whose FairPlay server wants the content ID without `skd://` needs `fairplay_content_id` sent.
+  To settle before a release:
+  - tracks are not lined up with each other: each starts at its own newest three segments, every playlist starts at
+    sequence 0 and no `EXT-X-PROGRAM-DATE-TIME` is kept. A player that syncs audio and video by sequence number rather
+    than by timestamps could be a segment off; not checked on any player;
+  - only the first video playlist is checked at the start. A separate audio track or another quality level that
+    never has both systems is left out from start to end, and the recording still lists as playable (an audio track
+    left empty this way was reproduced offline). A source that goes to one key system for good after the start gives a
+    recording that ends done with only its first segments, the one sign being a log line;
+  - the client API document does not list the full disk among the reasons a start is refused;
+  - `capabilities` and every recordings route stat the recordings folder on each request, so a recordings share that
+    hangs holds up every app's start;
+  - a playlist coax cannot read for 300 s ends the recording for good, and several missing segments in a row are held
+    300 s each;
+  - a stalled track asks FastChannels for the manifest again every 60 s until the end;
+  - two users recording one channel are two streams on the source;
+  - nobody has measured the disk a recording of every quality level takes.
+  Known limits:
+  - a gap is marked per track, so one in only the audio or only the video of separate tracks can put them out of line
+    on some players;
+  - the FairPlay content ID header is never sent until `fastchannels.resolve` keeps the field;
+  - a key group with both systems and a third key line keeps that line as sent, an https key address included;
+  - an unreadable FastChannels state answers 410;
+  - the owner is the account name (accounts have no id); with sign-in at home off, a request at home without a device
+    token is an admin and can record, list, play and delete every recording.
 - Event groups: when ESPN answers but does not know a team, TheSportsDB is not asked (it only fills a league and day ESPN does not answer).
 - Two Channels DVR clients on the same coax channel use two provider slots (ah4c model, accepted).
 - Direct-HLS lineups (`direct_hls`), Dec 13 fixes: the paced window and its reserve were run offline only (real

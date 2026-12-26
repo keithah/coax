@@ -38,6 +38,28 @@ class OldKodiSettingTest(unittest.TestCase):
             configmod.validate(cfg)
 
 
+class RecorderRootTest(unittest.TestCase):
+    def load(self, root):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "config.json")
+            saved = configmod.default_config()
+            saved["recorder"]["root"] = root
+            with open(path, "w") as handle:
+                json.dump(saved, handle)
+            return configmod.ConfigStore(path).get()["recorder"]["root"]
+
+    def test_an_empty_saved_root_becomes_recordings(self):
+        for root in ("", "  "):
+            self.assertEqual(self.load(root), "/recordings", repr(root))
+
+    def test_a_root_that_is_no_text_becomes_recordings(self):
+        for root in (None, 5, ["/mnt/x"]):
+            self.assertEqual(self.load(root), "/recordings", repr(root))
+
+    def test_a_chosen_root_is_kept(self):
+        self.assertEqual(self.load("/mnt/x"), "/mnt/x")
+
+
 class LiveDestConfigTest(unittest.TestCase):
     """Per-lineup live dest blocks (plex/jellyfin/emby): presence = opt-in; live_enabled gates."""
 
