@@ -224,12 +224,14 @@ def start_scheduler(store, on_refresh=None):
 
 
 def resume_recordings(app):
-    """Go on with the recordings a restart cut."""
-    try:
-        if app.recorders.store.usable():
-            app.recorders.resume_all()
-    except Exception:  # noqa: BLE001 - live TV works without recordings
-        log.exception("could not go on with the recordings")
+    """Go on with the recordings a restart cut. In a thread: a network share that hangs must not hold up live TV."""
+    def resume():
+        try:
+            if app.recorders.store.usable():
+                app.recorders.resume_all()
+        except Exception:  # noqa: BLE001 - live TV works without recordings
+            log.exception("could not go on with the recordings")
+    threading.Thread(target=resume, name="resume-recordings", daemon=True).start()
 
 
 def main(argv=None):

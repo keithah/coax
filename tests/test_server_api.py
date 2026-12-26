@@ -186,6 +186,7 @@ class ApiTestCase(unittest.TestCase):
         self.store.load()
         self.hub = StubHub(self.store.get)
         self.app = servermod.App(self.store, self.hub, servermod.RingLogHandler(50))
+        self.app.recorders.store.root = os.path.join(self.dir, "recordings")   # not there, and never the machine's own
         self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)

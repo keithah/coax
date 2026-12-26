@@ -410,7 +410,7 @@ def fill_defaults(cfg):
         cfg["recorder"] = {}
     _fill(cfg["recorder"], default_recorder())
     root = cfg["recorder"]["root"]
-    if isinstance(root, str) and not root.strip():   # saved empty by earlier versions, which _fill leaves alone
+    if not isinstance(root, str) or not root.strip():   # saved empty by earlier versions, which _fill leaves alone
         cfg["recorder"]["root"] = default_recorder()["root"]
     if not isinstance(cfg["recorder"].get("pad"), dict):
         cfg["recorder"]["pad"] = {}

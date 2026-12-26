@@ -2462,30 +2462,40 @@ class Handler(BaseHTTPRequestHandler):
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _recordings_call(self, what, fn, *args):
-        """A 503 when the disk does not do it, never a 404: the app would forget the recording."""
+        """A 503 when the disk does not do it or the folder is gone, never a 404 or an empty list: the app would forget
+        its recordings."""
         try:
-            return fn(*args)
+            answer = fn(*args)
+            if not self.app.recorders.store.usable():   # asked last: the store calls a missing folder an empty one
+                raise FileNotFoundError
+            return answer
         except (OSError, KeyError, ValueError) as exc:
             log.warning("cannot %s: %s", what, type(exc).__name__)
             raise ApiError(503, "the recordings folder did not answer, try again")
 
+    @property
+    def _recorder_user(self):
+        """Whose recordings are this caller's own. "" at home without a sign-in: an account can be called "local"."""
+        return "" if self.trusted else self.user
+
     def _recording(self, rec):
         """One recording as this caller sees it."""
         return self._named(self._recordings_call("read recording " + rec["id"], clientapi.recording, rec,
-                                                 self.app.recorders.store, self.user))
+                                                 self.app.recorders.store, self._recorder_user))
 
     def _own_recording(self, rec_id):
         """The recording when the caller may change it: their own, or any for an admin."""
         rec = self._recordings_call("read recording " + rec_id, self.app.recorders.store.get, rec_id)
         if rec is None:
             raise not_found("no such recording")
-        if rec["owner"] != self.user and not self.is_admin:
+        if rec["owner"] != self._recorder_user and not self.is_admin:
             raise ApiError(403, "this is another user's recording")
         return rec
 
     def h_client_recordings(self):
         found = self._recordings_call("list the recordings", self.app.recorders.store.all)
-        return {"recordings": [self._recording(rec) for rec in found if self.is_admin or rec["owner"] == self.user]}
+        return {"recordings": [self._recording(rec) for rec in found
+                               if self.is_admin or rec["owner"] == self._recorder_user]}
 
     def h_client_recordings_start(self):
         body = self._body_object(limit=4096)
@@ -2504,7 +2514,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(409, recorder.NO_COPY)
         stream_id = pvr._refs(cfg, channel)[0][0]["stream_id"]   # of the main stream, which drm_source read
         try:
-            rec = self._recordings_call("start a recording", self.app.recorders.start, self.user,
+            rec = self._recordings_call("start a recording", self.app.recorders.start, self._recorder_user,
                                         {"uid": uid, "name": name}, *source, stream_id, end)
         except recorder.Refused as exc:
             raise ApiError(409, str(exc))
@@ -2522,7 +2532,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("position must be a number of seconds, 0 or more")
         self._own_recording(rec_id)
         self._recordings_call("save the position in recording " + rec_id, self.app.recorders.store.set_position, rec_id,
-                              self.user, position)
+                              self._recorder_user, position)
         self._send_no_content()
 
     def h_client_link_approve(self):

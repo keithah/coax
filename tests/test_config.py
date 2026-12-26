@@ -52,6 +52,10 @@ class RecorderRootTest(unittest.TestCase):
         for root in ("", "  "):
             self.assertEqual(self.load(root), "/recordings", repr(root))
 
+    def test_a_root_that_is_no_text_becomes_recordings(self):
+        for root in (None, 5, ["/mnt/x"]):
+            self.assertEqual(self.load(root), "/recordings", repr(root))
+
     def test_a_chosen_root_is_kept(self):
         self.assertEqual(self.load("/mnt/x"), "/mnt/x")
 

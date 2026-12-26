@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import time
 from unittest import mock
 
@@ -90,9 +91,20 @@ class RoleTests(RecordingsCase):
     def test_at_home_without_a_sign_in(self):
         status, answer = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})
         self.assertEqual((status, answer["mine"]), (201, True))
-        self.assertEqual(self.app.recorders.store.get(answer["id"])["owner"], "local")
+        with self.assertRaises(ValueError):   # the owner is a name no account can have
+            self.app.users.add(self.app.recorders.store.get(answer["id"])["owner"], PASSWORD, "recorder")
+        self.assertEqual(self.ask("GET", "/recordings")[1]["recordings"], [answer])
         rec_id = self.started(self.ask("POST", "/profiles/select", None, {"name": "Rae"})[1]["token"])
         self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.rae)], [(rec_id, True)])
+
+
+    def test_an_account_named_local_is_not_the_home_without_a_sign_in(self):
+        rec_id = self.ask("POST", "/recordings", None, {"channel": 3, "end": time.time() + 600})[1]["id"]
+        self.app.users.add("local", PASSWORD, "recorder")
+        local = self.login("local")[1]["token"]
+        self.assertEqual(self.list(local), [])
+        self.assertEqual((self.delete(rec_id, local), self.position(rec_id, 5, local)), (403, 403))
+        self.assertEqual([(row["id"], row["mine"]) for row in self.list(self.admin)], [(rec_id, False)])
 
 
 class StartTests(RecordingsCase):
@@ -227,6 +239,17 @@ class DeleteTests(RecordingsCase):
             self.assertEqual(self.delete(rec_id), 503)
 
 
+    def test_a_missing_folder_is_not_an_empty_one(self):
+        rec_id = self.started()
+        os.rename(self.root, self.root + "-away")
+        for name, ask in (("list", lambda: self.ask("GET", "/recordings", self.pat)[0]),
+                          ("delete", lambda: self.delete(rec_id)), ("position", lambda: self.position(rec_id, 5))):
+            with self.subTest(name), self.assertLogs("coax.server", "WARNING"):
+                self.assertEqual(ask(), 503)
+        os.rename(self.root + "-away", self.root)
+        self.assertEqual([row["id"] for row in self.list()], [rec_id])
+
+
 class StartUpTests(RecordingsCase):
     def test_one_store_at_the_configured_folder(self):
         self.mutate(lambda cfg: cfg["recorder"].update(root=self.root))
@@ -238,18 +261,34 @@ class StartUpTests(RecordingsCase):
         shutil.rmtree(self.root)
         self.assertIs(self.ask("GET", "/capabilities", self.viewer)[1]["recordings"], False)
 
+    def resume(self):
+        main.resume_recordings(self.app)
+        for thread in threading.enumerate():
+            if thread.name == "resume-recordings":
+                thread.join(5)
+
+    def test_a_folder_that_hangs_does_not_hold_up_the_start(self):
+        answers, resumed = threading.Event(), threading.Event()
+        self.addCleanup(answers.set)
+        with mock.patch.object(self.app.recorders.store, "usable", lambda: answers.wait(3) or True), \
+                mock.patch.object(self.app.recorders, "resume_all", resumed.set):
+            main.resume_recordings(self.app)
+            self.assertFalse(resumed.is_set())
+            answers.set()
+            self.assertTrue(resumed.wait(5))
+
     def test_a_restart_goes_on(self):
         rec_id = self.started()
         self.app.recorders.close()
         self.app.recorders = ByHand(store.Store(self.root), self.app.drm, self.store.get, fetch=self.source)
-        main.resume_recordings(self.app)
+        self.resume()
         self.poll(rec_id)
         self.assertTrue(self.list()[0]["playable"]["fairplay"])
 
     def test_it_never_stops_the_start(self):
         with mock.patch.object(self.app.recorders, "resume_all", side_effect=RuntimeError("x")) as resume:
             with self.assertLogs("coax", "ERROR"):
-                main.resume_recordings(self.app)
+                self.resume()
             self.app.recorders.store.root = os.path.join(self.root, "gone")
-            main.resume_recordings(self.app)
+            self.resume()
         self.assertEqual(resume.call_count, 1)
