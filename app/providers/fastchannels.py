@@ -948,12 +948,13 @@ def _inspect_manifest_text(text):
     return kind, types, variants
 
 
-def _read_manifest(provider, absolute, end, label):
-    """One bounded manifest read: (text, final_url, outcome error or None)."""
+def _read_manifest(provider, absolute, end, label, cookies=None):
+    """One bounded manifest read: (text, final_url, outcome error or None). cookies is a jar that is sent, and that
+    takes the cookies the answer and its redirects set."""
     try:
         # sensitive_url: a manifest and a variant carry signed credentials in their path or query, so a
         # retry warning names the exception and not the URL.
-        resp = get(absolute, provider, label=label, deadline=end, stream=True, sensitive_url=True)
+        resp = get(absolute, provider, label=label, deadline=end, stream=True, sensitive_url=True, cookies=cookies)
     except ProviderError as exc:
         status = _paired_status(exc)
         # net.get already retries RETRY_STATUSES internally; a ProviderError still naming one means every
@@ -964,6 +965,9 @@ def _read_manifest(provider, absolute, end, label):
         if status is not None and status not in RETRY_STATUSES:
             return None, None, _UNFETCHABLE     # a non-retryable status net.get refuses at once (e.g. 410)
         return None, None, _TRANSIENT
+    if cookies is not None:
+        for answer in list(getattr(resp, "history", None) or []) + [resp]:
+            cookies.update(answer.cookies)
     try:
         body = read_body(resp, end, label, DRM_PAIR_CAP)
         final_url = getattr(resp, "url", None) or absolute
@@ -978,7 +982,8 @@ def _manifest_paired(provider, url, deadline):
     """Inspect a DRM manifest candidate with bounded anonymous reads. Returns (outcome, types, kind, own): outcome is
     _PAIRED / _UNFETCHABLE / _TRANSIENT; types is the set of DRM key systems the playlist/MPD carries; kind is
     "hls" or "dash"; own is True when FC serves the manifest itself instead of redirecting to the source. HLS
-    masters are followed to their first variant so keys in media playlists are seen. A
+    masters are followed to their first variant so keys in media playlists are seen, with the cookies the master set, as
+    a player keeps them (Fubo's CDN names its access token in one and refuses a variant without it). A
     definite non-DRM answer (HTTP 401/403/404, a clear playlist, an empty or non-playlist body) is _UNFETCHABLE.
     A transport failure is _TRANSIENT so the next reconcile retries. Never raises."""
     if not url:
@@ -987,7 +992,8 @@ def _manifest_paired(provider, url, deadline):
     if deadline is not None:
         end = min(end, deadline)
     absolute = _abs_url(base(provider), url)
-    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check")
+    cookies = requests.cookies.RequestsCookieJar()
+    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies)
     if error:
         return error, set(), "hls", False
     own = http_origin(urlsplit(final_url)) == http_origin(urlsplit(base(provider)))
@@ -996,7 +1002,7 @@ def _manifest_paired(provider, url, deadline):
         return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
     if not types and variants:
         variant_url = urljoin(final_url or absolute, variants[0])
-        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check")
+        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
         if verror:
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)

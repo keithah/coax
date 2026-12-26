@@ -1097,6 +1097,17 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(got["license_type"], "widevine")
         self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
 
+    def test_the_variant_read_carries_the_cookies_the_master_set(self):
+        # Fubo's CDN names its access token in a cookie on the master and refuses a variant without it, as a
+        # player keeps cookies between the two.
+        self.serve_preview()
+        self.fake.set("/preview/drm/x.m3u8", (200, {"Set-Cookie": "hdnts=abc; Path=/"},
+                                              b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n"))
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, self.WV_M3U8.encode()))
+        fastchannels.resolve(self.provider, "2709")
+        variant = [r for r in self.fake.requests if r["key"] == "/preview/drm/v.m3u8"]
+        self.assertEqual([r["headers"].get("Cookie") for r in variant], ["hdnts=abc"])
+
     def test_resolve_captures_dash_widevine_mpd(self):
         for uuid in ("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
                      "EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"):   # Fubo uses uppercase

@@ -144,10 +144,12 @@ def _timeout(deadline, label):
     return (min(TIMEOUT[0], left), min(TIMEOUT[1], left))
 
 
-def get(url, provider, params=None, stream=False, label="request", deadline=None, sensitive_url=False):
+def get(url, provider, params=None, stream=False, label="request", deadline=None, sensitive_url=False,
+        cookies=None):
     """GET with retries and exponential backoff. Returns a successful Response.
 
     deadline: optional time.monotonic() value; retries, backoff and timeouts never go past it.
+    cookies: a cookie jar, each cookie sent only to the site that set it.
     Raises ProviderError with a redacted, human readable message on final failure.
     """
     secrets = secrets_of(provider)
@@ -158,7 +160,7 @@ def get(url, provider, params=None, stream=False, label="request", deadline=None
         timeout = _timeout(deadline, label)
         try:
             resp = requests.get(url, params=params, headers=headers, timeout=timeout, stream=stream,
-                                proxies=proxies)
+                                proxies=proxies, cookies=cookies)
         except requests.RequestException as exc:
             # A signed playlist can carry credentials anywhere in its path or query.
             last_error = type(exc).__name__ if sensitive_url else "%s: %s" % (type(exc).__name__, exc)
