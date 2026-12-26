@@ -409,6 +409,9 @@ def fill_defaults(cfg):
     if not isinstance(cfg.get("recorder"), dict):
         cfg["recorder"] = {}
     _fill(cfg["recorder"], default_recorder())
+    root = cfg["recorder"]["root"]
+    if isinstance(root, str) and not root.strip():   # saved empty by earlier versions, which _fill leaves alone
+        cfg["recorder"]["root"] = default_recorder()["root"]
     if not isinstance(cfg["recorder"].get("pad"), dict):
         cfg["recorder"]["pad"] = {}
     _fill(cfg["recorder"]["pad"], default_recorder()["pad"])

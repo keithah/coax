@@ -25,13 +25,11 @@ class Full(Exception):
 
 
 def _read_json(path):
+    """None only for a file that is not there: an unreadable or corrupt one raises, it was not deleted."""
     try:
         with open(path, "rb") as handle:
             return json.load(handle)
-    except FileNotFoundError:
-        return None
-    except ValueError as error:
-        log.warning("cannot read %s: %s", path, error)
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -43,6 +41,7 @@ class Store:
     def __init__(self, root: str):
         self.root = root
         self._lock = threading.RLock()
+        self._unreadable = set()   # ids all() has already warned about
 
     def usable(self) -> bool:
         return os.path.isdir(self.root) and os.access(self.root, os.W_OK)
@@ -51,7 +50,11 @@ class Store:
         if not isinstance(rec_id, str) or not _ID.fullmatch(rec_id):
             return None
         folder = os.path.join(self.root, rec_id)
-        return folder if os.path.isfile(os.path.join(folder, "recording.json")) else None
+        try:
+            os.stat(os.path.join(folder, "recording.json"))   # isfile() would call an unreadable folder missing
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        return folder
 
     def _require(self, rec_id):
         # atomic_write makes missing folders, so without this a late write would bring a deleted recording back.
@@ -80,7 +83,17 @@ class Store:
             names = os.listdir(self.root)
         except FileNotFoundError:
             return []
-        found = [recording for recording in map(self.get, names) if recording]
+        found = []
+        for name in names:
+            try:
+                recording = self.get(name)
+            except (OSError, ValueError) as error:
+                if name not in self._unreadable:
+                    self._unreadable.add(name)
+                    log.warning("cannot read recording %s: %s", name, type(error).__name__)
+                continue
+            if recording:
+                found.append(recording)
         return sorted(found, key=lambda recording: recording["start"], reverse=True)
 
     def update(self, rec_id: str, **fields) -> dict:
@@ -96,8 +109,16 @@ class Store:
     def delete(self, rec_id: str):
         with self._lock:
             folder = self._folder(rec_id)
-            if folder:
-                shutil.rmtree(folder)
+            if not folder:
+                return
+            # recording.json goes last, so a delete cut short is still listed and can be run again.
+            for entry in list(os.scandir(folder)):
+                if entry.is_dir(follow_symlinks=False):
+                    shutil.rmtree(entry.path)
+                elif entry.name != "recording.json":
+                    os.remove(entry.path)
+            os.remove(os.path.join(folder, "recording.json"))
+            os.rmdir(folder)
 
     def add_track(self, rec_id: str, track: dict):
         stored = {key: track[key] for key in ("id", "kind", "line")}
@@ -157,14 +178,21 @@ class Store:
                 raise Full()
             atomic_write(path, body)
 
+    def _positions(self, folder) -> dict:
+        try:
+            return _read_json(os.path.join(folder, "positions.json")) or {}
+        except ValueError:   # a lost resume point, not a reason to stop saving them
+            log.warning("positions of recording %s are corrupt, starting over", os.path.basename(folder))
+            return {}
+
     def position(self, rec_id: str, user: str) -> float:
         folder = self._folder(rec_id)
-        positions = folder and _read_json(os.path.join(folder, "positions.json"))
+        positions = folder and self._positions(folder)
         return float((positions or {}).get(user, 0.0))
 
     def set_position(self, rec_id: str, user: str, seconds: float):
         with self._lock:
-            path = os.path.join(self._require(rec_id), "positions.json")
-            positions = _read_json(path) or {}
+            folder = self._require(rec_id)
+            positions = self._positions(folder)
             positions[user] = float(seconds)
-            _write_json(path, positions)
+            _write_json(os.path.join(folder, "positions.json"), positions)

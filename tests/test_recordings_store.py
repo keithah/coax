@@ -145,6 +145,53 @@ class StoreTests(unittest.TestCase):
         self.assertEqual((again.position(rec_id, "pat"), again.position(rec_id, "mia")), (12.5, 90.0))
 
     @unittest.skipIf(os.geteuid() == 0, "root reads anything")
+    def test_a_folder_that_cannot_be_read_is_not_deleted(self):
+        rec_id = self.new()["id"]
+        folder = os.path.join(self.root, rec_id)
+        self.addCleanup(os.chmod, folder, 0o700)
+        os.chmod(folder, 0)
+        self.assertRaises(OSError, self.store.get, rec_id)
+        self.assertRaises(OSError, self.store.update, rec_id, state="done")
+
+    def test_a_corrupt_recording_is_not_deleted(self):
+        rec_id = self.new()["id"]
+        with open(os.path.join(self.root, rec_id, "recording.json"), "w") as handle:
+            handle.write("{")
+        self.assertRaises(ValueError, self.store.get, rec_id)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads anything")
+    def test_all_lists_the_others_and_logs_an_unreadable_one_once(self):
+        good, locked, corrupt = self.new(100.0), self.new(200.0), self.new(300.0)
+        folder = os.path.join(self.root, locked["id"])
+        self.addCleanup(os.chmod, folder, 0o700)
+        os.chmod(folder, 0)
+        with open(os.path.join(self.root, corrupt["id"], "recording.json"), "w") as handle:
+            handle.write("{")
+        with self.assertLogs("coax.recordings", "WARNING") as logs:
+            self.assertEqual(self.store.all(), [good])
+        self.assertEqual(len(logs.output), 2)
+        self.assertNotIn(self.root, " ".join(logs.output))
+        with self.assertNoLogs("coax.recordings", "WARNING"):
+            self.assertEqual(self.store.all(), [good])
+
+    def test_an_interrupted_delete_can_be_repeated(self):
+        rec_id = self.new()["id"]
+        self.store.write(rec_id, "v0-2.m4s", b"x")
+
+        def failing(real):
+            def remove(path, *args, **kwargs):
+                if os.path.basename(path) == "v0-2.m4s":
+                    raise OSError("made up")
+                real(path, *args, **kwargs)
+            return remove
+
+        with mock.patch("os.remove", failing(os.remove)), mock.patch("os.unlink", failing(os.unlink)):
+            self.assertRaises(OSError, self.store.delete, rec_id)
+        self.assertEqual(self.store.get(rec_id)["id"], rec_id)
+        self.store.delete(rec_id)
+        self.assertEqual(os.listdir(self.root), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads anything")
     def test_an_unreadable_file_is_not_an_empty_one(self):
         rec_id = self.new()["id"]
         self.store.set_position(rec_id, "pat", 12.0)
