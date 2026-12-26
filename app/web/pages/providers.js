@@ -473,7 +473,7 @@ async function groupsModal(p) {
   const m = openModal({
     title: `Groups · ${p.name}`,
     wide: true,
-    body: `<p class="muted small" style="margin-bottom:12px">Only streams in the groups you select show up in the channel catalog.</p>
+    body: `<p class="muted small" style="margin-bottom:12px">Only streams in the groups you select show up in the channel catalog.${p.type === "fastchannels" ? " When several groups have a channel, Auto-match puts the channel's own group first (the smallest group that has it), then the selected groups in the order here. Use the arrows to change it." : ""}</p>
       <div class="row row-wrap" style="margin-bottom:12px">
         <label class="search" style="flex:1;min-width:220px"><span class="sr-only">Search groups</span>${icon("search")}<input class="input" id="gQ" placeholder="Search groups" autofocus></label>
         <button class="btn btn-sm" data-all>Select all</button><button class="btn btn-sm" data-none>Select none</button>
@@ -512,6 +512,7 @@ async function groupsModal(p) {
     const showFlag = g.name.trim() !== "" && (selected || flagged || loadedTvOnly.has(g.name));
     return `<div class="group-item group-row"><label class="gpick">${checkHtml(selected, `data-g="${name}"`)}<span class="gname">${name}</span>`
       + (g.count != null ? `<span class="gcount">${fmtInt(g.count)}</span>` : "") + `</label>`
+      + (selected && p.type === "fastchannels" ? `<span class="row" style="flex:none"><button type="button" class="btn btn-sm btn-ghost btn-icon" data-move="-1" data-name="${name}" aria-label="Move ${name} up in Auto-match priority" title="Higher Auto-match priority">${icon("arrowUp")}</button><button type="button" class="btn btn-sm btn-ghost btn-icon" data-move="1" data-name="${name}" aria-label="Move ${name} down in Auto-match priority" title="Lower Auto-match priority">${icon("arrowDown")}</button></span>` : "")
       + (selected ? eventHtml(g, tags.get(g.name), p, ls) : "")
       + (showFlag ? `<div class="ghint small"><label>${checkHtml(flagged, `data-tv="${name}"`)} Only list if the TV lineup carries it</label></div>` : "")
       + `</div>`;
@@ -561,6 +562,17 @@ async function groupsModal(p) {
     draw();
   });
   $("#gList", el).addEventListener("click", (e) => {
+    const mv = e.target.closest("[data-move]");
+    if (mv && mv.dataset.move) {   // trade places with the selected group before or after it: the saved order is the list's
+      const step = Number(mv.dataset.move), from = groups.findIndex((g) => g.name === mv.dataset.name);
+      let to = from + step;
+      while (groups[to] && !sel.has(groups[to].name)) to += step;
+      if (from < 0 || !groups[to]) return;
+      [groups[from], groups[to]] = [groups[to], groups[from]];
+      draw();
+      [...(el.querySelectorAll ? el.querySelectorAll("[data-move]") : [])].find((x) => x.dataset.name === mv.dataset.name && x.dataset.move === mv.dataset.move)?.focus();
+      return;
+    }
     const b = e.target.closest("[data-suggest]");
     const s = b && (groups.find((g) => g.name === b.dataset.suggest) || {}).suggested;
     if (!s) return;

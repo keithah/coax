@@ -69,11 +69,13 @@ REQUEST_TIMEOUT = 30
 ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
-TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in
-# What a request from outside the home network may reach without signing in: the sign-in page and what it loads.
+TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
+# What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
+# static files the owner put into the data folder's tv folder (_serve_page).
 OPEN_PATHS = ("/healthz", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
-              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll")
-OPEN_PREFIXES = ("/brand/", "/vendor/fonts/")
+              "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/")
+# "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
+OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
 MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
@@ -89,6 +91,7 @@ RECORD_AHEAD = 12 * 3600   # how far ahead a recording can end
 MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts|/init\.mp4|/media/" + renditions.NAME + ")"
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
+DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
                "/client/v1/link/start", "/client/v1/link/poll", "/client/v1/link/approve")
@@ -114,6 +117,7 @@ MIME_TYPES = {
     ".otf": "font/otf",
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
+    ".wasm": "application/wasm",
 }
 
 
@@ -1431,6 +1435,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("GET", r"/client/v1/capabilities", "h_client_capabilities", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
+        ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
         ("POST", DRM_LICENSE, "h_client_drm_license", "viewer"),
         ("GET", r"/client/v1/recordings", "h_client_recordings", "recorder"),
@@ -1708,12 +1713,13 @@ class Handler(BaseHTTPRequestHandler):
     def _media_device(self):
         """The device whose t= this stream or recording address carries, or None. One that is not valid counts as none, so
         at home the stream plays on as for any machine."""
-        at = re.fullmatch(MEDIA_PATH, urllib.parse.urlsplit(self.path).path)
-        media = at.group(1) if at else self._recording_media()
+        path = urllib.parse.urlsplit(self.path).path
+        at, mpd = re.fullmatch(MEDIA_PATH, path), re.fullmatch(DRM_MPD, path)
+        media = at.group(1) if at else "drm/" + mpd.group(1) if mpd else self._recording_media()
         token = self.query.get("t")
         if not media or not token or self.command not in ("GET", "HEAD"):
             return None
-        found = clientapi.media_device(self.app.identity["key"], token, media, "" if at else clientapi.RECORDING)
+        found = clientapi.media_device(self.app.identity["key"], token, media, "" if at or mpd else clientapi.RECORDING)
         device = found and next((d for d in self.app.devices.list() if d["id"] == found[0]), None)
         if not device or not authmod.role_at_least(self.app.users.role(device["user"]), "viewer") \
                 or not self.app.media_uses.allow(token, found[1]):
@@ -1847,6 +1853,8 @@ class Handler(BaseHTTPRequestHandler):
                 urllib.parse.unquote(path)).startswith(OPEN_PREFIXES))
             is_open = is_open or path in XC_PATHS or re.fullmatch(XC_LIVE, path) is not None
             if self.user is None and not is_open:
+                if path.startswith("/tv/"):   # it leads out of that folder: there is nothing to sign in for
+                    raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
@@ -1901,7 +1909,8 @@ class Handler(BaseHTTPRequestHandler):
             if is_api or path.startswith("/internal/"):
                 raise not_found("no such API route: %s %s" % (method, path))
             if method in ("GET", "HEAD"):
-                return self._serve_static(path, head_only=(method == "HEAD"))
+                serve = self._serve_page if path == "/tv" or path.startswith("/tv/") else self._serve_static
+                return serve(path, head_only=(method == "HEAD"))
             raise ApiError(405, "method not allowed")
         except ApiError as exc:
             if exc.data and is_api:
@@ -2029,23 +2038,42 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     # -- static files
-    def _serve_static(self, path, head_only=False):
+    def _serve_page(self, path, head_only=False):
+        """/tv/: static files the owner put into <data folder>/tv, for anybody. Nothing else of the data folder."""
+        root = os.path.join(self.app.store.data_dir, "tv")
+        # No link: one to backups/ would give the backups to anybody.
+        if any(part.startswith(".") for part in urllib.parse.unquote(path).split("/")) or not os.path.isdir(root) \
+                or os.path.islink(root):
+            raise ApiError(404, "not found")
+        if path == "/tv":
+            return self._send_bytes(302, b"", "text/plain", {"Location": "/tv/", "Cache-Control": "no-store"})
+        self._serve_static(path[len("/tv"):], head_only, root)
+
+    def _serve_static(self, path, head_only=False, root=WEB_DIR):
         if path in ("", "/"):
             path = "/index.html"
         relative = posixpath.normpath(urllib.parse.unquote(path)).lstrip("/")
         if relative.startswith("..") or "\x00" in relative:
             raise ApiError(404, "not found")
-        full = os.path.realpath(os.path.join(WEB_DIR, relative))
-        root = os.path.realpath(WEB_DIR)
+        own, root = root == WEB_DIR, os.path.realpath(root)
+        full = os.path.realpath(os.path.join(root, relative))
         if not (full == root or full.startswith(root + os.sep)) or not os.path.isfile(full):
             raise ApiError(404, "not found")
-        stat = os.stat(full)
+        try:
+            handle = open(full, "rb")
+        except OSError:   # not readable, or gone since the check
+            raise ApiError(404, "not found")
+        with handle:
+            self._send_static(handle, relative, own, head_only)
+
+    def _send_static(self, handle, relative, own, head_only):
+        stat = os.fstat(handle.fileno())
         etag = '"%x-%x"' % (stat.st_mtime_ns, stat.st_size)
-        ext = os.path.splitext(full)[1].lower()
+        ext = os.path.splitext(handle.name)[1].lower()
         content_type = MIME_TYPES.get(ext, "application/octet-stream")
         if relative == "index.html" or ext == ".html":
             cache = "no-cache"
-        elif relative.startswith("vendor/"):
+        elif own and relative.startswith("vendor/"):
             cache = "public, max-age=604800"
         else:
             cache = "no-cache"   # revalidated with the ETag; cheap and never stale after an upgrade
@@ -2060,9 +2088,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header(key, value)
             self.end_headers()
             return
-        with open(full, "rb") as handle:
-            body = handle.read()
-        self._send_bytes(200, body, content_type, headers, head_only=head_only)
+        self.send_response(200)
+        for key, value in {"Content-Type": content_type, "Content-Length": str(stat.st_size), **headers}.items():
+            self.send_header(key, value)
+        self.end_headers()
+        left = 0 if head_only else stat.st_size
+        while left:   # in pieces: many slow readers of a large file must not fill the memory
+            try:
+                chunk = handle.read(min(left, 256 * 1024))
+            except OSError:
+                chunk = b""
+            if not chunk:   # the file was cut short: the promised length cannot be sent
+                self.close_connection = True
+                return
+            self.wfile.write(chunk)
+            left -= len(chunk)
 
     # ------------------------------------------------------------ plain routes
     # -- sign-in, accounts, audit
@@ -2450,14 +2490,28 @@ class Handler(BaseHTTPRequestHandler):
         self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system)
 
     # A relay failure answers 424, not 502: Cloudflare puts its own page over a 502, and the app never sees why.
-    def h_client_drm_manifest(self, uid, system):
+    def h_client_drm_manifest(self, uid, system, own=False):
+        """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
+        at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
+        if not own and self.query.get("as", "json") != "json":
+            raise bad_request("as can only be json")
         channel, provider, _entry, found = self._drm_source(uid, system)
         try:
             url = self.app.drm.manifest(provider, found)
         except drmrelay.RelayError as exc:
             raise ApiError(424, str(exc))
         self._drm_play(uid, channel, system)
+        if isinstance(url, bytes):
+            if own:
+                return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
+            token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+            url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
+        if "as" in self.query:   # for a client that cannot read where a redirect leads
+            return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def h_client_drm_mpd(self, uid, system):
+        self.h_client_drm_manifest(uid, system, own=True)
 
     def h_client_drm_certificate(self, uid):
         _channel, provider, entry, found = self._drm_source(uid, "fairplay")
@@ -3978,6 +4032,8 @@ class Handler(BaseHTTPRequestHandler):
         names += [g for g in provider["groups"] if g not in seen and g not in entry["group_counts"]]
         known = set(names)
         names += sorted(g for g in set(tags) | tv_only if g not in known)
+        if provider.get("type") == "fastchannels":   # the order of the selected groups is Auto-match's (own_group_first)
+            names = [g for g in provider["groups"] if g in set(names)] + [g for g in names if g not in selected]
         groups = [{"name": g, "count": entry["group_counts"].get(g, 0), "selected": g in selected,
                    "event": tags.get(g), "tv_only": g in tv_only} for g in names]
         # What an untagged group's names look like (events.suggest_group): shown as a suggestion, never saved here.
@@ -7087,6 +7143,8 @@ class Handler(BaseHTTPRequestHandler):
                                   if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
+            own_first = getattr(backups, "own_group_first", None)
+            fc_groups = self._fc_groups(cfg) if own_first else {}
             for n, channel in enumerate(channels_all, 1):
                 if job:
                     job["done"] = len(channels_all) + n
@@ -7100,11 +7158,26 @@ class Handler(BaseHTTPRequestHandler):
                         have = [r["provider"] for r in channel["streams"]
                                 if not r.get("disabled") and str(r["provider"]) not in off]
                         found = fill(found, cfg["providers"], channel["name"], have)
+                    # FastChannels: the channel's own group, then the order of its Groups dialog. Only the sure
+                    # ones: a doubtful match in a small group is no sign of the channel's own.
+                    if own_first:
+                        found = own_first(found, lambda r: r.get("sure") and fc_groups.get((r["provider"], r["stream_id"])))
                     out[str(channel["id"])]["backups"] = found[:getattr(backups, "MAX_SUGGESTIONS", 10)]
                 except Exception as exc:  # noqa: BLE001 - one channel never stops the batch
                     log.warning("automatch: backup suggestions for %s failed: %s", channel["name"], exc)
                     out[str(channel["id"])]["backups_error"] = str(exc)
         return out
+
+    def _fc_groups(self, cfg):
+        """backups.fc_groups of the FastChannels providers' whole catalogs."""
+        catalogs = {}
+        for provider in cfg["providers"]:
+            if provider.get("type") == "fastchannels":
+                try:
+                    catalogs[provider["id"]] = (self.app.catalogs.get(provider["id"]) or {}).get("catalog") or {}
+                except ApiError:
+                    pass
+        return lazy("app.backups").fc_groups(cfg["providers"], catalogs)
 
     def _picked_catalogs(self, cfg):
         """{provider id: catalog} of the providers switched on, each cut down to its picked groups."""
@@ -7204,7 +7277,7 @@ class Handler(BaseHTTPRequestHandler):
         # Streams of the TV lineup's own country only ("USA-CA04487-X"); a stream with no country mark counts.
         found = backups.for_lineup(stations, catalogs, used=used, first=first,
                                    allowed={lineup["number_lineup"][:3].upper()},
-                                   progress=lambda n: job.__setitem__("done", n))
+                                   progress=lambda n: job.__setitem__("done", n), groups=self._fc_groups(cfg))
         streams = {(pid, str(s.get("stream_id"))): s for pid, cat in catalogs.items() for s in cat["streams"]}
         # Streams a refresh took away or renamed while the match ran are not saved.
         gone = {key for key in streams if key[1] not in ((self._catalog_or_none(key[0]) or {}).get("by_id") or {})}
@@ -7290,6 +7363,8 @@ class Handler(BaseHTTPRequestHandler):
             changes.append((cid, guide, streams, add))
         if len({c[0] for c in changes}) != len(changes):
             raise bad_request("a channel is listed twice")
+        # Read once, outside the save: the catalogs are not the config's.
+        fc = self._fc_groups(self.app.store.get()) if any(c[3] for c in changes) else {}
 
         def mutate(cfg):
             # Resulting-state guards for the whole batch (this route saves atomically): a
@@ -7319,6 +7394,12 @@ class Handler(BaseHTTPRequestHandler):
                     rank = {p["id"]: i for i, p in enumerate(cfg["providers"])}
                     channel["streams"] = lazy("app.backups").by_priority(
                         channel["streams"] + fresh, rank, {(r["provider"], str(r["stream_id"])) for r in fresh})
+                    # FastChannels' go by group, the channel's own, then the order of its Groups dialog: the ones
+                    # it had too (asked for: the own group's feed becomes the main one), in the places they hold.
+                    # A disabled one stays where it is.
+                    group_of = lambda r: not r.get("disabled") and fc.get((str(r["provider"]), str(r["stream_id"])))
+                    if any(group_of(r) for r in fresh):
+                        channel["streams"] = lazy("app.backups").own_group_first(channel["streams"], group_of)
             for cid, _guide, _streams, _add in changes:
                 channel = find_channel(cfg, cid)
                 (orig_clashes, orig_sent, before_games), had_enabled = baselines[cid]

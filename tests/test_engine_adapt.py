@@ -505,7 +505,7 @@ class GoneTest(unittest.TestCase):
                           e0=None, got=1, err=0, sticky=None, sl0=0, ph=0, stalled=False,
                           FAILT=30, STALL=8, DEADT=30, cushlim=lambda: 30, Qs=[60], wlead=0,
                           BUSY=(), time=Mock(), log=Mock(), inc=Mock(), wput=1, SV=[False],
-                          RLOW=5, QUIET=5, cold_empty=lambda *args: False)
+                          RLOW=5, QUIET=5, COLDT=10, SEGSTORE="", cold_n=0, cold_empty=lambda *args: False)
                 exec(compile(test, name, "exec"), ns)
                 handoff.assert_called_once()
                 ns["time"].sleep.assert_not_called()
@@ -522,6 +522,54 @@ class GoneTest(unittest.TestCase):
                     ns.update(stalled=True, ph=0)
                     exec(compile(test, name, "exec"), ns)
                     ns["time"].sleep.assert_called_once_with(0.2)
+
+    def test_not_found_before_the_first_video_hands_off_at_once(self):
+        # A playlist answering 404 at the tune waited out the 30 s no-video clock (41 s of keepalive, Dec 25, 2026).
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        loop = next(n for n in reversed(ast.parse(engine_source("hlsloop")).body) if isinstance(n, ast.While))
+        handler = next(n for n in loop.body if isinstance(n, ast.Try)).handlers[-1]
+        test = ast.parse("for _ in [0]:\n    try: raise failure\n    except Exception: pass")
+        test.body[0].body[0].handlers = [handler]
+        failure = OSError("HTTP error")
+        consts = extract("hlsloop", {"BUSY", "COLDT"}, {})
+
+        def run(sent, status=404, e0=None, serving=""):
+            failure.response = SimpleNamespace(status_code=status, headers={}) if status else None
+            handoff = Mock()
+            ns = dict(failure=failure, gone_streak=0, handoff=handoff, mono=lambda: 1, e0=e0, got=1, err=0,
+                      stalled=False, DEADT=60, cushlim=lambda: 30, Qs=[0], wlead=0, time=Mock(),
+                      log=Mock(), inc=Mock(), SV=[sent], SEGSTORE=serving, cold_n=0, cold_empty=lambda *args: False, **consts)
+            exec(compile(test, "hlsloop", "exec"), ns)
+            return handoff, ns
+
+        handoff, ns = run(False)
+        handoff.assert_called_once_with("HTTP 404 Not Found")
+        ns["time"].sleep.assert_not_called()
+        # A stream whose probe answers but whose playlist is 404 too: the next switches are paced, like 410's
+        # (two such streams would otherwise trade places with no wait at all; CodeRabbit review, PR #88).
+        exec(compile(test, "hlsloop", "exec"), ns)
+        ns["time"].sleep.assert_called_once_with(1)
+        exec(compile(test, "hlsloop", "exec"), ns)
+        ns["time"].sleep.assert_called_with(2)
+        self.assertEqual(handoff.call_count, 3)
+        # After video, a 404 is a hiccup the reserve covers: the usual clock decides.
+        handoff, ns = run(True)
+        handoff.assert_not_called()
+        # Any other HTTP error before the first video: a short run of it, not the whole clock.
+        late = 1 - consts["COLDT"] - 1          # the first error was just over COLDT ago
+        self.assertEqual(consts["COLDT"], 10.0)
+        run(False, 500)[0].assert_not_called()                 # the first one is retried
+        run(False, 500, late)[0].assert_called_once_with("feed unreachable for 11s")
+        run(False, 403, late)[0].assert_called_once()
+        run(True, 500, late)[0].assert_not_called()            # after video: the usual clock
+        # A serving session never sets SV (put() returns first), so it keeps the usual clock throughout.
+        run(False, 404, serving="/segs")[0].assert_not_called()
+        run(False, 500, late, serving="/segs")[0].assert_not_called()
+        # The line's own answers say nothing about the stream, and neither does no answer at all.
+        for status in (429, 503, 509, 407, 0):
+            run(False, status, late)[0].assert_not_called()
 
     def test_segment_gone_escapes_first_fetch_but_can_be_skipped_after_failed_handoff(self):
         from types import SimpleNamespace

@@ -694,6 +694,24 @@ const out = { calls, html };"""
             self.assertIn(">%s<" % label, got["html"])
         self.assertNotIn("Event names update", got["html"])      # refresh every 4 hours: no hint
 
+    def test_fastchannels_groups_dialog_saves_the_order_of_the_arrows(self):
+        groups = [{"name": "Fubo TV", "count": 200, "selected": True, "event": None},
+                  {"name": "Pluto TV", "count": 300, "selected": False, "event": None},
+                  {"name": "ESPN", "count": 5, "selected": True, "event": None}]
+        steps = """
+const list = els["#gList"], move = (name, step) => list.listeners.click({ target: { closest: (s) => s === "[data-move]" ? { dataset: { name, move: String(step) } } : null } });
+const html = list.innerHTML;
+move("ESPN", -1);      // past Pluto TV, which is not selected
+move("ESPN", -1);      // already first: nothing
+move("Fubo TV", 1);    // already last of the selected: nothing
+await els["[data-save]"].onclick({ currentTarget: {} });
+const out = { calls, html };"""
+        got = run(self.groups_script(groups, {"id": "fc", "type": "fastchannels"}, steps))
+        self.assertEqual(got["calls"][1]["groups"], ["ESPN", "Fubo TV"])
+        self.assertEqual(got["html"].count("data-move="), 4)                 # the two selected groups only
+        plain = run(self.groups_script(groups, {"id": "p1", "type": "xtream"}, "const out = { html: els['#gList'].innerHTML };"))
+        self.assertNotIn("data-move=", plain["html"])
+
     def test_groups_dialog_use_fills_the_tag_and_never_a_zone_the_names_do_not_state(self):
         groups = [{"name": "PPV", "count": 5, "selected": True, "event": None,
                    "suggested": {"kind": "slots", "zone": "", "why": "5 of 5 names are event slots"}},

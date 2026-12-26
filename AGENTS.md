@@ -181,7 +181,7 @@ already run the guide refresh. An events-only rewrite cannot restore ordinary pr
 Always change config through `ConfigStore.update(mutate)`: it deep-copies, validates, writes atomically and calls
 listeners (time zone, DVR sync). Never write the file directly.
 
-Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
+Other files: `users.json`, `sessions.json` and `devices.json` (accounts with role, password and PIN as scrypt hashes; sessions and device tokens as SHA-256), `server.json` (this server's id and signing key, `clientapi.identity`; a new one makes every app see another server), all 0600 and never in backups, `audit.jsonl` (+ `.1`, `app/audit.py`, not in backups), `tv/` (static files the owner put there, served to anybody; not in backups), `config.json.bak` (previous), `backups/`, `notifications.json` (bell), `dvr_collections.json` (the
 Channel collection entries coax added, by slug; in backups), `dvr_guide.json` (lineups owed a whole Channels DVR
 guide refresh, numbers channels left, source-clash refused parts and their held numbers, `channels_dvr.Syncer`; not in backups: a restore's config change is seen
 as a renumber anyway, and refused parts are re-judged against the restored config), `cache/` (catalogs, XMLTV,
@@ -1138,7 +1138,10 @@ Stream ids, URLs and credentials never reach the browser.
   on a `/stream` address, or a recording's track or file, is its device's account as a viewer; a local request is user `local`, an admin, with no
   cookie check (`self.trusted`); else the `coax_session` cookie. Without any of them: 401 (API and app paths) or a 302
   to `/login.html?next=` (page loads), except `OPEN_PATHS` / `OPEN_PREFIXES` (the sign-in page, its CSS, fonts and
-  brand, `/healthz`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+  brand, `/healthz`, `/tv`, `/api/auth/*`, and `/client/v1` server, login, link/start, link/poll) and the Xtream Codes paths.
+- `/tv/` (`_serve_page`) serves static files the owner put into `<data folder>/tv`, to anybody without a sign-in; coax ships none, and without
+  the folder it is a 404. Only files that resolve inside that folder: a name that starts with a dot, `..` in any form, and a link
+  that leads out are 404. The folder itself may be no link either. Static files go out in pieces, never whole in memory (`_send_static`).
 - `access.require_signin_at_home` (`_home_signs_in`) drops the local step for the web UI, `/api` and `/client`, never for
   `MACHINE_PREFIXES` (`/internal`, `/stream`, `/output`, `/livetv`, `/vod`, `/hdhr`), Xtream Codes or the
   HDHomeRun root. It does nothing while there is no account, and cannot be turned on then; a
@@ -1241,12 +1244,14 @@ Stream ids, URLs and credentials never reach the browser.
   the picture. A track is read beside the engine's own connection and not counted on the line, as when players read it themselves, and has no reserve of its own: when the source stops, the picture goes on and the sound does not. Channels DVR reads the source's own track, not held back. The tracks are the main stream's, also after a failover.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
-  manifest is a 302 to a public address, never a private one. A manifest FastChannels serves itself (`manifest_own`, found
-  when the channel is resolved) is not relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.
+  manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is
+  passed on at `manifest.mpd` (its `t=` is minted for `drm/<uid>`), only when every address in it is complete, public and
+  not FastChannels' (`drmrelay._stands_alone`). An HLS one (`manifest_own`, found when the channel is resolved) is not
+  relayed, so its DRM streams are not named either. Errors name the step and the status, never the answer.
   FastChannels' preview with `fairplay=1` puts FairPlay's manifest and license in the place of Widevine's, so a source with
   FairPlay is asked again without it (`fastchannels._widevine_beside`, in a sync, never in a tune, once in 7 days, or a day when it had none) and the
   Widevine stream is kept under `widevine` in its entry: both are named, FairPlay first, unless FastChannels serves that
-  manifest itself (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
+  manifest itself as HLS (`manifest_own`; by its code Amazon's and Hulu's Widevine). This does not wait for FairPlay's own
   manifest check: FastChannels names FairPlay for a whole source, and answers 503 for a channel that has none.
   No engine and no line: `Relay.plays` keeps a Status row for 2 minutes after the last manifest or key.
 

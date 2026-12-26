@@ -12,6 +12,7 @@ rules. Nothing here is specific to one provider or one channel:
 
 Entry point: suggest(channel, catalogs).
 """
+import collections
 import difflib
 import re
 import unicodedata
@@ -233,6 +234,44 @@ def by_priority(streams, rank, added):
     return out + old + fresh
 
 
+def fc_groups(providers, catalogs):
+    """{(provider id, stream id): (provider id, streams in its group, the group's place among the provider's selected
+    groups)} for the streams of the FastChannels providers. catalogs: {provider id: catalog}, the whole catalogs. A
+    stream FastChannels says cannot play ("fc_state") counts in its group and is left out: it is never moved."""
+    out = {}
+    for p in providers:
+        if p.get("type") != "fastchannels":
+            continue
+        pid = str(p["id"])
+        streams = [s for s in (catalogs.get(p["id"]) or {}).get("streams") or [] if isinstance(s, dict)]
+        sizes = collections.Counter(s.get("group") or "" for s in streams)
+        place = {g: i for i, g in enumerate(p.get("groups") or [])}
+        for s in streams:
+            if s.get("fc_state"):
+                continue
+            group = s.get("group") or ""
+            out[(pid, str(s.get("stream_id")))] = (pid, sizes[group], place.get(group, len(place)))
+    return out
+
+
+def own_group_first(items, info):
+    """The FastChannels streams of one channel in group order: the channel's own group first, then the provider's
+    selected groups in the user's order. FastChannels says nothing of who owns a channel, so its own group is the
+    smallest that carries it: a network's own service has a few channels ("ESPN": ESPN, ACC Network), a TV service
+    hundreds. info(item) is fc_groups' entry of an item, None for any other stream. Each provider's streams trade
+    places among themselves only: every other item stays where it is."""
+    out, held = list(items), collections.defaultdict(list)
+    for i, item in enumerate(out):
+        found = info(item)
+        if found:
+            held[found[0]].append((found[1:], i, item))
+    for group in held.values():
+        own = min(h[0] for h in group)   # every stream of that group: a group can have the channel twice
+        for (_, i, _), (_, _, item) in zip(group, sorted(group, key=lambda h: (h[0] != own, h[0][1]))):
+            out[i] = item
+    return out
+
+
 def _score(why, best, q):
     if why == "same name":
         base = SCORE_SAME_NAME
@@ -255,7 +294,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     channel:  a coax channel dict (name, streams: [{provider, stream_id}], optional guide.xmltv_id).
     catalogs: {provider_id: catalog} as cached by app.providers.catalog
               ({"groups": [...], "streams": [{"stream_id", "name", "group", "tvg_id", ...}]}).
-    Returns at most `limit` dicts {provider, stream_id, name, score, reason, sure}; streams already on the
+    Returns at most `limit` dicts {provider, stream_id, name, group, score, reason, sure}; streams already on the
     channel are left out.
     """
     channel = channel or {}
@@ -266,7 +305,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
                 continue
             name = s.get("name") or ""
             key = (str(provider_id), str(s["stream_id"]))
-            st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1],
+            st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1], "group": s.get("group") or "",
                   "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
                   "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
             if st["_fast"]:
@@ -312,7 +351,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
     taken |= {st["id"] for st, _, _, _ in by_call}
     found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
     results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
-                "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
+                "group": st["group"], "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
                for st, why, sure, best in found]
     results.sort(key=lambda r: -r["score"])   # stable: keeps find_backups order on ties
     return results[:max(0, int(limit))]
@@ -349,14 +388,15 @@ def fill_iptv(results, providers, name, have=()):
     return [r for r in results if not iptv(r) or r in keep]
 
 
-def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=None):
+def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=None, groups=None):
     """Streams for the stations of a real TV lineup that no channel has yet (Auto-match the other way round: from
     the lineup to the catalogs).
 
     stations: [{"number", "name", "ids": [(station_id, call_sign)]}], one per network (its SD and HD stations).
     catalogs: as suggest() takes them. used: (provider, stream_id) pairs already on a channel, never offered.
     first: provider ids whose streams go ahead of the others (FastChannels). allowed: country codes; a stream
-    marked with another country is left out (None: every stream).
+    marked with another country is left out (None: every stream). groups: fc_groups' answer, for the order of
+    FastChannels streams of one station (own_group_first).
 
     Returns [{"number", "name", "station_id", "call_sign", "sure": [...], "doubt": [...]}] for the stations with a
     candidate, suggest()'s dicts in each list, a stream in one station only (the first that is sure of it).
@@ -382,6 +422,9 @@ def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=Non
             continue
         ranked = sorted(found.values(), key=lambda f: (f[0]["provider"] not in first, order.get(f[0]["provider"], 99),
                                                        -f[0]["score"]))
+        if groups:
+            # Only the sure ones: a doubtful match in a small group is no sign of the channel's own.
+            ranked = own_group_first(ranked, lambda f: f[0].get("sure") and groups.get((f[0]["provider"], f[0]["stream_id"])))
         sure = [f for f in ranked if f[0].get("sure")]
         best = (sure or ranked)[0]
         taken.update((f[0]["provider"], f[0]["stream_id"]) for f in sure)
