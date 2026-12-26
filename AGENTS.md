@@ -1253,15 +1253,18 @@ Stream ids, URLs and credentials never reach the browser.
 ### Recordings of protected channels (app/recordings/)
 
 - Start (`POST /client/v1/recordings`, `server.h_client_recordings_start`): the channel's main stream from FastChannels
-  (`pvr.drm_source`), an end at most 12 hours ahead (`RECORD_AHEAD`). `recorder.shared_copy` asks the relay for the
-  FairPlay play address and takes it only when every protected segment of the first video playlist has both a FairPlay
-  and a Widevine key on fMP4; else 409 with the reason. The same owner and stream is refused while the first is still recording;
-  two owners get two recordings.
+  (`pvr.drm_source`), an end at most 12 hours ahead (`RECORD_AHEAD`). A disk already under `store.FLOOR` (5 GB free) is
+  refused before the source is asked. `recorder.shared_copy` needs a license address for FairPlay and for Widevine in the
+  FastChannels entry, then asks the relay for the FairPlay play address and takes it only when every protected segment of
+  the first video playlist has both a FairPlay and a Widevine key on fMP4. Else 409 with the reason. The same owner and
+  stream is refused while the first is still recording; two owners get two recordings.
 - The recorder thread (`_Reader.poll_once`, every 4 s) reads each track's playlist and saves new segments and init
   segments with their key lines, starting with the newest 3 and going on by media sequence number. A missing segment
-  and a window that moved past what is saved become a discontinuity. It asks FastChannels for fresh addresses when a
-  playlist fails or nothing is new for 60 s. It ends at `end` (`done`), on a delete, or `stopped` with a reason (the
-  disk under `store.FLOOR`, 5 GB free; a playlist that cannot be read). `main.resume_recordings` goes on after a restart.
+  and a window that moved past what is saved become a discontinuity. So does a protected segment that arrives later
+  without both keys on fMP4 (`hls.on_every_device`): it is not fetched and its key lines are not written; clear segments
+  are saved. It asks FastChannels for fresh addresses when a playlist fails or nothing is new for 60 s. It ends at
+  `end` (`done`), on a delete, or `stopped` with a reason (the disk under `store.FLOOR`, 5 GB free; a playlist that
+  cannot be read). `main.resume_recordings` goes on after a restart.
 - The folder is `recorder.root` (default `/recordings`, the compose mount `RECORDINGS_FOLDER`; no UI sets it). Not a
   writable folder: recording is off (`capabilities.recordings` false) and the routes answer 503 or 409.
   `recorder.enabled`, `max_gb`, `keep_days` and `pad` are not read by this code. Not in backups.
@@ -1269,9 +1272,9 @@ Stream ids, URLs and credentials never reach the browser.
   has `#EXT-X-ENDLIST` once the recording is over. With a device token the addresses carry a `t=` of the recording's
   own kind (`clientapi.RECORDING`), good for the recording's length plus 6 hours. The resume position is stored per user.
 - License and certificate (`<system>/license`, `fairplay/certificate`) go through the relay with the FastChannels entry
-  of the recorded provider and stream id, listed or not; gone from FastChannels, or its provider switched off, is 410. A 4xx from the license relay is
-  noted; two refusals (from two users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later
-  license clears it.
+  of the recorded provider and stream id, listed or not. Gone from FastChannels is 410, and the message says so; a
+  provider that is switched off gets the same answer. A 4xx from the license relay is noted; two refusals (from two
+  users, or more than `ONE_PLAY`, 120 s, apart) make `unlicensed_since`, and a later license clears it.
 - Owner: the account name, `""` for a request at home with no sign-in and no token. Recorder role and above; an admin
   plays, deletes and lists every recording.
 
@@ -1488,8 +1491,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
 - An account below admin never receives a provider login, masked or not, and its save cannot change one.
 - The DRM relay never fetches an address taken from a request.
 - The recorder never decrypts, and stores no key or license.
-- No source playlist or segment address is written to disk or logged (key lines are stored verbatim, their URI
-  included).
+- No source playlist or segment address is written to disk or logged (the key lines of a saved segment are stored
+  verbatim, their URI included).
 - One reader, so one stream on the source, per recording; never an engine or a provider line.
 - A recording's media token is signed with a key of its own.
 - The recorder's give-up limits count clock time, never polls: a segment that does not come is skipped after 300 s
