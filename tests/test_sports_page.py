@@ -666,7 +666,7 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
                                  r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
-        self.assertIn('data-id="t:t:lee" data-fill="t:lee"', opened)
+        self.assertIn('data-id="t:[&quot;l&quot;,&quot;l:efl&quot;,&quot;t:lee&quot;]" data-fill="t:lee"', opened)
         self.assertIn('data-guide="team" data-key="t:lee"', opened)
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])  # a team opens in place to its games
         self.assertIn("Arsenal v. Bournemouth", got["team"])
@@ -878,6 +878,57 @@ const ids = () => [...bodyHtml().matchAll(/data-retryfill="([^"]+)"/g)].map(m =>
 return [ids(), ids()];""")
         self.assertEqual(got[0], got[1])
         self.assertEqual(len(set(got[0])), 4)
+
+    def test_repeated_club_keeps_focus_through_retry_draws(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const country = st.browse.countries[1], league = country.leagues[0];
+country.leagues.push({ ...league, key: "l:cup" });
+st.leagues[league.key] = st.leagues["l:cup"] = { games: [] };
+st.teams["t:lee"] = { error: "Offline" };
+for (const key of ["c:England", "l:l:efl", "l:l:cup"]) st.open.add(key);
+// Replace the controls on every draw and resolve focus selectors in document order.
+globalThis.CSS = { escape: esc };
+let buttons;
+const body = {
+  set innerHTML(html) {
+    if (this.contains(document.activeElement)) document.activeElement = null;
+    buttons = [...html.matchAll(/data-(toggle|retryfill)="([^"]+)"/g)].map(([, kind, raw]) => {
+      const value = raw.replaceAll("&quot;", '"');
+      return { selector: `[data-${kind}="${raw}"]`, dataset: { [kind]: value },
+        attributes: [{ name: "data-" + kind, value }], focus() { document.activeElement = this; } };
+    });
+  },
+  contains: a => buttons?.includes(a),
+  querySelector: q => buttons.find(b => b.selector === q),
+  querySelectorAll: () => []
+};
+root = { querySelector: q => q === "#spBody" ? body : null };
+draw();
+const retries = () => buttons.filter(b => b.dataset.retryfill);
+const id = retries()[1].dataset.retryfill;
+const toggle = () => buttons.find(b => b.dataset.toggle === id);
+st.open.add(id);
+toggle().focus();
+draw();
+const opened = [...bodyHtml().matchAll(/data-open data-fill="t:lee"/g)].length;
+const checks = [opened, document.activeElement === toggle()];
+const path = "GET /api/sports/team?key=t%3Alee", data = ROUTES[path];
+delete ROUTES[path];
+retries()[1].focus();
+const pending = fillTeam("t:lee");
+checks.push(document.activeElement === retries()[1]);
+await pending;
+checks.push(document.activeElement === retries()[1]);
+const again = fillTeam("t:lee");
+buttons[0].focus();
+await again;
+checks.push(document.activeElement === buttons[0]);
+ROUTES[path] = data;
+retries()[1].focus();
+await fillTeam("t:lee");
+return [...checks, document.activeElement === toggle()];""")
+        self.assertEqual(got, [1, True, True, True, True, True])
 
     def test_late_filter_focus_and_offseason_reload_leave_next_visit_alone(self):
         got = self.run_js("""

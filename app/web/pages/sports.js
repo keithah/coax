@@ -107,7 +107,10 @@ function keepFocus(el, redraw) {
   const a = document.activeElement;
   const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-")).map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
   redraw();
-  if (twin) el.querySelector(twin)?.focus({ preventScroll: true });
+  if (!twin) return;
+  // A successful retry replaces its button with results. Stay on that row's disclosure.
+  const target = el.querySelector(twin) || (a.dataset?.retryfill && el.querySelector(`[data-toggle="${CSS.escape(a.dataset.retryfill)}"]`));
+  target?.focus({ preventScroll: true });
 }
 
 function loadNode(row, retry) {
@@ -821,15 +824,17 @@ export function browseHtml(b) {
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
-  const failed = (e2, path) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="${esc(JSON.stringify(path))}">Retry</button></p>`;
-  const team = (t, at, parent = []) => node(`${at}:${t.key}`, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
-    st.teams[t.key]?.error ? failed(st.teams[t.key].error, [...parent, at, t.key])
-      : st.teams[t.key]?.games ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
+  const status = (entry, id) => {
+    if (entry?.error) return `<p class="faint small sp-pad">${esc(entry.error)} <button type="button" class="btn btn-sm" data-retryfill="${esc(id)}">Retry</button></p>`;
+    if (entry?.retrying) return `<p class="faint small sp-pad"><button type="button" class="btn btn-sm" data-retryfill="${esc(id)}" aria-disabled="true">Retrying...</button></p>`;
+    return '<p class="faint small sp-pad">Loading...</p>';
+  };
+  const team = (t, id) => node(id, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
+    st.teams[t.key]?.games && !st.teams[t.key].error ? gamesHtml(st.teams[t.key].games, true) : status(st.teams[t.key], id), ` data-fill="${esc(t.key)}"`);
   const kids = (l, at) => {
     const got = st.leagues[l.key];
-    if (got?.error) return failed(got.error, [at, l.key]);
-    if (!got?.games) return '<p class="faint small sp-pad">Loading...</p>';
-    const clubs = (l.teams || []).map((t) => team(t, "t", [at, l.key])).join("");
+    if (got?.error || !got?.games) return status(got, `${at}:${l.key}`);
+    const clubs = (l.teams || []).map((t) => team(t, `t:${JSON.stringify([at, l.key, t.key])}`)).join("");
     return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
   };
   const league = (l, at = "l") => node(`${at}:${l.key}`, l.name, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}"><button type="button" class="sp-link" data-league="${esc(l.key)}">${esc(l.name)}</button></span><span class="sp-end">${favHtml("league", l)}${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
@@ -837,7 +842,7 @@ export function browseHtml(b) {
   // pinned leagues and clubs first, under Favorites (a club once, though it plays in several leagues)
   const all = cs.flatMap((c) => c.leagues || []), clubs = new Map();
   all.forEach((l) => (l.teams || []).forEach((t) => { if (t.pinned) clubs.set(t.key, t); }));
-  const favs = [...all.filter((l) => l.pinned).map((l) => league(l, "fl")), ...[...clubs.values()].map((t) => team(t, "ft"))].join("");
+  const favs = [...all.filter((l) => l.pinned).map((l) => league(l, "fl")), ...[...clubs.values()].map((t) => team(t, `ft:${t.key}`))].join("");
   const countries = (favs ? node("favorites", "Favorites", '<span class="sp-name">Favorites</span>', favs) : "")
     + cs.map((c) => node(`c:${c.country}`, c.country, `<span class="sp-name">${esc(c.country)}</span>${count(sum(c.leagues || []))}`,
       (c.leagues || []).map((l) => league(l)).join(""))).join("");
@@ -864,7 +869,7 @@ function fill(bucket, key, retry, read) {
     cache[key] = data;
     draw();
   });
-  cache[key] = { pending };
+  cache[key] = { pending, retrying: !!entry?.error };
   if (entry?.error) draw();
   return pending;
 }
