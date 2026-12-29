@@ -2006,6 +2006,56 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
 })();""")
         self.assertEqual(got, [False, True, True, True])
 
+    def test_disconnected_editor_returns_when_client_list_changes(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  dvrAdminClients = CLIENTS;
+  let details, focused, rows;
+  els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : focused,
+    querySelectorAll: () => rows,
+    set innerHTML(html) {
+      focused = null;
+      const away = html.split("<details")[1];
+      const cid = away?.match(/data-dvrclienteditor="([^"]+)"/)?.[1];
+      details = away && { open: away.startsWith(" open"),
+        querySelector: () => cid && { dataset: { dvrclienteditor: cid } } };
+      rows = Array.from(html.matchAll(/data-dvrclient="([^"]+)"/g), ([_, dvrclient]) => ({
+        dataset: { dvrclient }, focus() { focused = this; }
+      }));
+    }
+  };
+  dvrAdminClientQ = "old";
+  await openDvrAdminClient("cid-old");
+  rows[0].focus();
+  dvrAdminClientQ = "";
+  drawDvrAdminClientList();
+  const states = [details.open, focused?.dataset.dvrclient];
+  details.open = false;
+  focused = null;
+  drawDvrAdminClientList();
+  states.push(details.open);
+  const read = api.dvrClients;
+  api.dvrClients = async () => { throw Error("offline"); };
+  await loadDvrAdminClients();
+  api.dvrClients = read;
+  await loadDvrAdminClients();
+  states.push(details.open);
+  details.open = false;
+  await openDvrAdminClient("cid-live");
+  states.push(details.open);
+  rows[0].focus();
+  CLIENTS.clients[0].connected = false;
+  await loadDvrAdminClients();
+  states.push(details.open, focused?.dataset.dvrclient);
+  CLIENTS.clients.shift();
+  details.open = false;
+  await loadDvrAdminClients();
+  states.push(details.open, focused == null);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [True, "cid-old", False, True, False, True, "cid-live", False, True])
+
     def test_settings_dvr_admin_read_sections(self):
         # What a manager gets: the reads. Sections render from the payloads, a failed read is a
         # per-section callout that breaks nothing else, every recorded call is a GET read helper, and

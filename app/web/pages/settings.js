@@ -480,11 +480,15 @@ function drawDvrAdminMaintenance() {
 }
 function replaceDvrClients(el, html) {
   // Both the loading and settings draws replace the disclosure and the focused row.
-  const expanded = el.querySelector?.("details")?.open;
+  const previous = el.querySelector?.("details");
+  const editorId = (group) => group?.querySelector?.("[data-dvrclienteditor]")?.dataset.dvrclienteditor;
+  const oldEditor = editorId(previous);
   const focused = el.querySelector?.("[data-dvrclient]:focus")?.dataset.dvrclient;
   el.innerHTML = html;
   const away = el.querySelector?.("details");
-  if (away && expanded) away.open = true;
+  // Reveal an editor entering this group, but respect a collapse around the same editor.
+  const editor = editorId(away);
+  if (away && (previous?.open || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
     row?.focus({ preventScroll: true });
