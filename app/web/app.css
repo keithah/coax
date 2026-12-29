@@ -674,6 +674,7 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .preset:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .preset .p-name { font-family: var(--mono); font-weight: 600; }
 .preset .p-desc { font-size: 12px; color: var(--text-3); }
+.preset:has(input:checked) .p-desc { color: var(--text-2); }
 .help { background: var(--surface-1); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; color: var(--text-2); font-size: 13px; }
 .help h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); margin: 10px 0 4px; }
 .help h4:first-child { margin-top: 0; }
@@ -794,7 +795,8 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
 @media (max-width: 380px) { .kpis { grid-template-columns: 1fr; } } /* a half-width tile on a 320 px phone cannot fit THROUGHPUT */
 @media (max-width: 900px) {
   :root { --sidebar-w: 72px; }
-  .nav a span, .nav .nav-badge, .pulse-label { display: none; }
+  .nav .nav-label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }
+  .nav .nav-badge, .pulse-label { display: none; }
   .brand { justify-content: center; padding: 4px 0 18px; }
   .brand .wm-dark, [data-theme="light"] .brand .wm-light { display: none; }
   .brand .brand-icon { display: block; height: 38px; }

@@ -27,7 +27,7 @@ const pages = () => (can("manager") ? PAGES.filter((p) => !p.need || can(p.need)
 let current = null; // {id, mod}
 
 function renderNav(active) {
-  $("#nav").innerHTML = pages().map((p) => `<a href="#/${p.id}" ${p.id === active ? 'aria-current="page"' : ""}>${icon(p.icon)}<span>${esc(p.label)}</span><span class="nav-badge" data-badge="${p.id}"></span></a>`).join("");
+  $("#nav").innerHTML = pages().map((p) => `<a href="#/${p.id}" ${p.id === active ? 'aria-current="page"' : ""}>${icon(p.icon)}<span class="nav-label">${esc(p.label)}</span><span class="nav-badge" data-badge="${p.id}"></span></a>`).join("");
 }
 
 export function setBadge(id, text) {
