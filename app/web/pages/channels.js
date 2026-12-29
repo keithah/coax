@@ -2030,7 +2030,7 @@ function guideModal(c) {
         </div>
         <div class="stack" data-pane="xm">
           <div class="label">XMLTV channel <button type="button" class="btn btn-ghost btn-sm" data-xclear style="padding:0 6px">Clear</button> <span class="faint" id="xmCur">${g.mode === "xmltv" && g.xmltv_id ? `· current <span class="mono">${esc(g.xmltv_id)}</span>` : ""}</span></div>
-          <div class="row"><select class="input" id="xmSrc" style="flex:0 0 42%">${sources.map((s) => `<option value="${esc(s.id)}" ${s.id === g.xmltv_provider ? "selected" : ""}>${esc(s.name)}${s.kind === "source" ? " (XMLTV)" : ""}</option>`).join("") || `<option value="">No sources</option>`}</select>
+          <div class="row"><select class="input" id="xmSrc" aria-label="XMLTV source" style="flex:0 0 42%">${sources.map((s) => `<option value="${esc(s.id)}" ${s.id === g.xmltv_provider ? "selected" : ""}>${esc(s.name)}${s.kind === "source" ? " (XMLTV)" : ""}</option>`).join("") || `<option value="">No sources</option>`}</select>
           <label class="search" style="flex:1"><span class="sr-only">Search XMLTV ids</span>${icon("search")}<input class="input" id="xmQ" placeholder="Search id or name"></label></div>
           <div class="result-list" id="xmList"><div class="faint small">Loading ids…</div></div>
         </div>
@@ -2975,7 +2975,7 @@ function renderCatalogList() {
         const k = refKey(s);
         const used = (s.channels || []).length;
         return `<div class="cat-row ${c.selected.has(k) ? "on" : ""}" data-k="${esc(k)}" data-idx="${i}" role="checkbox" aria-checked="${c.selected.has(k)}" tabindex="0">
-          ${checkHtml(c.selected.has(k), 'tabindex="-1" aria-hidden="true"')}${logo(s.logo, s.name, "logo-sm")}
+          ${checkHtml(c.selected.has(k), 'disabled aria-hidden="true"')}${logo(s.logo, s.name, "logo-sm")}
           <span class="cat-main" data-pop="${esc(s.name)}" data-pop-sub="${esc(s.group || "")}"><span class="ellip cat-name">${esc(s.name)}</span><span class="ellip faint small">${esc(s.group || "")}${S.providers.length > 1 ? ` · ${esc(providerName(S.providers, s.provider))}` : ""}</span>${fcPill(s)}</span>${used ? `<span class="badge badge-ok" title="Already used by ${used} channel(s)">${icon("check", 'style="width:11px;height:11px"')}in use</span>` : ""}</div>`;
       }).join("");
     setPageBox(list.querySelector("[data-cat-all]"), c.items.filter((s) => c.selected.has(refKey(s))).length, c.items.length);
