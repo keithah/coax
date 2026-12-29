@@ -1371,7 +1371,7 @@ body.watch-only .shell { padding-left: 0; }
 .sp-league { margin-bottom: 6px; }
 .sp-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 9px 14px; border-bottom: 1px solid var(--border); min-width: 0; }
 .sp-lhead { padding: 12px 0 8px; font-size: 15px; }
-.sp-league > summary { font-size: 15px; padding: 12px 0 10px; }
+.sp-league > .sp-head { font-size: 15px; padding: 12px 0 10px; }
 .sp-league > .sp-kids { padding-left: 22px; }
 .sp-league .sp-games { padding-left: 0; }
 .sp-lhead .faint { font-size: 13.5px; margin-left: 4px; }
@@ -1383,21 +1383,21 @@ body.watch-only .shell { padding-left: 0; }
 .sp-switch input:checked ~ span:last-child { color: var(--ok); }
 .sp-sessions { display: flex; flex-wrap: wrap; gap: 6px 16px; flex-basis: 100%; font-size: 13px; color: var(--text-2); }
 .sp-session { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
-.sp-node > summary:has(.sp-sessions) { flex-wrap: wrap; }
-.sp-node > summary .sp-sessions { padding-left: 22px; }
+.sp-node > .sp-head:has(.sp-sessions) { flex-wrap: wrap; }
+.sp-node > .sp-head .sp-sessions { padding-left: 22px; }
 .sp-follow .sp-sessions { padding-bottom: 6px; }
 .sp-err { flex-basis: 100%; color: var(--bad); line-height: 1.45; }
 .popover.sp-refused { position: absolute; max-width: min(360px, calc(100vw - 16px)); }
 .popover.sp-refused.measuring { transform: none; }  /* measured at its open size */
 .sp-refused .pop-title { font-weight: 500; font-size: 13px; line-height: 1.45; }
 .sp-tree { border: 1px solid var(--border); border-radius: 12px; overflow: visible; }
-.sp-node > summary { display: flex; align-items: center; gap: 8px; padding: 9px 14px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--border); min-width: 0; }
-.sp-node > summary::-webkit-details-marker { display: none; }
-.sp-node > summary > svg { width: 14px; height: 14px; flex: none; color: var(--text-3); transform: rotate(-90deg); transition: transform .15s; }
-.sp-node[open] > summary > svg { transform: none; }
-.sp-node > summary .sp-name { flex: 0 1 auto; white-space: nowrap; }
-.sp-node > summary .sp-count { margin-left: auto; }
-.sp-node > summary .sp-switch { margin-left: 4px; }
+.sp-node > .sp-head { display: flex; align-items: center; gap: 8px; padding: 9px 14px; cursor: pointer; list-style: none; border-bottom: 1px solid var(--border); min-width: 0; }
+.sp-toggle { display: grid; place-items: center; margin: -5px; padding: 5px; background: none; border: 0; cursor: pointer; }
+.sp-toggle > svg { width: 14px; height: 14px; flex: none; color: var(--text-3); transform: rotate(-90deg); transition: transform .15s; }
+.sp-toggle[aria-expanded="true"] > svg { transform: none; }
+.sp-node > .sp-head .sp-name { flex: 0 1 auto; white-space: nowrap; }
+.sp-node > .sp-head .sp-count { margin-left: auto; }
+.sp-node > .sp-head .sp-switch { margin-left: 4px; }
 .sp-end { display: contents; }   /* one line on a wide screen; its own line under the name on a phone */
 .sp-node .sp-games { padding-left: 14px; }
 .sp-node .sp-game { padding-right: 14px; }
@@ -1479,13 +1479,13 @@ div.sp-pop { padding-left: 12px; }
   .sp-row { padding: 9px 12px; }
   .sp-lhead { padding: 12px 0 8px; }
   .sp-kids { padding-left: 8px; }
-  .sp-node > summary { flex-wrap: wrap; padding: 9px 10px; }
-  .sp-node > summary .sp-name { flex: 1 1 0; white-space: normal; }
-  .sp-node > summary .sp-end { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex-basis: 100%; min-width: 0; }
-  .sp-node > summary .sp-end .sp-switch span:last-child { min-width: 0; }
-  .sp-node > summary .sp-end .sp-count { margin-left: 0; }
-  .sp-node > summary .sp-end .sp-switch { margin-left: auto; }
-  .sp-node > summary .sp-sessions { padding-left: 0; }
+  .sp-node > .sp-head { flex-wrap: wrap; padding: 9px 10px; }
+  .sp-node > .sp-head .sp-name { flex: 1 1 0; white-space: normal; }
+  .sp-node > .sp-head .sp-end { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; flex-basis: 100%; min-width: 0; }
+  .sp-node > .sp-head .sp-end .sp-switch span:last-child { min-width: 0; }
+  .sp-node > .sp-head .sp-end .sp-count { margin-left: 0; }
+  .sp-node > .sp-head .sp-end .sp-switch { margin-left: auto; }
+  .sp-node > .sp-head .sp-sessions { padding-left: 0; }
   .sp-where { padding-left: 0; }
   .sp-pop { left: auto; right: 0; max-width: 80vw; }
 }

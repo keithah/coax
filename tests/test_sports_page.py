@@ -437,8 +437,8 @@ return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(
   off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
         day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
         panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
-  lhead: /<summary>.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/summary><div class="sp-kids"><ul class="sp-games">/s.test(day(on)),
-  summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
+  lhead: /<div class="sp-head">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><div class="sp-kids" hidden><ul class="sp-games">/s.test(day(on)),
+  summary: /<div class="sp-head">(?:(?!class="sp-kids").)*class="sp-sessions"/s.test(tree(on)) };""")
         picked = ["practice", "sprint", "qualifying+", "race+"]
         self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
         self.assertEqual(got["all"], ["practice+", "sprint+", "qualifying+", "race+"])
@@ -506,10 +506,10 @@ await pin("Unamerican Football", false); return { pinned, unpinned: sportsListHt
     def test_day_leagues_start_closed_and_stay_as_left(self):
         got = self.run_js("""await pickDay(undefined); const closed = bodyHtml();
 st.open.add("s:l:efl"); await setGuide("league", "l:efl", true); return { closed, opened: bodyHtml() };""")
-        self.assertIn('<details class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><summary>', got["closed"])
+        self.assertIn('<div class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><div class="sp-head">', got["closed"])
         self.assertIn('<button type="button" class="sp-link" data-league="l:efl"><b>EFL Championship</b></button>', got["closed"])
         self.assertIn(">2 games<", got["closed"])                    # the count shows while closed
-        self.assertIn('data-id="s:l:efl" open data-row="l:efl"', got["opened"])    # kept through the refresh
+        self.assertIn('data-id="s:l:efl" data-open data-row="l:efl"', got["opened"])    # kept through the refresh
 
     def test_day_change(self):
         got = self.run_js("await pickDay(undefined); await pickDay('2026-12-09'); return { asked, html: bodyHtml() };")
@@ -543,7 +543,7 @@ await search("ngland"); const inside = bodyHtml();
 await showView("browse"); await search("leeds"); const browse = bodyHtml();
 return { team, country, inside, browse };""")
         team = got["team"]
-        self.assertIn('data-id="s:l:efl" open', team)                # opened to the games that match
+        self.assertIn('data-id="s:l:efl" data-open', team)                # opened to the games that match
         self.assertIn('data-game="g2"', team)                       # Sunderland v Leeds
         self.assertNotIn('data-game="g3"', team)                    # a game of other clubs is left out
         self.assertIn("sp-days", team)                              # the day stays
@@ -552,8 +552,8 @@ return { team, country, inside, browse };""")
         self.assertIn("No Unamerican Football league or club on this day matches.", got["inside"])   # never inside a word
         self.assertIn("No team or league matches.", got["inside"])
         browse = got["browse"]
-        self.assertIn('data-id="c:England" open', browse)
-        self.assertIn('data-id="l:l:efl" open', browse)              # a league opened at its club
+        self.assertIn('data-id="c:England" data-open', browse)
+        self.assertIn('data-id="l:l:efl" data-open', browse)              # a league opened at its club
         self.assertNotIn("Champions League", browse)
 
     def test_a_club_or_a_league_alone_from_the_address(self):
@@ -625,7 +625,7 @@ return bodyHtml();""")
         self.assertIn("No lineup lists game channels", got["warn"])
 
     def test_a_failed_fill_is_not_asked_again_by_a_redraw(self):
-        # A redraw puts every open node back and the browser fires toggle for each: that passes retry false. Only
+        # A redraw loads each open node with retry false. Only
         # the user's own toggle, or the Retry button, asks again after a failure (a key the server answers 404).
         got = self.run_js("""await pickDay(undefined); await showView("browse");
 const count = () => asked.filter((a) => a.includes("key=t%3Agone") || a.includes("key=l%3Agone")).length;
@@ -640,13 +640,13 @@ st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); con
 await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         closed = got["closed"]
         self.assertLess(closed.index("International"), closed.index("England"))
-        self.assertRegex(closed, r'<summary>.*<b class="sp-name">Unamerican Football</b>.*data-pin="Unamerican Football" aria-pressed="true"')
+        self.assertRegex(closed, r'<div class="sp-head">.*<b class="sp-name">Unamerican Football</b>.*data-pin="Unamerican Football" aria-pressed="true"')
         self.assertNotIn('data-guide="sport"', closed)               # a sport only pins
-        self.assertNotIn('data-id="c:England" open', closed)         # countries start closed
+        self.assertNotIn('data-id="c:England" data-open', closed)         # countries start closed
         opened = got["opened"]
         self.assertIn('aria-selected="true">Browse<', opened)
-        self.assertIn('data-id="c:England" open', opened)
-        self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
+        self.assertIn('data-id="c:England" data-open', opened)
+        self.assertIn('data-id="l:l:efl" data-open data-row="l:efl"', opened)
         # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
         self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship"><button type="button" class="sp-link" data-league="l:efl">EFL Championship</button></span><span class="sp-end">'
                                  r'<button type="button" class="sp-pin" data-fav="league" data-key="l:efl" aria-pressed="false" aria-label="Pin EFL Championship"[^>]*>.*?</button><span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
@@ -805,6 +805,20 @@ return { first, teams, found, picked, countries, asked, regions: st.filter.filte
         self.assertIn('POST /api/sports/filter {"dimension":"teams","item":"t:lee","on":false}', got["asked"])   # unpicked
         self.assertEqual(sorted(got["regions"]), ["Asia", "Europe", "International"])     # no click lost
         self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football", got["asked"])   # the view again
+
+    def test_justwatch_partial_failure_keeps_the_count_without_rpc_details(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  justwatch: "ok, 2 days not answered (JustWatch answered resolver rpc error: Unavailable)"
+} });""")
+        self.assertIn("JustWatch: Could not refresh 2 days", got)
+        self.assertNotIn("resolver", got)
+
+    def test_disclosure_is_separate_from_row_actions(self):
+        html = self.run_js("""await pickDay(undefined); const day = bodyHtml();
+await showView("browse"); await fillLeague("l:efl"); return day + bodyHtml();""")
+        self.assertNotIn("<summary", html)
+        self.assertRegex(html, r'class="sp-toggle"[^>]+aria-label="EFL Championship" aria-expanded="false">[^<]*<svg.*?</button><span class="sp-name"><button')
+        self.assertIn('class="sp-kids" hidden', html)
 
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load
