@@ -1,43 +1,40 @@
-"""Exercise page handlers with Node and jsdom when available."""
+"""Exercise page handlers with Node and small DOM stubs."""
 from pathlib import Path
 import shutil
 import subprocess
 import unittest
 
 
-@unittest.skipUnless(shutil.which("node"), "needs Node")
-class NavigationRegression(unittest.TestCase):
-    def run_page(self, page, test):
-        script = r"""
+def run_page(case, page, test):
+    script = r"""
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-let JSDOM;
-try { ({ JSDOM } = require("jsdom")); } catch { process.exit(77); }
-const { document, KeyboardEvent } = new JSDOM("<main></main>").window;
+const document = {addEventListener() {}, removeEventListener() {}};
 const read = file => fs.readFileSync("app/web/" + file + ".js", "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const timers = [];
 const setTimeout = fn => timers.push(fn);
 const newDraft = () => ({}), logoHtml = () => "";
-eval(read("ui") + "\n{\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n}");
+eval(read("ui") + "\n(async () => {\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n})();");
 """
-        result = subprocess.run(["node", "-e", script, page, test], capture_output=True,
+    result = subprocess.run(["node", "-e", script, page, test], capture_output=True,
                                 cwd=Path(__file__).resolve().parents[1], text=True)
-        if result.returncode == 77:
-            self.skipTest("needs jsdom")
-        self.assertEqual(result.returncode, 0, result.stderr)
+    case.assertEqual(result.returncode, 0, result.stderr)
 
+
+@unittest.skipUnless(shutil.which("node"), "needs Node")
+class NavigationRegression(unittest.TestCase):
     def test_filters_belong_to_the_visit(self):
-        self.run_page("channels", """
-root = document.querySelector("main");
+        run_page(self, "channels", """
+const channel = {}, catalog = {}, list = {addEventListener() {}};
+root = {querySelector: sel => ({"[data-ch-q]": channel, "#catQ": catalog, "#catList": list})[sel]};
 wireDrag = renderCatalogList = shellInert = () => {};
 let draws = 0;
 renderRows = loadCatalog = () => draws++;
 for (const visit of ["leave", "return", "stay"]) {
-    root.innerHTML = '<input data-ch-q><input id="catQ"><div id="catList"></div>';
     S = freshState();
     wireFrame();
-    for (const input of root.querySelectorAll("input")) {
+    for (const input of [channel, catalog]) {
         input.value = "sports";
         input.oninput();
     }
@@ -49,30 +46,89 @@ for (const visit of ["leave", "return", "stay"]) {
 }
 """)
 
+    def test_catalog_ignores_late_responses(self):
+        run_page(self, "channels", """
+const pending = [], normalizePage = page => page;
+const api = {streams: () => new Promise((resolve, reject) => pending.push({resolve, reject}))};
+let draws = 0;
+renderCatalogList = () => draws++;
+shellInert = () => {};
+for (const leave of [false, true]) {
+    S = freshState();
+    S.cat.open = true;
+    const old = loadCatalog();
+    const stale = pending.shift();
+    if (leave) {
+        unmount();
+        S = freshState();
+    } else {
+        S.cat.q = "new";
+        const current = loadCatalog();
+        pending.shift().resolve({items: ["new"], total: 1});
+        await current;
+        assert.deepEqual(S.cat.items, ["new"]);
+    }
+    const before = draws;
+    if (leave) stale.reject(new Error("late failure"));
+    else stale.resolve({items: ["old"], total: 1});
+    await old;
+    assert.equal(draws, before);
+    assert.deepEqual(S.cat.items, leave ? [] : ["new"]);
+    assert(!S.cat.error);
+}
+""")
+
     def test_guide_grid_and_keys(self):
-        self.run_page("guide", """
-root = document.querySelector("main");
+        run_page(self, "guide", """
 const rows = ["A", "B"].map(key => ({key, name: key, plays: true,
     programs: [{start: 0, stop: 1800, title: key}]}));
 S = {grid: {rows, start: 0, stop: 1800}, narrow: {matches: false},
      info: {zone: "UTC"}, channelWidth: CHANNEL.base};
-root.innerHTML = gridHtml();
-root.addEventListener("keydown", onResizeKey, true);
-root.addEventListener("keydown", onGridKey);
+const html = gridHtml();
+const grid = html.match(/<div [^>]*role="grid"[^>]*>/)[0];
+assert(html.indexOf("gd-resize") >= 0 && html.indexOf("gd-resize") < html.indexOf(grid));
+const markup = rows.map(row => rowHtml(row, 0, shownStop()));
+assert(markup.every(row => row.startsWith('<div class="gd-row" role="row">')));
+assert(html.includes(grid + markup.join("") + "</div>"));
+
+const handle = {matches: sel => sel === ".gd-resize", setAttribute(k, v) { this[k] = v; }};
+const lines = markup.map(row => {
+    const buttons = row.match(/<button [^>]*>/g).map(tag => ({
+        matches: sel => sel === ".gd-table button" || tag.includes(sel.slice(1)),
+        closest(sel) { return sel === ".gd-row" ? line : this; },
+        setAttribute(k, v) { this[k] = v; },
+        focus() { document.activeElement = this; },
+        getBoundingClientRect: () => ({left: 0, right: 10}),
+    }));
+    const line = {
+        querySelectorAll: sel => buttons.filter(b => sel === "button" || b.matches(sel)),
+        querySelector: sel => line.querySelectorAll(sel)[0],
+    };
+    return line;
+});
+lines[0].nextElementSibling = lines[1];
+const buttons = lines.flatMap(line => line.querySelectorAll("button"));
+const stops = () => buttons.filter(b => b.tabindex === "0");
+const programs = lines.map(line => line.querySelector(".gd-prog"));
+root = {querySelector: sel => ({
+    ".gd-resize": handle, ".gd-table .gd-prog": programs[0],
+    '.gd-table button[tabindex="0"]': stops()[0],
+})[sel]};
 enterCell();
-const handle = $(".gd-resize"), programs = $$(".gd-prog");
-const press = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles: true}));
-handle.focus();
+assert.deepEqual(stops(), [programs[0]]);
+const press = key => {
+    const event = {key, target: document.activeElement, preventDefault() {}, stopPropagation() {}};
+    if (event.target === handle) onResizeKey(event);
+    else onGridKey(event);
+};
+document.activeElement = handle;
 press("ArrowRight");
-assert.equal(+handle.getAttribute("aria-valuenow"), CHANNEL.base + CHANNEL.step);
+assert.equal(+handle["aria-valuenow"], CHANNEL.base + CHANNEL.step);
 programs[0].focus();
 press("ArrowDown");
 assert.equal(document.activeElement, programs[1]);
 press("ArrowLeft");
 assert(document.activeElement.matches(".gd-act"));
 press("ArrowRight");
-assert.deepEqual($$('button[tabindex="0"]'), [programs[1]]);
-const grid = $('[role="grid"]');
-assert(!grid.contains(handle));
-assert.deepEqual([...grid.children], $$('.gd-row[role="row"]'));
+assert.deepEqual(stops(), [programs[1]]);
 """)
