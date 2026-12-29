@@ -613,6 +613,28 @@ return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !
         !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")
         self.assertEqual(got, [True] * 5)
 
+    def test_only_a_fresh_browse_reload_clears_retry(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const path = "GET /api/sports/browse?sport=Unamerican%20Football", tree = ROUTES[path];
+const real = fetch;
+let release;
+globalThis.fetch = (url, opts) => path === "GET " + url
+  ? new Promise(resolve => { release = () => resolve(answer(200, tree)); }) : real(url, opts);
+const late = reload();
+globalThis.fetch = real;
+delete ROUTES[path];
+await pickSport(tree.sport);
+release(); await late;
+const retry = () => bodyHtml().includes("data-retrybrowse");
+const stale = retry();
+await reload();
+const failed = retry();
+ROUTES[path] = tree;
+await reload();
+return [stale, failed, retry()];""")
+        self.assertEqual(got, [True, True, False])
+
     def test_redraw_keeps_duplicate_controls_in_their_original_node(self):
         got = self.run_js("""
 globalThis.CSS = { escape: esc };

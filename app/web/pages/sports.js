@@ -478,9 +478,10 @@ async function reload() {
   const visit = visitSeq, day = st.day;
   const fx = st.focus;
   const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
+  const browseAt = browseAsks;   // even a failed re-pick of the same sport owns its Retry button
   const [d, b, t, f] = await Promise.all([
     day ? api.sportsDay(day.date, day.sport, st.offseason).then((x) => ({ day: x, fresh: true }), () => ({ day, fresh: false })) : null,
-    st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => st.browse) : null,
+    st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => null) : null,
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
@@ -491,7 +492,10 @@ async function reload() {
     st.day = d.day;
     if (d.fresh) { st.counter = d.day.counter || st.counter; st.status = d.day.status || st.status; }
   }
-  if (b && st.browse?.sport === b.sport) st.browse = b;
+  if (b && browseAt === browseAsks && st.browse?.sport === b.sport) {
+    st.browse = b;
+    st.browseError = null;
+  }
   if (t && st.focus === fx) fx.data = t;
   if (f && askedAt === asks) st.found = f;
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
