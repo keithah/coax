@@ -591,6 +591,49 @@ await second; release(); await first;
 return st.browse.sport;""")
         self.assertEqual(got, "Cricket")
 
+    def test_focus_failure_stays_off_cached_browse_and_schedule(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const checks = [];
+for (const [kind, view] of [["league", "browse"], ["team", "schedule"]]) {
+  await openFocus(kind, "gone");
+  const html = bodyHtml(), reads = asked.length;
+  checks.push(html.includes("Not found") && html.includes("data-retryfocus") && !html.includes("Loading..."));
+  await showView(view);
+  checks.push(asked.length === reads && !bodyHtml().includes("Not found"));
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_focus_retry_refresh_and_late_answers(self):
+        got = self.run_js("""
+await pickDay();
+const pending = [], team = ROUTES["GET /api/sports/team?key=t%3Alee"];
+api.sportsTeam = key => new Promise((resolve, reject) => pending.push({ key, resolve, reject }));
+const retry = { dataset: { retryfocus: "1" }, closest: q => q === "button" ? retry : null };
+const click = () => onClick({ target: retry });
+const fail = () => pending.shift().reject(new Error("<lost>"));
+const first = openFocus("team", "t:lee");
+fail(); await first;
+const failed = () => bodyHtml().includes("&lt;lost&gt;");
+const checks = [failed()];
+const again = click();
+checks.push(!failed() && pending[0]?.key === "t:lee");
+fail(); await again;
+checks.push(failed());
+const last = click();
+pending.shift().resolve(team); await last;
+checks.push(bodyHtml().includes("Leeds") && !failed());
+const old = openFocus("team", "t:lee"), refresh = reload();
+pending.pop().resolve(team); await refresh;
+fail(); await old;
+checks.push(st.focus.data === team && !failed());
+const late = openFocus("team", "gone");
+await showView("schedule");
+fail(); await late;
+return [...checks, !failed() && !st.focus];""")
+        self.assertEqual(got, [True] * 6)
+
     def test_browse_failure_retry_and_navigation(self):
         got = self.run_js("""
 await pickDay(); await showView("browse"); await pickSport("Cricket");
