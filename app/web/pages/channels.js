@@ -50,7 +50,7 @@ export async function mount(el) {
   selAnchor = null;   // a Shift range anchors only within this visit
   draft = newDraft({ job: null });
   renderFrame();
-  if (await reload()) { await loadDraft(); renderFrame(); }
+  if (await reload()) { await loadDraft(); if (S === st) renderFrame(); }
   if (S !== st) return;   // abandoned mount: the visit that owns the page now does its own catalog work
   offerUnsaved();
   watchAutoMatch();
@@ -83,7 +83,7 @@ async function loadDraft() {
     }, 5000);
     return;
   }
-  if (!S) return;
+  if (S !== st) return;
   const all = new Map(Object.entries(d.pending || {}).map(([k, v]) => [Number(k), v]));
   S.pending = new Map([...all].filter(([id]) => chById(id)).map(([id, p]) => [id, structuredClone(p)]));
   settleHeld(true);   // loadDraft always follows a reload()
@@ -1040,8 +1040,12 @@ function wireFrame() {
   root.onmousedown = (e) => keepShiftClickFromSelectingText(e, "#chBody tr[data-id], #catList [data-k]");
   root.onchange = onChange;
   root.onkeydown = onCatalogKey;
-  const q = $("[data-ch-q]", root);
-  if (q) q.oninput = debounce(() => { S.q = q.value; renderRows(); }, 120);
+  const st = S, q = $("[data-ch-q]", root);
+  if (q) q.oninput = debounce(() => {
+    if (S !== st) return;
+    S.q = q.value;
+    renderRows();
+  }, 120);
   const lf = $("#lineupFilter", root);
   if (lf) lf.onchange = () => { S.lineup = lf.value; renderFrame(); };
   const so = $("#sortSel", root);
@@ -2872,7 +2876,14 @@ function renderCatalogFilters() {
 function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
-  q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog(); }, 220);
+  const st = S;
+  q.oninput = debounce(() => {
+    if (S !== st) return;
+    S.cat.q = q.value;
+    S.cat.offset = 0;
+    catFiltersChanged();
+    loadCatalog();
+  }, 220);
   renderCatalogList();   // the panel was just rebuilt: paint its state even for a settled empty result
   const list = $("#catList", root);
   list.addEventListener("click", (e) => {
@@ -2899,31 +2910,31 @@ function toggleCatalogRow(row, shift) {
 // Bulk actions never act on streams a new search or filter hides.
 function catFiltersChanged() { S.cat.selected.clear(); S.cat.anchor = null; }
 async function loadCatalogGroups() {
-  const out = [];
+  const st = S, out = [];
   await Promise.all(onProviders().map(async (p) => {
     try {
       const { groups, selected } = normalizeGroups(await api.getGroups(p.id), p);
       groups.filter((g) => selected.has(g.name)).forEach((g) => out.push({ ...g, provider: p.id }));
     } catch {}
   }));
-  if (!S) return;
+  if (S !== st) return;
   S.cat.groups = out;
   renderCatalogFilters();
 }
 let catSeq = 0;
 async function loadCatalog() {
   if (!S || !S.cat.open) return;
-  const seq = ++catSeq;
+  const st = S, seq = ++catSeq;
   S.cat.loading = true;
   renderCatalogList();
   try {
     const r = normalizePage(await api.streams({ provider: S.cat.provider, group: S.cat.group, q: S.cat.q.trim(), offset: S.cat.offset, limit: PER_PAGE }));
-    if (!S || seq !== catSeq) return;
+    if (S !== st || seq !== catSeq) return;
     S.cat.items = r.items;
     S.cat.total = r.total;
     S.cat.error = null;
   } catch (e) {
-    if (!S || seq !== catSeq) return;
+    if (S !== st || seq !== catSeq) return;
     S.cat.items = [];
     S.cat.total = 0;
     S.cat.error = e.message;

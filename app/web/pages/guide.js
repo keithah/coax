@@ -1378,10 +1378,10 @@ function gridHtml() {
     return `<ol class="gd-list" data-list>${rows.map((r) => nowNextHtml(r, at)).join("")}</ol>`;
   }
   const times = slots(start, stop);
-  return `<div class="gd-table" role="grid" aria-label="Programs by channel and time. Arrow keys move between programs.">
-    <div class="gd-head" role="presentation"><div class="gd-corner"><span data-day aria-hidden="true">${esc(dayText(start))}</span>${resizeHtml()}</div>
+  return `<div class="gd-table">
+    <div class="gd-head"><div class="gd-corner"><span data-day aria-hidden="true">${esc(dayText(start))}</span>${resizeHtml()}</div>
       <div class="gd-times" aria-hidden="true">${times.map((t, i) => `<span style="left:${i / times.length * 100}%">${esc(timeText(t, S.info.zone))}</span>`).join("")}</div></div>
-    <div role="rowgroup" data-list>${rows.map((r) => rowHtml(r, start, stop)).join("")}</div>
+    <div role="grid" aria-label="Programs by channel and time. Arrow keys move between programs." data-list>${rows.map((r) => rowHtml(r, start, stop)).join("")}</div>
     <div class="gd-now" aria-hidden="true" hidden></div></div>`;
 }
 function noRowsHtml() {
