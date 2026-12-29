@@ -1909,7 +1909,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
@@ -1981,6 +1981,30 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   .then(() => console.log(JSON.stringify(calls)));
 """)
         self.assertEqual(result, ["http://dvr-a:8089"] * 6)
+
+    def test_disconnected_client_stays_expanded_across_redraws(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  dvrAdminClients = CLIENTS;
+  let details;
+  els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : null,
+    set innerHTML(html) {
+      details = { open: html.includes("<details open"), editor: html.includes("data-dvrclienteditor") };
+    }
+  };
+  drawDvrAdminClientList();
+  const states = [details.open];
+  details.open = true;
+  const pending = openDvrAdminClient("cid-old");
+  states.push(details.open && details.editor);
+  await pending;
+  states.push(details.open && details.editor);
+  await openDvrAdminClient("cid-old");
+  states.push(details.open && !details.editor);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [False, True, True, True])
 
     def test_settings_dvr_admin_read_sections(self):
         # What a manager gets: the reads. Sections render from the payloads, a failed read is a

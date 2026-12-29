@@ -478,13 +478,25 @@ function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
   if (el) el.innerHTML = dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError);
 }
+function replaceDvrClients(el, html) {
+  // Both the loading and settings draws replace the disclosure and the focused row.
+  const expanded = el.querySelector?.("details")?.open;
+  const focused = el.querySelector?.("[data-dvrclient]:focus")?.dataset.dvrclient;
+  el.innerHTML = html;
+  const away = el.querySelector?.("details");
+  if (away && expanded) away.open = true;
+  if (focused) {
+    const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
+    row?.focus({ preventScroll: true });
+  }
+}
 function drawDvrAdminClients() {
   const el = $("#dvrAdminClients", root);
-  if (el) el.innerHTML = dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+  if (el) replaceDvrClients(el, dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c)));
 }
 function drawDvrAdminClientList() {
   const el = $("#dvrAdminClientList", root);
-  if (el) el.innerHTML = dvrAdminClientsListHtml(dvrAdminClients, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+  if (el) replaceDvrClients(el, dvrAdminClientsListHtml(dvrAdminClients, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c)));
 }
 function drawDvrAdminTrash() {
   const el = $("#dvrAdminTrash", root);
