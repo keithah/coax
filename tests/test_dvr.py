@@ -3238,14 +3238,15 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.fake.calls()[-1], ("PUT", "/dvr/guide?force=true"))
 
     def test_failed_guide_refresh_after_a_renumber_is_tried_again(self):
+        self.syncer.stop()   # The pending Add pass could otherwise retry the failure too.
+        self.syncer.thread.join()
         def renumber(cfg):
             cfg["channels"][0]["number"] = "150"
         with mock.patch.object(dvr, "force_guide", side_effect=dvr.DvrError("busy")) as failing, \
                 self.assertLogs("coax.dvr", level="WARNING"):
             self.store.update(renumber)
-            self.wait_idle()
+            self.syncer.sync_all()
         self.assertEqual(failing.call_count, 1)
-        self.syncer.stop()
         def rename(cfg):
             cfg["channels"][0]["name"] = "CNN HD"
         self.store.update(rename)
@@ -3626,6 +3627,24 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "", "start_number": ""})
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "101"})
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
+
+    def test_pass_started_before_add_keeps_the_new_numbering(self):
+        self.syncer.stop()
+        self.syncer.thread.join()
+        lock = self.syncer.lock
+
+        def finish_snapshot(*args):
+            # Add wins the lock after the initial pass snapshot, before the lineup sync.
+            self.syncer.lock = lock
+            lock.__exit__(*args)
+            self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "800"})
+
+        with mock.patch.object(self.syncer, "lock") as gate:
+            gate.__enter__.side_effect = lock.__enter__
+            gate.__exit__.side_effect = finish_snapshot
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)
+        self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": "800"})
 
     def test_numbers_follow_the_dvr_numbering(self):
         text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101" tvg-chno="101",A\nhttp://x/1\n'

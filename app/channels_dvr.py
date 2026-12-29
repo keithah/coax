@@ -899,15 +899,18 @@ class Syncer:
                 self._running -= 1
 
     def _sync_all(self, tick=False):
-        try:
-            cfg = self.store.get()
-            lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
-        except Exception:  # noqa: BLE001
-            log.exception("Channels DVR sync could not read the config")
-            return
-        if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
-            return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
         with self.lock:
+            # Add can finish between reading the config and syncing any one lineup.
+            # Remember which baselines went with this config so a later Add wins.
+            baselines = self.baseline.copy()
+            try:
+                cfg = self.store.get()
+                lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
+            except Exception:  # noqa: BLE001
+                log.exception("Channels DVR sync could not read the config")
+                return
+            if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+                return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
             state_changed = False
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
@@ -928,13 +931,19 @@ class Syncer:
             if state_changed:
                 self._save_guide_state()   # once for the whole prune, not per lineup
         rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
-        renumbered = []
         for lineup_id in lineups:
-            # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
-            came = self._guide_check.pop(lineup_id, None) if tick else None
-            result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
-            if result.get("renumbered"):
-                renumbered.append(lineup_id)
+            with self.lock:
+                if self.baseline.get(lineup_id) is not baselines.get(lineup_id):
+                    # Another sync or Add won the lock. Compare against current settings
+                    # in either order: our pass may have the older or the newer config.
+                    cfg = self.store.get()
+                    if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+                        return
+                    if not any(l["id"] == lineup_id and l.get("dvr") for l in cfg.get("lineups") or []):
+                        continue
+                # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
+                came = self._guide_check.pop(lineup_id, None) if tick else None
+                result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
             if self._did_push(result):
                 # Drop the lineup view's cached answer as each lineup's push lands, not once at
                 # pass end: a long pass (several lineups, a guide rebuild) must not leave the
@@ -942,7 +951,9 @@ class Syncer:
                 self._fire_pushed()
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
-        self._force_guide(cfg, renumbered)
+        # _sync already recorded each move in _owed. An intervening Add or Sync now
+        # may have paid it, so never put those same lineups back on the list.
+        self._force_guide(cfg, [])
         self._record(cfg)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
@@ -1144,15 +1155,16 @@ class Syncer:
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away, plus the whole DVR guide refresh when a channel
         number moved or one is owed. Returns the result dict."""
-        cfg = self.store.get()
-        _find_lineup(cfg, lineup_id)
         with self._state_lock:
             self._running += 1
         try:
-            result = self._sync(cfg, lineup_id, force=True)
+            with self.lock:
+                cfg = self.store.get()
+                _find_lineup(cfg, lineup_id)
+                result = self._sync(cfg, lineup_id, force=True)
             if self._did_push(result):
                 self._fire_pushed()   # right after the sync, before the slow guide/collections work
-            self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
+            self._force_guide(cfg, [])
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
             with self._state_lock:
