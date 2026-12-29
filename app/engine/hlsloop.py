@@ -1211,7 +1211,8 @@ def newer(o, x):
     # if it wrote last, else None. Only the output clock, audio format, player lead and the viewer's depth carry over.
     def rd(p):
         try:
-            return json.load(open(p))
+            with open(p) as state_file:
+                return json.load(state_file)
         except Exception:
             return None
     j, k = rd(x), rd(o)
