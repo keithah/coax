@@ -3628,23 +3628,65 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "101"})
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
 
-    def test_pass_started_before_add_keeps_the_new_numbering(self):
+    def sync_with_interruption(self, interrupt):
         self.syncer.stop()
         self.syncer.thread.join()
         lock = self.syncer.lock
 
         def finish_snapshot(*args):
-            # Add wins the lock after the initial pass snapshot, before the lineup sync.
+            # Another operation wins the lock between the pass snapshot and the lineup sync.
             self.syncer.lock = lock
             lock.__exit__(*args)
-            self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "800"})
+            interrupt()
 
         with mock.patch.object(self.syncer, "lock") as gate:
             gate.__enter__.side_effect = lock.__enter__
             gate.__exit__.side_effect = finish_snapshot
             self.syncer.sync_all()
+
+    def test_pass_started_before_add_keeps_the_new_numbering(self):
+        def add():
+            self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "800"})
+
+        self.sync_with_interruption(add)
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)
         self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": "800"})
+
+    def assert_skipped_after_reload(self, edit):
+        def interrupt():
+            # A competing sync replaced the baseline, so the pass must reload config.
+            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
+            self.store.update(edit)
+
+        with mock.patch.object(self.syncer, "_sync") as sync:
+            self.sync_with_interruption(interrupt)
+            sync.assert_not_called()
+
+    def test_reload_pauses_when_dvr_switched_off(self):
+        self.assert_skipped_after_reload(lambda cfg: cfg["channels_dvr"].update(enabled=False))
+        self.assertIn("cable", self.syncer.baseline)
+
+    def test_reload_skips_deleted_lineup(self):
+        self.assert_skipped_after_reload(lambda cfg: cfg["lineups"].clear())
+
+    def test_reload_skips_lineup_removed_from_dvr(self):
+        self.assert_skipped_after_reload(lambda cfg: cfg["lineups"][0].update(dvr={}))
+
+    def test_sync_now_reads_config_after_acquiring_lock(self):
+        self.syncer.stop()
+        self.syncer.thread.join()
+        lock = self.syncer.lock
+
+        def acquire():
+            self.store.update(lambda cfg: cfg["lineups"].clear())
+            return lock.__enter__()
+
+        with mock.patch.object(self.syncer, "lock") as gate:
+            gate.__enter__.side_effect = acquire
+            gate.__exit__.side_effect = lock.__exit__
+            with self.assertRaisesRegex(dvr.DvrError, "unknown lineup cable"):
+                self.syncer.sync_now("cable")
+        self.assertEqual(self.fake.calls(), [])
 
     def test_numbers_follow_the_dvr_numbering(self):
         text = ('#EXTM3U\n#EXTINF:-1 channel-id="coax-1" channel-number="101" tvg-chno="101",A\nhttp://x/1\n'
