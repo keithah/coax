@@ -15,11 +15,17 @@ const read = file => fs.readFileSync("app/web/" + file + ".js", "utf8")
 const timers = [];
 const setTimeout = fn => timers.push(fn);
 const newDraft = options => ({...options}), logoHtml = () => "";
-eval(read("ui") + "\n(async () => {\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n})();");
+const test = eval(read("ui") + "\n(async () => {\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n})();");
+test.then(() => console.log("finished"), error => {
+    console.error(error);
+    process.exitCode = 1;
+});
 """
     result = subprocess.run(["node", "-e", script, page, test], capture_output=True,
-                                cwd=Path(__file__).resolve().parents[1], text=True)
+                            cwd=Path(__file__).resolve().parents[1], text=True, timeout=10)
     case.assertEqual(result.returncode, 0, result.stderr)
+    # Node exits successfully with a pending promise if the event loop empties.
+    case.assertIn("finished", result.stdout.splitlines(), f"{page} test did not finish")
 
 
 @unittest.skipUnless(shutil.which("node"), "needs Node")
