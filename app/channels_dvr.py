@@ -963,7 +963,7 @@ class Syncer:
                 self._check_games(cfg, lineup_id, came)
         # _sync already recorded each move in _owed. An intervening Add or Sync now
         # may have paid it, so never put those same lineups back on the list.
-        self._force_guide(cfg, [])
+        self._force_guide(cfg)
         self._record(cfg)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
@@ -973,11 +973,10 @@ class Syncer:
         if not tick:
             self.resolve(cfg)
 
-    def _force_guide(self, cfg, renumbered):
-        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved or one
-        is owed. A failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
+    def _force_guide(self, cfg):
+        """After the reloads, send one full DVR guide refresh for all lineups still in _owed.
+        A failure leaves them there for the next pass without failing the sync."""
         with self.lock:                      # decided under the lock: Sync now and a pass never both send it
-            self._owed.update(renumbered)
             owed = sorted(self._owed)
             if owed:
                 try:
@@ -1174,7 +1173,7 @@ class Syncer:
                 result = self._sync(cfg, lineup_id, force=True)
             if self._did_push(result):
                 self._fire_pushed()   # right after the sync, before the slow guide/collections work
-            self._force_guide(cfg, [])
+            self._force_guide(cfg)
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
             with self._state_lock:
@@ -1582,7 +1581,7 @@ class Syncer:
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
-            self._force_guide(self.store.get(), [lineup_id] if moved else [])
+            self._force_guide(self.store.get())
             self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result
 
