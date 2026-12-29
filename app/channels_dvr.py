@@ -931,6 +931,7 @@ class Syncer:
             if state_changed:
                 self._save_guide_state()   # once for the whole prune, not per lineup
         rebuilt = []    # share each XMLTV rebuild across lineups using the same config
+        refreshed_ids = None
         for lineup_id in lineups:
             with self.lock:
                 if self.baseline.get(lineup_id) is not baselines.get(lineup_id):
@@ -943,11 +944,13 @@ class Syncer:
                         return
                     if current != cfg:
                         rebuilt.clear()
+                        # Later lineups may have been unlinked without a baseline change.
+                        refreshed_ids = {l["id"] for l in current.get("lineups") or [] if l.get("dvr")}
                     cfg = current
                     if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
                         return
-                    if not any(l["id"] == lineup_id and l.get("dvr") for l in cfg.get("lineups") or []):
-                        continue
+                if refreshed_ids is not None and lineup_id not in refreshed_ids:
+                    continue
                 # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
                 came = self._guide_check.pop(lineup_id, None) if tick else None
                 result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}

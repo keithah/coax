@@ -3672,6 +3672,20 @@ class SyncerTests(DvrTestCase):
     def test_reload_skips_lineup_removed_from_dvr(self):
         self.assert_skipped_after_reload(lambda cfg: cfg["lineups"][0].update(dvr={}))
 
+    def test_reload_skips_later_unlinked_lineup_with_unchanged_baseline(self):
+        self.syncer.stop()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+
+        def interrupt():
+            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
+            self.store.update(lambda cfg: cfg["lineups"][1].update(dvr={}))
+
+        with mock.patch.object(self.syncer, "_sync", return_value={}) as sync:
+            self.sync_with_interruption(interrupt)
+        self.assertEqual([call.args[1] for call in sync.call_args_list], ["cable"])
+
     def test_sync_now_reads_config_after_acquiring_lock(self):
         self.syncer.stop()
         self.syncer.thread.join()
