@@ -437,7 +437,7 @@ return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(
   off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
         day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
         panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
-  lhead: /<div class="sp-head">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><div class="sp-kids" hidden><ul class="sp-games">/s.test(day(on)),
+  lhead: /<div class="sp-head">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><div id="sp-kids-[0-9]+" class="sp-kids" hidden><ul class="sp-games">/s.test(day(on)),
   summary: /<div class="sp-head">(?:(?!class="sp-kids").)*class="sp-sessions"/s.test(tree(on)) };""")
         picked = ["practice", "sprint", "qualifying+", "race+"]
         self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
@@ -813,11 +813,66 @@ return { first, teams, found, picked, countries, asked, regions: st.filter.filte
         self.assertIn("JustWatch: Could not refresh 2 days", got)
         self.assertNotIn("resolver", got)
 
+    def test_disclosure_toggles_and_retry_uses_the_rows_full_key(self):
+        got = self.run_js("""
+await pickDay(undefined); await showView("browse");
+const row = { dataset: { id: "l:l:efl", fillLeague: "l:efl" },
+  toggleAttribute() { return this.open = !this.open; } };
+const btn = { setAttribute(k, v) { this[k] = v; } };
+const head = { parentElement: row, querySelector: () => btn, nextElementSibling: {} };
+const click = () => {
+  onClick({target: { closest: s => s === ".sp-head" ? head : null }});
+  return [btn["aria-expanded"], head.nextElementSibling.hidden, st.open.has(row.dataset.id)];
+};
+const path = "GET /api/sports/league?key=l%3Aefl", league = ROUTES[path];
+delete ROUTES[path];
+const open = click(), loading = bodyHtml();
+await Promise.all([loadNode(row, false), loadNode(row, false)]);
+const failed = bodyHtml();
+ROUTES[path] = league;
+const retry = { dataset: { retryfill: "1" }, closest: () => row };
+await onClick({ target: { closest: s => s === "button" ? retry : null } });
+const success = bodyHtml();
+return { open, closed: click(), loading, failed, success, reads: asked.slice(2) };""")
+        self.assertEqual(got["open"], ["true", False, True])
+        self.assertEqual(got["closed"], ["false", True, False])
+        self.assertRegex(got["loading"], r'data-fill-league="l:efl".*?Loading\.\.\.')
+        self.assertIn("Not found", got["failed"])
+        self.assertIn(">Retry</button>", got["failed"])
+        self.assertNotIn(">Retry</button>", got["success"])
+        self.assertIn('data-fill="t:lee"', got["success"])
+        self.assertEqual(got["reads"], ["GET /api/sports/league?key=l%3Aefl"] * 2)
+
+    def test_pending_reads_do_not_land_after_leaving(self):
+        got = self.run_js("""
+const reads = [fillTeam("t:lee"), fillTeam("t:lee", false), fillLeague("l:efl"),
+  pickDay(), loadBrowse("Unamerican Football"), search("sunder")];
+unmount(); reset();
+await Promise.all(reads);
+return [asked.length, st.day, st.browse, st.found, st.teams, st.leagues];""")
+        self.assertEqual(got, [5, None, None, None, {}, {}])
+
+    def test_full_and_partial_failures_keep_useful_details(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  espn: "ok, 1 day not answered (HTTP 503)", thesportsdb: "not answered (Timeout)",
+  justwatch: "not answered (resolver rpc error: Unavailable)", other: "not answered"
+} });""")
+        self.assertIn("Could not refresh 1 day (HTTP 503)", got)
+        self.assertIn("Could not refresh the schedule (Timeout)", got)
+        self.assertIn("JustWatch: Could not refresh the schedule", got)
+        self.assertIn("other: Could not refresh the schedule", got)
+        self.assertNotIn("not answered", got)
+        self.assertNotIn("resolver", got)
+
     def test_disclosure_is_separate_from_row_actions(self):
         html = self.run_js("""await pickDay(undefined); const day = bodyHtml();
 await showView("browse"); await fillLeague("l:efl"); return day + bodyHtml();""")
         self.assertNotIn("<summary", html)
-        self.assertRegex(html, r'class="sp-toggle"[^>]+aria-label="EFL Championship" aria-expanded="false">[^<]*<svg.*?</button><span class="sp-name"><button')
+        self.assertRegex(html, r'class="sp-toggle"[^>]+aria-label="Toggle EFL Championship" aria-expanded="false">[^<]*<svg.*?</button><span class="sp-name"><button')
+        controls = re.findall(r'aria-controls="(sp-kids-\d+)"', html)
+        self.assertTrue(controls)
+        self.assertCountEqual(controls, re.findall(r'id="(sp-kids-\d+)" class="sp-kids"', html))
+        self.assertEqual(len(controls), len(set(controls)))
         self.assertIn('class="sp-kids" hidden', html)
 
     def test_status_line_is_quiet_text_by_the_counter(self):

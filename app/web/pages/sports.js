@@ -16,15 +16,14 @@ export const st = {};
 let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a save landing after leaving touches no visit state
 
 function reset() {
-  Object.assign(st, { view: "schedule", sport: null, day: null, browse: null, focus: null,
+  Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, browse: null, focus: null,
     q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
 }
 reset();
 
 export async function mount(el) {
   root = el;
-  visitSeq++;
-  dayAsks++;      // a day asked by an earlier mount never lands here
+  const visit = ++visitSeq;
   reset();
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
   <div class="sp-filters"><label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams, leagues, countries" autocomplete="off"></label><button type="button" class="btn sp-fbtn" data-filter-toggle aria-expanded="false" aria-controls="spFilter">${icon("filter")}Filters<span class="sp-fcount"></span></button></div>
@@ -40,6 +39,7 @@ export async function mount(el) {
   root.addEventListener("change", onChange);
   root.addEventListener("input", (e) => { if (e.target.dataset?.pickq) pickSearch(e.target.dataset.pickq, e.target.value); });
   await loadDay();
+  if (visit !== visitSeq) return;
   const at = parseHash();
   if (at.focus || at.view === "browse") await follow();
 }
@@ -99,7 +99,7 @@ function onClick(e) {
   else if (d.sport) pickSport(d.sport);
   else if (d.team) openTeam(d.team);
   else if (d.league) openLeague(d.league);
-  else if (d.retryfill) { const [kind, key] = d.retryfill.split(":"); (kind === "league" ? fillLeague : fillTeam)(key); }
+  else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
 }
 
 // A redraw replaces the control the keyboard is on: put focus back on its twin, found by its data attributes.
@@ -111,8 +111,8 @@ function keepFocus(el, redraw) {
 }
 
 function loadNode(row, retry) {
-  if (row.dataset.fill) fillTeam(row.dataset.fill, retry);
-  if (row.dataset.fillLeague) fillLeague(row.dataset.fillLeague, retry);
+  if (row.dataset.fill) return fillTeam(row.dataset.fill, retry);
+  if (row.dataset.fillLeague) return fillLeague(row.dataset.fillLeague, retry);
 }
 
 function draw() {
@@ -130,12 +130,12 @@ function draw() {
 // ---------- loading ----------
 
 async function loadDay(date, sport) {
-  const n = ++dayAsks;
+  const visit = visitSeq, n = ++dayAsks;
   let day, error = null;
   st.picking = date && st.day && date !== st.day.date ? date : null;
   if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
-  if (n !== dayAsks) return;      // a later day (or another mount) owns the view
+  if (visit !== visitSeq || n !== dayAsks) return;      // a later day (or another mount) owns the view
   st.picking = null;
   if (day) {
     st.day = day;
@@ -150,10 +150,10 @@ async function loadDay(date, sport) {
 
 let browseAsks = 0;
 async function loadBrowse(sport) {
-  const n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
+  const visit = visitSeq, n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
   let browse = null, error = null;
   try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
-  if (n !== browseAsks) return;
+  if (visit !== visitSeq || n !== browseAsks) return;
   if (browse) st.browse = browse;
   st.error = error;
   draw();
@@ -190,11 +190,12 @@ export const openLeague = (key) => go(focusHash("league", key));
 export async function openFocus(kind, key) {
   clearSearch();
   st.view = "focus";
-  st.focus = { kind, key, data: null };
+  const visit = visitSeq, focus = { kind, key, data: null };
+  st.focus = focus;
   draw();
   let data = null, error = null;
   try { data = await (kind === "league" ? api.sportsLeague(key) : api.sportsTeam(key)); } catch (e) { error = e.message; }
-  if (st.focus?.key !== key || st.focus.kind !== kind) return;     // another address since
+  if (visit !== visitSeq || st.focus !== focus) return;     // another address since
   st.focus.data = data;
   if (data) st.sport = (data.league || data.team).sport || st.sport;
   st.error = error;
@@ -203,12 +204,12 @@ export async function openFocus(kind, key) {
 
 // Teams and leagues are searched on the server; only the newest answer is drawn.
 export async function search(text) {
-  const n = ++asks;
+  const visit = visitSeq, n = ++asks;
   st.q = text;
   let ans = null;
   if (text) {
     try { ans = await api.sportsSearch(text, st.offseason); } catch (e) { ans = { error: e.message }; }
-    if (n !== asks) return;
+    if (visit !== visitSeq || n !== asks) return;
   }
   st.found = ans;
   draw();
@@ -239,9 +240,10 @@ export async function pin(sport, on) {
 
 // Off-season off (the default): only sports, leagues and clubs with games in the next 14 days. On: the rest too, marked.
 export async function setOffseason(on) {
+  const visit = visitSeq;
   st.offseason = on;
   await reload();
-  if (st.filterOpen) drawFilter();   // Browse and Filters each carry the switch
+  if (visit === visitSeq && st.filterOpen) drawFilter();   // Browse and Filters each carry the switch
   return true;
 }
 
@@ -256,7 +258,16 @@ const PICK_MOST = 50;
 export async function toggleFilter() {
   st.filterOpen = !st.filterOpen;
   if (st.filterOpen && !st.filter) {
-    try { st.filter = await api.sportsFilter(); } catch (e) { toastError("Could not load the filter", e); st.filterOpen = false; }
+    const visit = visitSeq;
+    try {
+      const filter = await api.sportsFilter();
+      if (visit !== visitSeq) return;
+      st.filter = filter;
+    } catch (e) {
+      if (visit !== visitSeq) return;
+      toastError("Could not load the filter", e);
+      st.filterOpen = false;
+    }
   }
   drawFilter();
 }
@@ -319,12 +330,12 @@ let pickAsks = 0;
 export async function pickSearch(dim, text) {
   st.pickQ[dim] = text;
   if (dim === "leagues" || dim === "teams") {
-    const n = ++pickAsks;
+    const visit = visitSeq, n = ++pickAsks;
     st.pickFound[dim] = null;
     if (text.trim()) {
       let ans = null;
       try { ans = await api.sportsSearch(text.trim(), true, true); } catch { ans = { leagues: [], teams: [] }; }
-      if (n !== pickAsks) return;
+      if (visit !== visitSeq || n !== pickAsks) return;
       st.pickFound[dim] = ans[dim] || [];
     }
   }
@@ -449,7 +460,7 @@ function showRefused(anchor, text) {
 
 // After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
 async function reload() {
-  const day = st.day, sport = st.sport;
+  const visit = visitSeq, day = st.day;
   const fx = st.focus;
   const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
   const [d, b, t, f] = await Promise.all([
@@ -458,6 +469,7 @@ async function reload() {
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
   ]);
+  if (visit !== visitSeq) return;
   // a day or sport picked while this was asking stays: the answer here is of the old one. A day that failed to
   // load keeps the counter and status as they are: the limit saved a moment ago is the server's, not the answer's.
   if (d && st.day === day) {
@@ -471,7 +483,7 @@ async function reload() {
   st.teams = {};
   st.leagues = {};
   await Promise.all([...open.map((k) => fillTeam(k)), ...openLeagues.map((k) => fillLeague(k))]);
-  draw();
+  if (visit === visitSeq) draw();
 }
 
 // ---------- drawing ----------
@@ -546,12 +558,16 @@ export function counterHtml(c) {
 export function statusHtml(s) {
   if (!s) return "";
   const when = s.state === "building" ? "Building the sports index..." : s.refreshed_at ? `Updated ${fmtAgo(s.refreshed_at)}` : "Not refreshed yet";
-  const reason = (key, value) => {
-    if (key !== "justwatch" || !/JustWatch answered|rpc error/i.test(value)) return value;
-    const missing = value.match(/^ok, (\d+ days?) not answered/);
-    return missing ? `Could not refresh ${missing[1]}` : "Could not refresh the schedule";
+  const reason = (value) => {
+    const failure = /^(?:ok, (\d+ days?) )?not answered(?: \((.*)\))?$/i.exec(value);
+    const detail = failure ? failure[2] : value;
+    const raw = /rpc error|resolver|JustWatch answered/i.test(detail);
+    if (!failure && !raw) return value;
+    const message = `Could not refresh ${failure?.[1] || "the schedule"}`;
+    const why = raw ? detail.match(/HTTP \d{3}/i)?.[0] : detail;
+    return why ? `${message} (${why})` : message;
   };
-  const bad = Object.entries(s.sources || {}).filter(([, v]) => v !== "ok" && v !== "off").map(([k, v]) => ` · ${SOURCE[k] || k}: ${reason(k, v)}`).join("");
+  const bad = Object.entries(s.sources || {}).filter(([, v]) => v !== "ok" && v !== "off").map(([k, v]) => ` · ${SOURCE[k] || k}: ${reason(v)}`).join("");
   return `<span class="sp-status">${esc(when + bad)}</span>`;
 }
 
@@ -785,9 +801,11 @@ const kindMark = (k) => `<span class="sp-kind">${k === "cup" ? "cup" : "league"}
 // a league with no games in the 14 days (listed only with Off-season on, or alone from the address) is marked
 const count = (n) => n ? `<span class="num faint small sp-count">${fmtInt(n)} ${n === 1 ? "game" : "games"}</span>`
   : '<span class="small sp-count sp-offmark" title="No games in the next 14 days">Off-season</span>';
+let nextPanel = 0;
 function node(id, name, summary, kids, attrs = "", cls = "") {
+  const controls = `sp-kids-${++nextPanel}`;
   const open = id === "sport" || st.open.has(id) || opened.has(id);
-  return `<div class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${open ? " data-open" : ""}${attrs}><div class="sp-head"><button type="button" class="sp-toggle" data-toggle="${esc(id)}" aria-label="${esc(name)}" aria-expanded="${open}">${icon("chevron")}</button>${summary}</div><div class="sp-kids"${open ? "" : " hidden"}>${kids}</div></div>`;
+  return `<div class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${open ? " data-open" : ""}${attrs}><div class="sp-head"><button type="button" class="sp-toggle" data-toggle="${esc(id)}" aria-controls="${controls}" aria-label="Toggle ${esc(name)}" aria-expanded="${open}">${icon("chevron")}</button>${summary}</div><div id="${controls}" class="sp-kids"${open ? "" : " hidden"}>${kids}</div></div>`;
 }
 
 // Phase 1's tree, with the switches: the sport (Pin only) > country (International first, from the server) >
@@ -798,14 +816,14 @@ export function browseHtml(b) {
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
-  const failed = (e2, retry) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="${esc(retry)}">Retry</button></p>`;
+  const failed = (e2) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="1">Retry</button></p>`;
   const team = (t, at = "t") => node(`${at}:${t.key}`, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
-    st.teams[t.key]?.error ? failed(st.teams[t.key].error, "team:" + t.key)
-      : st.teams[t.key] ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
+    st.teams[t.key]?.error ? failed(st.teams[t.key].error)
+      : st.teams[t.key]?.games ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
   const kids = (l) => {
     const got = st.leagues[l.key];
-    if (got?.error) return failed(got.error, "league:" + l.key);
-    if (!got) return '<p class="faint small sp-pad">Loading...</p>';
+    if (got?.error) return failed(got.error);
+    if (!got?.games) return '<p class="faint small sp-pad">Loading...</p>';
     const clubs = (l.teams || []).map((t) => team(t)).join("");
     return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
   };
@@ -831,20 +849,23 @@ export function browseHtml(b) {
 export const favHtml = (kind, x) => `<button type="button" class="sp-pin" data-fav="${kind}" data-key="${esc(x.key)}" aria-pressed="${!!x.pinned}" aria-label="${x.pinned ? "Unpin" : "Pin"} ${esc(x.name)}" title="${x.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.sport)}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? "Unpin" : "Pin"} ${esc(s.sport)}" title="${s.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 
-// A team opened in Browse: its games, fetched once and kept until the next switch. A failed load is shown
-// with a Retry and never cached as an empty success, so reopening asks again (CodeRabbit review).
-export async function fillTeam(key, retry = true) {
-  if (st.teams[key] && !(st.teams[key].error && retry)) return;
-  try { st.teams[key] = await api.sportsTeam(key); } catch (e) { st.teams[key] = { games: [], error: e.message }; }
-  draw();
+// An open row can appear under Favorites and its league. Both share one read, even across
+// redraws. A switch replaces the cache, so an older read must leave the new rows alone.
+function fill(bucket, key, retry, read) {
+  const visit = visitSeq, cache = st[bucket], entry = cache[key];
+  if (entry && !(entry.error && retry)) return entry.pending;
+  const pending = read(key).catch((e) => ({ games: [], error: e.message })).then((data) => {
+    if (visit !== visitSeq || cache !== st[bucket]) return;
+    cache[key] = data;
+    draw();
+  });
+  cache[key] = { pending };
+  if (entry?.error) draw();
+  return pending;
 }
 
-// A league opened in Browse: its games, fetched once and kept until the next switch.
-export async function fillLeague(key, retry = true) {
-  if (st.leagues[key] && !(st.leagues[key].error && retry)) return;
-  try { st.leagues[key] = await api.sportsLeague(key); } catch (e) { st.leagues[key] = { games: [], error: e.message }; }
-  draw();
-}
+export const fillTeam = (key, retry = true) => fill("teams", key, retry, api.sportsTeam);
+export const fillLeague = (key, retry = true) => fill("leagues", key, retry, api.sportsLeague);
 
 function teamRowHtml(t, where = "") {
   return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
