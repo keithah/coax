@@ -640,6 +640,57 @@ pending.shift()(tree); await older;
 return [...result, bodyHtml().includes("Champions League")];""")
         self.assertEqual(got, ["schedule", True, "focus", True, False])
 
+    def test_browse_repick_during_refresh_survives_tab_change(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const old = st.browse, fresh = { ...old, countries: [] };
+const pending = [];
+api.sportsBrowse = () => new Promise(resolve => pending.push(resolve));
+const refresh = reload(), pick = pickSport(old.sport);
+await showView("schedule");
+pending[1](fresh); await pick;
+pending[0](old); await refresh;
+await showView("browse");
+return st.browse.countries;""")
+        self.assertEqual(got, [])
+
+    def test_browse_failed_refresh_superseding_retry(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const tree = st.browse;
+api.sportsBrowse = async () => { throw Error("Unavailable"); };
+await pickSport(tree.sport);
+let release;
+api.sportsBrowse = () => new Promise(resolve => { release = resolve; });
+const retry = loadBrowse(tree.sport);
+api.sportsBrowse = async () => { throw Error("Refresh failed"); };
+await reload();
+release(tree); await retry;
+const html = bodyHtml();
+await showView("schedule");
+api.sportsBrowse = async () => ({ ...tree, countries: [] });
+await showView("browse");
+return [html.includes("Refresh failed"), html.includes("data-retrybrowse"), st.browse.countries];""")
+        self.assertEqual(got, [True, True, []])
+
+    def test_settings_change_while_picking_an_uncached_sport(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const calls = [], tree = st.browse;
+let release;
+api.sportsBrowse = (sport, off) => {
+  calls.push([sport, off]);
+  return new Promise(resolve => { release = resolve; });
+};
+const pick = pickSport("Cricket"), first = release;
+const toggle = setOffseason(true), second = release;
+const filter = reload();
+release({ sport: "Cricket", countries: [] });
+second(tree); first(tree);
+await Promise.all([pick, toggle, filter]);
+return [calls, st.browse.sport];""")
+        self.assertEqual(got, [[["Cricket", False], ["Cricket", True], ["Cricket", True]], "Cricket"])
+
     def test_only_a_fresh_browse_reload_clears_retry(self):
         got = self.run_js("""
 await pickDay(); await showView("browse");

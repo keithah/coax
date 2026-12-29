@@ -158,19 +158,28 @@ async function loadDay(date, sport) {
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
 
-// Leaving Browse cancels a sport pick, but only a newer tree request supersedes a cache refresh.
-let browseAsks = 0, browseView = 0;
-async function loadBrowse(sport) {
-  const visit = visitSeq, view = browseView, n = ++browseAsks;
-  st.error = st.browseError = null;
-  if (st.browse?.sport !== sport) st.browse = null;
-  draw();
+// Picks, retries and settings changes share one cache. A successful read can finish
+// on another tab. A failure there leaves the next visit to fetch the tree again.
+let browseAsks = 0;
+async function loadBrowse(sport, refresh = false) {
+  const visit = visitSeq, n = ++browseAsks;
+  if (!refresh) {
+    st.error = st.browseError = null;
+    if (st.browse?.sport !== sport) st.browse = null;
+    draw();
+  }
   let browse = null, error = null;
   try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
-  if (visit !== visitSeq || view !== browseView || n !== browseAsks) return;
-  if (browse) st.browse = browse;
-  else st.browseError = error || "Could not load this sport.";
-  draw();
+  if (visit !== visitSeq || n !== browseAsks) return;
+  if (browse) {
+    st.browse = browse;
+    st.browseError = null;
+  } else if (st.view === "browse") {
+    st.browseError = error || "Could not load this sport.";
+  } else {
+    st.browse = st.browseError = null;
+  }
+  if (st.view === "browse") draw();
 }
 
 export const pickDay = (date) => loadDay(date, st.sport);
@@ -183,10 +192,9 @@ export async function pickSport(sport) {
 }
 
 export async function showView(view) {
-  if (view !== "browse") browseView++;
   st.view = view;
   st.focus = null;
-  if (view === "browse" && st.browse?.sport !== st.sport) return loadBrowse(st.sport);
+  if (view === "browse" && (st.browseError || st.browse?.sport !== st.sport)) return loadBrowse(st.sport);
   draw();
   if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
 }
@@ -204,7 +212,6 @@ export const openLeague = (key) => go(focusHash("league", key));
 // One league or club alone (the address names it): its games over the 14 days, and a league's clubs.
 export async function openFocus(kind, key) {
   clearSearch();
-  browseView++;
   st.view = "focus";
   const visit = visitSeq, focus = { kind, key, data: null };
   st.focus = focus;
@@ -479,12 +486,15 @@ async function reload() {
   const visit = visitSeq, day = st.day;
   const fx = st.focus;
   const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
-  const browseAt = st.browse && ++browseAsks;   // even a failed re-pick of the same sport owns its Retry button
-  const [d, b, t, f] = await Promise.all([
+  if (st.view !== "browse") {
+    browseAsks++;
+    st.browse = st.browseError = null;
+  }
+  const [d, t, f] = await Promise.all([
     day ? api.sportsDay(day.date, day.sport, st.offseason).then((x) => ({ day: x, fresh: true }), () => ({ day, fresh: false })) : null,
-    st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => null) : null,
     fx?.data ? (fx.kind === "league" ? api.sportsLeague(fx.key) : api.sportsTeam(fx.key)).catch(() => fx.data) : null,
     st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
+    st.view === "browse" ? loadBrowse(st.sport, true) : null,
   ]);
   if (visit !== visitSeq) return;
   // a day or sport picked while this was asking stays: the answer here is of the old one. A day that failed to
@@ -492,10 +502,6 @@ async function reload() {
   if (d && st.day === day) {
     st.day = d.day;
     if (d.fresh) { st.counter = d.day.counter || st.counter; st.status = d.day.status || st.status; }
-  }
-  if (b && browseAt === browseAsks && st.browse?.sport === b.sport) {
-    st.browse = b;
-    st.browseError = null;
   }
   if (t && st.focus === fx) fx.data = t;
   if (f && askedAt === asks) st.found = f;
