@@ -591,6 +591,49 @@ await second; release(); await first;
 return st.browse.sport;""")
         self.assertEqual(got, "Cricket")
 
+    def test_browse_failure_retry_and_navigation(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); await pickSport("Cricket");
+const failed = bodyHtml();
+const path = "GET /api/sports/browse?sport=Cricket";
+ROUTES[path] = { sport: "Cricket", countries: [] };
+const retry = { dataset: { retrybrowse: "1" }, closest: q => q === "button" ? retry : null };
+const pending = onClick({ target: retry }), loading = bodyHtml();
+await pending;
+const ready = bodyHtml();
+delete ROUTES[path];
+await pickSport("Cricket");
+const cached = bodyHtml();
+const late = pickSport("American Football");
+await showView("schedule"); await late;
+return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !failed.includes("Loading..."),
+        loading.includes("Loading...") && !loading.includes("Not found"),
+        ready.includes("No Cricket games") && !ready.includes("data-retrybrowse"),
+        cached.includes("No Cricket games") && cached.includes("data-retrybrowse"),
+        !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")
+        self.assertEqual(got, [True] * 5)
+
+    def test_redraw_keeps_duplicate_controls_in_their_original_node(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: esc };
+const focused = [];
+for (const kind of ["fav", "guide", "team", "league", "session", "pin"]) {
+  const id = 't:["l","cup","club"]';
+  const control = { closest: () => ({ dataset: { id } }),
+    attributes: [{ name: "data-" + kind, value: "club" }] };
+  document.activeElement = control;
+  const twin = '[data-' + kind + '="club"]';
+  const row = { querySelector: q => q === twin && { focus: () => focused.push(kind) } };
+  let pinned = false;
+  const body = { contains: a => a === control, querySelector: q => {
+    if (q === '.sp-node[data-id="' + esc(id) + '"]') return row;
+    if (q === twin) return { focus: () => focused.push(pinned ? "favorite" : kind) };
+  }};
+  keepFocus(body, () => { pinned = true; });
+}
+return focused;""")
+        self.assertEqual(got, ["fav", "guide", "team", "league", "session", "pin"])
+
     def test_a_failed_reload_after_saving_the_limit_keeps_the_new_limit(self):
         # The save answers the new counter; the day request that follows it fails. What was saved is the server's,
         # so the page must not put the old day's 100 back beside it.
