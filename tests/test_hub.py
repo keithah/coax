@@ -3047,6 +3047,28 @@ class HlsServingTests(unittest.TestCase):
         self.assertIsNot(h.hls_timeline(second, state), fresh)
         self.assertIs(second.share.ads, fresh)
 
+    def test_late_hls_reads_leave_the_closed_sessions_window_for_a_retune(self):
+        h, _ = make(hls_config([("fc", "x")]))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        timeline = h.hls_timeline(first, {"store_id": "warm", "t": 10})
+        timeline.window([[50, 4]], dated=True)
+        date = timeline.dates[50]
+        first.close()
+        saved = h._hls_ads["uuid-1"]
+
+        other = h.hls_timeline(first, {"store_id": "other", "t": 20})
+        self.assertFalse(other.dates)
+        other.window([[60, 4]], dated=True)
+        self.assertIs(h.hls_timeline(first, {"store_id": "warm", "t": 30}), timeline)
+        self.assertEqual((first.share.store_id, first.share.store_at), ("warm", 10))
+        self.assertIs(h._hls_ads["uuid-1"], saved)
+
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        resumed = h.hls_timeline(second, {"store_id": "warm", "t": 40})
+        self.assertEqual(resumed.dates, {50: date})
+        self.assertNotIn("uuid-1", h._hls_ads)
+
     def test_restart_rejects_another_store_instance(self):
         h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))
         self.addCleanup(h.shutdown)
