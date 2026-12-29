@@ -705,6 +705,8 @@ class Served(unittest.TestCase):
             lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
         app = servermod.App(store, hub, servermod.RingLogHandler(50))
         httpd = servermod.make_server(app, "127.0.0.1", 0)
+        # Let server_close wait for audit writes before the temporary directory goes away.
+        httpd.daemon_threads = False
         self.app, self.httpd = app, httpd
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
