@@ -613,6 +613,33 @@ return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !
         !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")
         self.assertEqual(got, [True] * 5)
 
+    def test_browse_refresh_survives_schedule_and_focus_but_newer_data_wins(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const real = fetch, pending = [];
+globalThis.fetch = (url, opts) => url.startsWith("/api/sports/browse?")
+  ? new Promise(resolve => pending.push(tree => resolve(answer(200, tree)))) : real(url, opts);
+const tree = st.browse, filtered = JSON.parse(JSON.stringify(tree));
+filtered.countries.shift();
+filtered.countries[0].leagues[0].pinned = true;
+const result = [];
+for (const leave of [() => showView("schedule"), () => openFocus("team", "t:lee")]) {
+  const refresh = reload();
+  await leave();
+  pending.shift()(filtered); await refresh;
+  result.push(st.view);
+  await showView("browse");
+  const html = bodyHtml();
+  result.push(html.includes('data-id="fl:l:efl"') && !html.includes("Champions League"));
+  const restore = reload();
+  pending.shift()(tree); await restore;
+}
+const older = reload(), newer = reload();
+pending.pop()(filtered); await newer;
+pending.shift()(tree); await older;
+return [...result, bodyHtml().includes("Champions League")];""")
+        self.assertEqual(got, ["schedule", True, "focus", True, False])
+
     def test_only_a_fresh_browse_reload_clears_retry(self):
         got = self.run_js("""
 await pickDay(); await showView("browse");

@@ -158,15 +158,16 @@ async function loadDay(date, sport) {
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
 
-let browseAsks = 0;
+// Leaving Browse cancels a sport pick, but only a newer tree request supersedes a cache refresh.
+let browseAsks = 0, browseView = 0;
 async function loadBrowse(sport) {
-  const visit = visitSeq, n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
+  const visit = visitSeq, view = browseView, n = ++browseAsks;
   st.error = st.browseError = null;
   if (st.browse?.sport !== sport) st.browse = null;
   draw();
   let browse = null, error = null;
   try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
-  if (visit !== visitSeq || n !== browseAsks) return;
+  if (visit !== visitSeq || view !== browseView || n !== browseAsks) return;
   if (browse) st.browse = browse;
   else st.browseError = error || "Could not load this sport.";
   draw();
@@ -182,7 +183,7 @@ export async function pickSport(sport) {
 }
 
 export async function showView(view) {
-  if (view !== "browse") browseAsks++;
+  if (view !== "browse") browseView++;
   st.view = view;
   st.focus = null;
   if (view === "browse" && st.browse?.sport !== st.sport) return loadBrowse(st.sport);
@@ -203,7 +204,7 @@ export const openLeague = (key) => go(focusHash("league", key));
 // One league or club alone (the address names it): its games over the 14 days, and a league's clubs.
 export async function openFocus(kind, key) {
   clearSearch();
-  browseAsks++;
+  browseView++;
   st.view = "focus";
   const visit = visitSeq, focus = { kind, key, data: null };
   st.focus = focus;
@@ -478,7 +479,7 @@ async function reload() {
   const visit = visitSeq, day = st.day;
   const fx = st.focus;
   const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
-  const browseAt = browseAsks;   // even a failed re-pick of the same sport owns its Retry button
+  const browseAt = st.browse && ++browseAsks;   // even a failed re-pick of the same sport owns its Retry button
   const [d, b, t, f] = await Promise.all([
     day ? api.sportsDay(day.date, day.sport, st.offseason).then((x) => ({ day: x, fresh: true }), () => ({ day, fresh: false })) : null,
     st.browse ? api.sportsBrowse(st.browse.sport, st.offseason).catch(() => null) : null,
