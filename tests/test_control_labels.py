@@ -44,27 +44,36 @@ let version = 0;
 const api = {status: async () => ({sessions: [{channel_id: 1, version: ++version}]})};
 pollDvr = drawLines = drawRefresh = () => {};
 cardInner = session => String(session.version);
-let details, list;
+let details, list, summary;
+function eventElement(localName) {
+    return {
+        localName, scrollTop: 0,
+        matches: sel => sel.split(", ").includes("details.events " + localName),
+        focus(options) {
+            if (localName === "summary" || details.open) document.activeElement = this;
+            assert(options.preventScroll);
+        },
+    };
+}
 const card = {
     dataset: {key: "1~0"},
-    contains: el => el === list,
-    querySelector: sel => ({"details.events": details, "details.events ol": list})[sel],
+    contains: el => el === list || el === summary,
+    querySelector: sel => ({"details.events": details, "details.events ol": list, "details.events summary": summary})[sel],
     set innerHTML(html) {
         if (this.contains(document.activeElement)) document.activeElement = null;
         details = {open: false};
-        list = {
-            localName: "ol", scrollTop: 0,
-            matches: sel => sel.split(", ").includes("details.events ol"),
-            focus(options) {
-                if (details.open) document.activeElement = this;
-                assert(options.preventScroll);
-            },
-        };
+        list = eventElement("ol");
+        summary = eventElement("summary");
     },
 };
 const sessions = {style: {}, querySelector: () => card, querySelectorAll: () => [card]};
 root = {isConnected: true, querySelector: sel => sel === "#sessions" ? sessions : {}};
 await poll();
+const originalSummary = document.activeElement = summary;
+await poll();
+assert.notEqual(summary, originalSummary);
+assert.equal(document.activeElement, summary);
+assert.equal(details.open, false);
 details.open = true;
 list.scrollTop = 64;
 const original = document.activeElement = list;
