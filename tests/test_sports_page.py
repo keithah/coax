@@ -843,6 +843,45 @@ return { open, closed: click(), loading, failed, success, reads: asked.slice(2) 
         self.assertIn('data-fill="t:lee"', got["success"])
         self.assertEqual(got["reads"], ["GET /api/sports/league?key=l%3Aefl"] * 2)
 
+    def test_sport_starts_open_and_stays_collapsed_across_redraws(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const row = { dataset: { id: "sport" }, toggleAttribute: () => false };
+const head = { parentElement: row, querySelector: () => ({ setAttribute() {} }), nextElementSibling: {} };
+const expanded = () => bodyHtml().includes('data-id="sport" data-open');
+const first = expanded();
+onClick({ target: { closest: s => s === ".sp-head" ? head : null } });
+await reload();
+return [first, expanded()];""")
+        self.assertEqual(got, [True, False])
+
+    def test_retry_focus_distinguishes_favorites_and_repeated_clubs(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const league = st.browse.countries[1].leagues[0];
+league.pinned = league.teams[0].pinned = true;
+st.leagues[league.key] = { games: [] };
+st.teams["t:lee"] = st.leagues["l:ucl"] = { error: "Offline" };
+const ids = () => [...bodyHtml().matchAll(/data-retryfill="([^"]+)"/g)].map(m => m[1]);
+return [ids(), ids()];""")
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(len(set(got[0])), 4)
+
+    def test_late_filter_focus_and_offseason_reload_leave_next_visit_alone(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+ROUTES["GET /api/sports/filter"] = { sports: ["Cricket"] };
+const pending = [toggleFilter(), openFocus("team", "t:lee"), setOffseason(true)];
+unmount(); reset();
+st.filterOpen = true;
+st.browse = { sport: "Unamerican Football", countries: [] };
+st.teams = { newTeam: { games: [] } };
+let draws = 0;
+drawFilter = draw = () => draws++;
+await Promise.all(pending);
+return [st.filter, st.focus, st.offseason, st.browse.countries, Object.keys(st.teams), draws];""")
+        self.assertEqual(got, [None, None, False, [], ["newTeam"], 0])
+
     def test_pending_reads_do_not_land_after_leaving(self):
         got = self.run_js("""
 const reads = [fillTeam("t:lee"), fillTeam("t:lee", false), fillLeague("l:efl"),

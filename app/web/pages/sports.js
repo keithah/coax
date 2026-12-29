@@ -17,7 +17,7 @@ let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a s
 
 function reset() {
   Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, browse: null, focus: null,
-    q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(), teams: {}, leagues: {}, error: null });
+    q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(["sport"]), teams: {}, leagues: {}, error: null });
 }
 reset();
 
@@ -804,7 +804,7 @@ const count = (n) => n ? `<span class="num faint small sp-count">${fmtInt(n)} ${
 let nextPanel = 0;
 function node(id, name, summary, kids, attrs = "", cls = "") {
   const controls = `sp-kids-${++nextPanel}`;
-  const open = id === "sport" || st.open.has(id) || opened.has(id);
+  const open = st.open.has(id) || opened.has(id);
   return `<div class="sp-node${cls ? " " + cls : ""}" data-id="${esc(id)}"${open ? " data-open" : ""}${attrs}><div class="sp-head"><button type="button" class="sp-toggle" data-toggle="${esc(id)}" aria-controls="${controls}" aria-label="Toggle ${esc(name)}" aria-expanded="${open}">${icon("chevron")}</button>${summary}</div><div id="${controls}" class="sp-kids"${open ? "" : " hidden"}>${kids}</div></div>`;
 }
 
@@ -816,19 +816,19 @@ export function browseHtml(b) {
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
-  const failed = (e2) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="1">Retry</button></p>`;
-  const team = (t, at = "t") => node(`${at}:${t.key}`, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
-    st.teams[t.key]?.error ? failed(st.teams[t.key].error)
+  const failed = (e2, path) => `<p class="faint small sp-pad">${esc(e2)} <button type="button" class="btn btn-sm" data-retryfill="${esc(JSON.stringify(path))}">Retry</button></p>`;
+  const team = (t, at, parent = []) => node(`${at}:${t.key}`, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
+    st.teams[t.key]?.error ? failed(st.teams[t.key].error, [...parent, at, t.key])
       : st.teams[t.key]?.games ? gamesHtml(st.teams[t.key].games, true) : '<p class="faint small sp-pad">Loading...</p>', ` data-fill="${esc(t.key)}"`);
-  const kids = (l) => {
+  const kids = (l, at) => {
     const got = st.leagues[l.key];
-    if (got?.error) return failed(got.error);
+    if (got?.error) return failed(got.error, [at, l.key]);
     if (!got?.games) return '<p class="faint small sp-pad">Loading...</p>';
-    const clubs = (l.teams || []).map((t) => team(t)).join("");
+    const clubs = (l.teams || []).map((t) => team(t, "t", [at, l.key])).join("");
     return `${gamesHtml(got.games, true, false)}${clubs ? `<div class="sp-label">Clubs</div>${clubs}` : ""}`;
   };
   const league = (l, at = "l") => node(`${at}:${l.key}`, l.name, `${logo(l.logo, l.name, "logo-sm")}<span class="sp-name" title="${esc(l.name)}"><button type="button" class="sp-link" data-league="${esc(l.key)}">${esc(l.name)}</button></span><span class="sp-end">${favHtml("league", l)}${kindMark(l.kind)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
-    kids(l), `${at === "l" ? ` data-row="${esc(l.key)}"` : ""} data-fill-league="${esc(l.key)}"`);
+    kids(l, at), `${at === "l" ? ` data-row="${esc(l.key)}"` : ""} data-fill-league="${esc(l.key)}"`);
   // pinned leagues and clubs first, under Favorites (a club once, though it plays in several leagues)
   const all = cs.flatMap((c) => c.leagues || []), clubs = new Map();
   all.forEach((l) => (l.teams || []).forEach((t) => { if (t.pinned) clubs.set(t.key, t); }));
