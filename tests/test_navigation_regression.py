@@ -14,7 +14,7 @@ const read = file => fs.readFileSync("app/web/" + file + ".js", "utf8")
     .replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const timers = [];
 const setTimeout = fn => timers.push(fn);
-const newDraft = () => ({}), logoHtml = () => "";
+const newDraft = options => ({...options}), logoHtml = () => "";
 eval(read("ui") + "\n(async () => {\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n})();");
 """
     result = subprocess.run(["node", "-e", script, page, test], capture_output=True,
@@ -44,6 +44,59 @@ for (const visit of ["leave", "return", "stay"]) {
     assert.equal(draws, visit === "stay" ? 2 : 0);
     if (S) assert.equal(S.cat.q, visit === "stay" ? "sports" : "");
 }
+""")
+
+    def test_abandoned_mount_reads_do_not_change_next_visit(self):
+        run_page(self, "channels", """
+const matchMedia = () => ({addEventListener() {}, removeEventListener() {}});
+const normalizeGroups = name => ({groups: [{name}], selected: new Set([name])});
+const drafts = [], groups = [], calls = [];
+const api = {
+    suggestions: () => new Promise(resolve => drafts.push(resolve)),
+    getGroups: () => new Promise(resolve => groups.push(resolve)),
+};
+const tick = () => new Promise(resolve => setImmediate(resolve));
+reload = async () => {
+    S.channelsLoaded = true;
+    S.channels = [{id: 1}];
+    S.providers = [{id: "p"}];
+    return true;
+};
+saveDraft = shellInert = () => {};
+renderFrame = () => calls.push("frame");
+renderCatalogFilters = () => calls.push("filters");
+offerUnsaved = () => calls.push("offer");
+watchAutoMatch = () => calls.push("watch");
+loadCatalog = () => calls.push("catalog");
+
+// Leave one visit waiting for suggestions and another waiting for groups.
+const abandoned = mount({});
+await tick();
+unmount();
+const second = mount({});
+await tick();
+drafts[1]({rev: 2});
+await second;
+unmount();
+
+calls.length = 0;
+const current = mount({});
+await tick();
+drafts[2]({rev: 3});
+await current;
+groups[1]("Sports");
+await tick();
+assert.deepEqual(calls, ["frame", "frame", "offer", "watch", "filters", "catalog"]);
+
+calls.length = 0;
+drafts[0]({rev: 1, pending: {1: {guide: {cands: []}}}});
+await abandoned;
+groups[0]("Old");
+await tick();
+assert.deepEqual(calls, []);
+assert.equal(draft.rev, 3);
+assert.equal(S.pending.size, 0);
+assert.deepEqual(S.cat.groups, [{name: "Sports", provider: "p"}]);
 """)
 
     def test_catalog_ignores_late_responses(self):
