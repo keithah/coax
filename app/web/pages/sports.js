@@ -151,6 +151,10 @@ async function loadDay(date, sport) {
 let browseAsks = 0;
 async function loadBrowse(sport) {
   const visit = visitSeq, n = ++browseAsks;     // a sport picked meanwhile owns the view: this answer drew the old tree under its name
+  if (st.browse?.sport !== sport) {
+    st.browse = null;
+    draw();
+  }
   let browse = null, error = null;
   try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== browseAsks) return;
@@ -171,8 +175,8 @@ export async function pickSport(sport) {
 export async function showView(view) {
   st.view = view;
   st.focus = null;
-  draw();
   if (view === "browse" && st.browse?.sport !== st.sport) return loadBrowse(st.sport);
+  draw();
   if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
 }
 
@@ -529,6 +533,7 @@ function filterBrowse(b) {
     return { ...c, leagues: (c.leagues || []).map((l) => matches(l.name) ? l : { ...l, teams: (l.teams || []).filter((t) => matches(t.name)) })
       .filter((l) => matches(l.name) || l.teams.length) };
   }).filter((c) => c.leagues.length);
+  if (countries.length) opened.add("sport");
   countries.forEach((c) => { opened.add(`c:${c.country}`); c.leagues.forEach((l) => { if (!matches(l.name) && l.teams.length) opened.add(`l:${l.key}`); }); });
   return { ...b, countries };
 }

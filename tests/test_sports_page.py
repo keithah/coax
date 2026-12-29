@@ -634,6 +634,18 @@ await fillTeam("t:gone", false); await fillLeague("l:gone", false); const redraw
 await fillTeam("t:gone"); await fillLeague("l:gone"); return { first, redraw, retry: count() };""")
         self.assertEqual(got, {"first": 2, "redraw": 2, "retry": 4})
 
+    def test_browse_search_opens_a_collapsed_sport_only_for_matches(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); st.open.delete("sport");
+const expanded = () => bodyHtml().includes('data-id="sport" data-open');
+await search("leeds"); const match = expanded();
+ROUTES["GET /api/sports/browse?sport=Cricket"] = { sport: "Cricket", countries: [] };
+const loading = pickSport("Cricket"), stale = bodyHtml().includes('data-id="c:England"');
+await loading; const empty = expanded();
+await pickSport("Unamerican Football"); const back = expanded();
+await search(""); return [match, stale, empty, back, expanded()];""")
+        self.assertEqual(got, [True, False, False, True, False])
+
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
 st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); const opened = bodyHtml();
