@@ -3629,9 +3629,12 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "101"})
         self.assertEqual(self.fake.calls().count(("PUT", "/dvr/guide?force=true")), 1)   # 101 both ways: one move
 
-    def sync_with_interruption(self, interrupt):
+    def stop_background_sync(self):
+        # The pass queued by Add may already be running when we install mocks.
         self.syncer.stop()
         self.syncer.thread.join()
+
+    def sync_with_interruption(self, interrupt):
         lock = self.syncer.lock
 
         def finish_snapshot(*args):
@@ -3646,6 +3649,8 @@ class SyncerTests(DvrTestCase):
             self.syncer.sync_all()
 
     def test_pass_started_before_add_keeps_the_new_numbering(self):
+        self.stop_background_sync()
+
         def add():
             self.syncer.add("cable", {"guide": "gracenote_xmltv", "numbering": "ignore", "start_number": "800"})
 
@@ -3654,6 +3659,8 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.syncer.baseline["cable"]["numbers"], {"coax-1": "800"})
 
     def assert_skipped_after_reload(self, edit):
+        self.stop_background_sync()
+
         def interrupt():
             # A competing sync replaced the baseline, so the pass must reload config.
             self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
@@ -3674,7 +3681,7 @@ class SyncerTests(DvrTestCase):
         self.assert_skipped_after_reload(lambda cfg: cfg["lineups"][0].update(dvr={}))
 
     def test_reload_skips_later_unlinked_lineup_with_unchanged_baseline(self):
-        self.syncer.stop()
+        self.stop_background_sync()
         self.store.update(lambda cfg: cfg["lineups"].append(
             {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
         self.syncer.add("sports", {"guide": "gracenote_xmltv"})
@@ -3688,8 +3695,7 @@ class SyncerTests(DvrTestCase):
         self.assertEqual([call.args[1] for call in sync.call_args_list], ["cable"])
 
     def test_sync_now_reads_config_after_acquiring_lock(self):
-        self.syncer.stop()
-        self.syncer.thread.join()
+        self.stop_background_sync()
         lock = self.syncer.lock
 
         def acquire():
@@ -3767,7 +3773,7 @@ class SyncerTests(DvrTestCase):
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
 
     def test_overlapping_sync_reuses_xmltv_only_for_the_same_config(self):
-        self.syncer.stop()   # drive each pass here, without the debounce thread
+        self.stop_background_sync()
         self.store.update(lambda cfg: cfg["lineups"].append(
             {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
         self.syncer.add("sports", {"guide": "gracenote_xmltv"})
@@ -3800,7 +3806,7 @@ class SyncerTests(DvrTestCase):
             self.assertEqual(self.xmltv_calls, [])
 
     def test_failed_config_reload_after_overlapping_sync_stops_the_pass(self):
-        self.syncer.stop()
+        self.stop_background_sync()
         cfg = self.store.get()
 
         def read():
