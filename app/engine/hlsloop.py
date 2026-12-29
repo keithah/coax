@@ -1224,7 +1224,10 @@ resumed_store = None   # store_reconcile's arguments from the state file this pr
 resumed_ads = [None, None]     # the stream whose ads were read, and what admarks.Marks kept of them
 resumed_same = None    # (its address then, now) of the stream that goes on, when it is restarted on another line
 try:
-    j = XJ or json.load(open(st))
+    j = XJ
+    if not j:
+        with open(st) as state_file:
+            j = json.load(state_file)
     if XJ:
         xb = float(j.get("xb", 0.0)) if RST else 0.0
         pk = max(1, int(j.get("pk", 1)))
@@ -2145,7 +2148,10 @@ def writer():
             log("writer error (%s)" % e)
             time.sleep(1)
 try:
-    j_ = XJ or json.load(open(st))
+    j_ = XJ
+    if not j_:
+        with open(st) as state_file:
+            j_ = json.load(state_file)
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
         if VIEWER and j_.get("copy") and oend is not None:
