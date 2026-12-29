@@ -51,6 +51,7 @@ let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin rea
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
@@ -75,6 +76,7 @@ export async function mount(el) {
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
   dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
+  dvrAdminAwayOpen = false;
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
@@ -130,6 +132,7 @@ export async function mount(el) {
   render();
 }
 export function unmount() {
+  dvrAdminAwayOpen = false;
   clearTimeout(homeTimer);
   clearTimeout(tunnelTimer);
   stopConnect(); connect = null;
@@ -211,6 +214,7 @@ function resetDvrAdmin() {
   dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
   drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
+  dvrAdminAwayOpen = false;   // discard the old DVR’s disclosure captured by the draw
 }
 function reloadDvrAdminIfDestChanged() {
   if (!dvrAdminStarted || dvrAdminFor === dvrAdminDest()) return;
@@ -483,12 +487,14 @@ function replaceDvrClients(el, html) {
   const previous = el.querySelector?.("details");
   const editorId = (group) => group?.querySelector?.("[data-dvrclienteditor]")?.dataset.dvrclienteditor;
   const oldEditor = editorId(previous);
+  // Search results and read errors temporarily remove the disclosure.
+  if (previous) dvrAdminAwayOpen = previous.open;
   const focused = el.querySelector?.("[data-dvrclient]:focus")?.dataset.dvrclient;
   el.innerHTML = html;
   const away = el.querySelector?.("details");
   // Reveal an editor entering this group, but respect a collapse around the same editor.
   const editor = editorId(away);
-  if (away && (previous?.open || (editor && editor !== oldEditor))) away.open = true;
+  if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
     row?.focus({ preventScroll: true });

@@ -1931,6 +1931,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
@@ -2005,6 +2006,41 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   console.log(JSON.stringify(states));
 })();""")
         self.assertEqual(got, [False, True, True, True])
+
+    def test_disconnected_clients_remember_expansion_without_an_editor(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  let details;
+  els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : null,
+    set innerHTML(html) { details = html.includes("<details") ? { open: false } : null; }
+  };
+  await loadDvrAdminClients();
+  details.open = true;
+  function search() {
+    for (const q of ["old", "nothing", ""]) {
+      dvrAdminClientQ = q;
+      drawDvrAdminClientList();
+    }
+    return details.open;
+  }
+  const states = [search()];
+  details.open = true;
+  const read = api.dvrClients;
+  api.dvrClients = async () => { throw Error("offline"); };
+  await loadDvrAdminClients();
+  api.dvrClients = read;
+  await loadDvrAdminClients();
+  states.push(details.open);
+  details.open = false;
+  states.push(search());
+  details.open = true;
+  resetDvrAdmin();
+  await loadDvrAdminClients();
+  states.push(details.open);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [True, True, False, False])
 
     def test_disconnected_editor_returns_when_client_list_changes(self):
         got = run(self._dvr_admin_page() + """
@@ -2337,6 +2373,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
