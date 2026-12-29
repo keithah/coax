@@ -3709,6 +3709,52 @@ class SyncerTests(DvrTestCase):
         self.wait_idle()
         self.assertIn(("PUT", "/dvr/lineups/X-coaxcable"), self.fake.calls())
 
+    def test_overlapping_sync_reuses_xmltv_only_for_the_same_config(self):
+        self.syncer.stop()   # drive each pass here, without the debounce thread
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        sync = self.syncer._sync
+
+        def overlap(cfg, lineup_id, **kwargs):
+            result = sync(cfg, lineup_id, **kwargs)
+            if lineup_id == "cable":
+                # Another sync replaced the second baseline before our pass gets there.
+                self.syncer.baseline["sports"] = self.syncer.baseline["sports"].copy()
+                if changed:
+                    self.store.update(lambda c: c["channels"][1]["guide"].update(xmltv_id="latest.us"))
+            return result
+
+        def edit(cfg):
+            for channel in cfg["channels"]:
+                channel["guide"].update(mode="xmltv", xmltv_id="second.us" if changed else "first.us")
+
+        for changed in (False, True):
+            self.xmltv_calls.clear()
+            self.store.update(edit)
+            first = self.store.get()
+            with mock.patch.object(self.syncer, "_sync", overlap):
+                self.syncer.sync_all()
+            self.assertEqual(len(self.xmltv_calls), 2 if changed else 1)
+            self.assertIs(self.xmltv_calls[0], first)
+            self.assertIs(self.xmltv_calls[-1], self.store.get())
+            self.xmltv_calls.clear()
+            self.syncer.sync_all()
+            self.assertEqual(self.xmltv_calls, [])
+
+    def test_failed_config_reload_after_overlapping_sync_stops_the_pass(self):
+        self.syncer.stop()
+        cfg = self.store.get()
+
+        def read():
+            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
+            self.store.get.side_effect = OSError("unavailable")
+            return cfg
+
+        with mock.patch.object(self.store, "get", side_effect=read), self.assertLogs(dvr.log, "ERROR"):
+            self.syncer.sync_all()
+        self.assertEqual(self.fake.calls(), [])
+
     def test_new_event_on_a_slot_downloads_guide(self):
         def second_lineup(cfg):
             cfg["lineups"].append({"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]})

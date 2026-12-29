@@ -930,13 +930,20 @@ class Syncer:
                 state_changed = True
             if state_changed:
                 self._save_guide_state()   # once for the whole prune, not per lineup
-        rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
+        rebuilt = []    # share each XMLTV rebuild across lineups using the same config
         for lineup_id in lineups:
             with self.lock:
                 if self.baseline.get(lineup_id) is not baselines.get(lineup_id):
                     # Another sync or Add won the lock. Compare against current settings
                     # in either order: our pass may have the older or the newer config.
-                    cfg = self.store.get()
+                    try:
+                        current = self.store.get()
+                    except Exception:  # noqa: BLE001
+                        log.exception("Channels DVR sync could not reload the config")
+                        return
+                    if current != cfg:
+                        rebuilt.clear()
+                    cfg = current
                     if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
                         return
                     if not any(l["id"] == lineup_id and l.get("dvr") for l in cfg.get("lineups") or []):
