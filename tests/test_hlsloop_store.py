@@ -6,9 +6,12 @@ section in a namespace with a temp SEGSTORE. The loop's own wiring (fetch order,
 resume) is covered by the serving-layer tests in test_hdhomerun.py.
 """
 
+import collections
+import json
 import os
 import re
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -302,6 +305,37 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(ns["store_win"], [])
         self.assertTrue(ns["store_init"][0])
         self.assertEqual(self.files(), ["init.mp4"])
+
+    def test_saved_store_id_survives_only_a_warm_restart(self):
+        with open(SRC) as source:
+            src = source.read()
+        startup = src[src.index("last = None", src.index("# Optional HLS serving store")):src.index("def beat():")]
+        state = os.path.join(self.dir, "state.json")
+        segments = os.path.join(self.dir, "segments")
+
+        def restart():
+            ns = load_store(segments)
+            ns.update(SEGSTORE=segments, st=state, collections=collections, threading=threading, json=json,
+                      admarks=mock.Mock(), src="main", cur="main", RSW=60, RST=True, VIEWER=None, LIMIT=None,
+                      AOUT=[()], TRANSCODE=False, DRMS={}, Qs=[0], off=0, xb=0, pk=1, skf=False, tout=0, tgt=6)
+            exec(startup, ns)
+            return ns
+
+        ns = restart()
+        ns["store_seg"](104, 6.0, b"A", "main")
+        ns["save"]()
+        with open(state) as f:
+            saved = json.load(f)
+        self.assertTrue(saved["store_id"])
+        self.assertEqual(saved["store_id"], ns["store_id"][0])
+        warm = restart()
+        self.assertEqual(warm["store_win"], ns["store_win"])
+        self.assertEqual(warm["store_id"][0], saved["store_id"])
+        with mock.patch("time.time", return_value=saved["t"] + 61):
+            cold = restart()
+        self.assertEqual(cold["store_win"], [])
+        self.assertTrue(cold["store_id"][0])
+        self.assertNotEqual(cold["store_id"][0], saved["store_id"])
 
     def test_only_a_resumed_window_keeps_its_ad_clock(self):
         ns = self.ns
