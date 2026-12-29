@@ -333,7 +333,8 @@ class Rows(Case):
         self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
                          {str(i): "no_lineup" for i in range(10, 60)})
 
-    def test_one_lineup_that_will_not_number_does_not_fail_the_view(self):
+    @mock.patch.object(lineupview, "_numbering_failed", new_callable=set)
+    def test_one_lineup_that_will_not_number_does_not_fail_the_view(self, _failed):
         cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")])
         with mock.patch.object(lineupview.output, "numbered", side_effect=RuntimeError("boom")):
             with self.assertLogs("app.lineupview", level="ERROR"):

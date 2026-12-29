@@ -75,7 +75,8 @@ class Output:
         self.proc, self.times, self.sound, self.types, self.log = proc, [], [], set(), []
         self.ads = 0            # pictures marked as an ad's, see admarks.py
         self.kbps = None        # what the viewer's connection carries
-        threading.Thread(target=self.read, daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
         threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
 
     def read(self):
@@ -196,7 +197,12 @@ class LimitInTheEnginesTest(unittest.TestCase):
         Feed.begun = time.monotonic()
         state = lambda: [f for f in glob.glob("/tmp/hlsloop-*.json") if self.mine(f)]
         self.addCleanup(lambda: [os.remove(f) for f in state()])
-        part = lambda: next((json.load(open(f))["part"] for f in state()), None)
+
+        def part():
+            for filename in state():
+                with open(filename) as stream:
+                    return json.load(stream)["part"]
+
         size = os.path.getsize(glob.glob(os.path.join(self.dir, os.path.dirname(path), "live5.*"))[0])
         old = self.engine("hlsloop", self.base + path)
         old.wait(lambda: len(old.times) > 60 and part() and 0.4 < part()[1] / size < 0.7)
@@ -269,7 +275,6 @@ class LimitInTheEnginesTest(unittest.TestCase):
         hub.port = web.server_address[1]
         Feed.begun = time.monotonic()
         viewer, _full = hub.view("uuid-9101", "ip", "ua")
-        self.addCleanup(viewer.close)
         viewer.limit_by(("home", ()), lambda *_a: None)
         read, write = os.pipe()
 
@@ -280,6 +285,9 @@ class LimitInTheEnginesTest(unittest.TestCase):
         threading.Thread(target=play, daemon=True).start()
         proc = types.SimpleNamespace(stdout=open(read, "rb"), stderr=[], poll=lambda: None)
         out = Output(proc)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(out.reader.join, 10)
+        self.addCleanup(viewer.close)
         out.wait(lambda: len(out.times) > 90 and viewer.session.input_fmt)
         shared, had = viewer.session.proc, len(out.times)
         hub.relimit(lambda *_a: (0, 1000))

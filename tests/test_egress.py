@@ -2606,6 +2606,7 @@ class RevEngineRoundTest(unittest.TestCase):
 
 
 class PanelLocationKeptTest(unittest.TestCase):
+    @mock.patch.dict(egressmod._located, clear=True)
     def test_a_refused_lookup_keeps_the_last_known_place(self):
         store = FakeStore({
             "providers": [{"id": "p1", "name": "One", "server": "http://127.0.0.1:9/", "enabled": True, "lines": []}],
