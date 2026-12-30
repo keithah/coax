@@ -894,8 +894,6 @@ def _fill_empty_stations(config, writers):
     The DVR index keeps episode and movie ids only for Gracenote airings, so an XMLTV program
     sent to the DVR can never feed back into this file. Return missing stations by lineup,
     or None if the lookup failed and the previous gaps should be kept."""
-    if not (config.get("channels_dvr") or {}).get("url"):
-        return {}
     from app.guide import dvrguide
     try:
         channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
@@ -922,9 +920,11 @@ def _fill_empty_stations(config, writers):
                         elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
                         writer.programmes.write(_serialize(elem, cid, "channel"))
                         writer.programme_count += 1
-                except Exception:
+                except Exception as exc:
                     writer.rollback(mark, cid, True)
-                    raise
+                    gaps.setdefault(writer.lineup_id, set()).add(station)
+                    log.warning("DVR listings not added for channel %s: %s", cid, type(exc).__name__)
+                    continue
                 writer.covered.add(cid)
         return gaps
     except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup

@@ -251,7 +251,8 @@ def xmltv_publication(config, lineups):
     origin = _origin(config)
     with _fill_lock:
         waiting = {}
-        if _fill_pending and _fill_pending[0] == origin:
+        # Gaps belong to published lineups, even before DVR setup or after a server change.
+        if _fill_pending:
             waiting = {key: stations for key, stations in _fill_pending[1].items() if key in lineups}
         try:
             yield waiting
@@ -260,14 +261,20 @@ def xmltv_publication(config, lineups):
 
 
 def schedules_for_xmltv(config, stations):
-    return _station_schedules(_origin(config), stations) if stations else {}
+    return _station_schedules(_origin(config), stations) if stations and _url(config) else {}
 
 
 def _resume_xmltv(config):
+    global _fill_pending
     with _fill_lock:
-        if not _fill_pending or _fill_pending[0] != _origin(config):
+        if not _fill_pending or not _url(config):
             return
         origin, waiting, requested = _fill_pending
+        # Only deduplicate requests for this server. The reader checks the actual index origin.
+        if origin != _origin(config):
+            origin = _origin(config)
+            requested.clear()
+            _fill_pending = (origin, waiting, requested)
         missing = set().union(*waiting.values()) - requested
         if not missing:
             return

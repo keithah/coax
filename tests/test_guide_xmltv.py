@@ -290,6 +290,8 @@ class RefreshTests(XmltvTestBase):
 
         empty = b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
         self.assertEqual(titles(empty), ["A & B", "Movie"])
+        movie = ET.parse(xmltv.guide_path("main")).find("programme[title='Movie']")
+        self.assertEqual(movie.findtext("episode-num[@system='dd_progid']"), "MV456")
         programme = ET.parse(xmltv.guide_path("main")).find("programme[@channel='coax-4']")
         self.assertEqual(programme.get("start"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now - 100)))
         self.assertEqual(programme.get("stop"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now + 900)))
@@ -345,6 +347,33 @@ class RefreshTests(XmltvTestBase):
             refresh()
             self.assertEqual(writer.programme_count, 1)
 
+    def test_waiting_station_before_setup_and_after_dvr_change(self):
+        from app.guide import dvrguide, index
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg.pop("channels_dvr", None)
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        now = int(time.time())
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            with mock.patch.object(index, "open_reader", wraps=index.open_reader) as opened:
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+                self.assertNotIn(mock.call("dvr"), opened.call_args_list)
+            for n, host in enumerate(("first", "second", "third"), 1):
+                cfg["channels_dvr"] = {"url": f"http://{host}.test"}
+                if n == 3:
+                    failed = mapping | {"http://p1.test/xmltv": OSError("offline")}
+                    self.assertFalse(self.run_refresh(failed, cfg)[0]["lineups"]["main"]["ok"])
+                dvrguide._resume_xmltv(cfg)  # no index or only the previous server's copy
+                self.assertEqual(ask.call_count, n - 1)
+                with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+                    out.channel("a", {"station": "50000", "enabled": True})
+                    out.program("a", now, now + 900, "Show", program_id="EP123")
+                    out.commit()
+                dvrguide._resume_xmltv(cfg)
+                self.assertEqual(ask.call_count, n)
+
     def test_failed_provider_keeps_waiting_station_until_guide_is_published(self):
         from app.guide import dvrguide, index
         cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
@@ -386,7 +415,8 @@ class RefreshTests(XmltvTestBase):
         available = {"a"}
         with mock.patch.object(dvrguide, "_fill_pending", None), \
                 mock.patch.object(dvrguide, "_station_schedules",
-                                  side_effect=lambda origin, wanted: {k: [1] for k in available & wanted}), \
+                                  side_effect=lambda origin, wanted: {k: [1] for k in available & wanted
+                                                                      if origin == dvrguide._origin(cfg)}), \
                 mock.patch("app.providers.scheduler.request_guide") as ask:
             with dvrguide.xmltv_publication(cfg, {"main"}) as waiting:
                 waiting["main"] = {"b", "c"}
@@ -437,6 +467,8 @@ class RefreshTests(XmltvTestBase):
         writer = xmltv._LineupWriter(self.tmp.name, "main")
         self.addCleanup(writer.discard)
         xmltv._add_channel(writer, 4, cfg["channels"][3])
+        cfg["channels"][4]["guide"] = {"mode": "gracenote", "station_id": "99999"}
+        xmltv._add_channel(writer, 5, cfg["channels"][4])
         writer.programmes.write('<programme channel="coax-1"><title>Earlier</title></programme>')
         writer.programme_count = 1
         mark = writer.checkpoint()
@@ -450,10 +482,11 @@ class RefreshTests(XmltvTestBase):
 
         with mock.patch.object(writer.programmes, "write", side_effect=partial) as output:
             with self.assertLogs(xmltv.log, level="WARNING"):
-                xmltv._fill_empty_stations(cfg, {"main": writer})
+                gaps = xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assertEqual(gaps, {"main": {"50000", "99999"}})
             self.assertEqual(output.call_count, 2)
         self.assertEqual(writer.checkpoint(), mark)
-        self.assertEqual(writer.listed, {4})
+        self.assertEqual(writer.listed, {4, 5})
         self.assertNotIn(4, writer.covered)
         writer.finish(xmltv.guide_path("main"))
         root = ET.parse(xmltv.guide_path("main"))
