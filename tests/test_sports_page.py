@@ -422,6 +422,25 @@ body.querySelector = q => ['[data-record="g2"]', '[data-record]'].includes(q) ? 
 body.innerHTML = panelHtml(findGame("g2"));
 """
 
+    def test_missing_controls_report_refusals_only_in_the_original_panel(self):
+        got = self.run_js(self.PANEL + """
+const messages = [];
+toast = (title, message) => messages.push(message);
+globalThis.full = true;
+const guide = () => modal.change(flip("league", "l:efl", true));
+const pending = guide();
+sw.isConnected = false;
+modal.body.querySelector = () => null;
+const record = modal.click({ dataset: { on: "1" } });
+findGame("g2").start = Date.now() / 1000;
+modal.redraw();
+await Promise.all([pending, record]);
+const late = guide();
+openGame("g2");
+await late;
+return messages;""")
+        self.assertEqual(got, [REFUSED, REFUSED])
+
     def test_record_refusal_follows_redraw_but_never_a_reopened_panel(self):
         got = self.run_js(self.RECORD_PANEL + """
 globalThis.full = true;
@@ -771,6 +790,16 @@ api.sportsLeague = async () => updated;
 const fresh = modal.body.innerHTML.includes('checked data-guide="league"');
 return [before, enabled(), fresh, await modal.change(flip("team", "t:lee", true))];""")
         self.assertEqual(got, [True] * 4)
+
+    def test_refresh_after_failed_pick_keeps_switches_usable(self):
+        got = self.run_js("""
+await pickDay();
+await pickSport("Cricket");
+const pending = reload();
+const usable = !settingsStale() && !bodyHtml().includes("disabled aria-disabled");
+await pending;
+return usable;""")
+        self.assertTrue(got)
 
     def test_failed_repick_supersedes_pending_settings_refresh(self):
         got = self.run_js("""

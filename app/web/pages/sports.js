@@ -184,7 +184,7 @@ async function loadDay(date, sport, refresh = false) {
     // A pick can supersede a settings refresh before it finishes.
     const stale = st.dayInvalid;
     if (st.view === "schedule" && st.day) st.sport = st.day.sport;
-    st.error = { date, sport, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
+    st.error = { date, sport, stale, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
   }
   draw();
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
@@ -465,7 +465,7 @@ export async function favorite(kind, key, on) {
 // A refused switch flips back, and the server's message pops up beside the switch that was clicked (input). True when saved.
 // sessions: the sessions a motorsport league is followed for, when one of its boxes was the change.
 export async function setGuide(kind, key, on, input, sessions) {
-  const visit = visitSeq;
+  const visit = visitSeq, originalPanel = panel;
   try {
     const r = await api.sportsGuide(kind, key, on, sessions);
     if (staleVisit(visit)) return false;
@@ -475,7 +475,7 @@ export async function setGuide(kind, key, on, input, sessions) {
   } catch (e) {
     if (visit !== visitSeq) return false;
     if (input) input.checked = !input.checked;
-    showRefused(input?.closest(".switch, .sp-session"), e.message);
+    if (input && panel === originalPanel) showRefused(input.closest(".switch, .sp-session"), e.message);
     return false;
   }
 }
@@ -512,7 +512,7 @@ const onRefusedKey = (e) => { if (e.key === "Escape") hideRefused(); };
 
 function showRefused(anchor, text) {
   hideRefused();
-  if (!anchor?.isConnected) return;
+  if (!anchor?.isConnected) return toastError("Could not save the change", text);
   refused = document.createElement("div");
   refused.className = "popover sp-refused measuring";
   refused.setAttribute("role", "alert");
@@ -653,7 +653,7 @@ export function sportsListHtml(sports, current) {
 }
 
 // Only a failed read makes settings unreliable. A normal refresh leaves switches usable.
-const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseInvalid && st.browseError : st.dayInvalid && st.error;
+const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseInvalid && st.browseError : st.error?.stale;
 const lockAttr = () => settingsStale() ? ' disabled aria-disabled="true"' : "";
 
 // The Add to guide switch of a league or a team.
@@ -782,8 +782,8 @@ export function openGame(key) {
       if (button) {
         button.innerHTML = label;
         button.ariaDisabled = null;
-        if (error && panel === m && !m.closed) showRefused(button, error);
       }
+      if (error && panel === m && !m.closed) showRefused(button, error);
     }
   });
 }
