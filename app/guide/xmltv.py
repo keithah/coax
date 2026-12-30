@@ -18,6 +18,7 @@ Failures are contained: a provider that fails to download or parse keeps its old
 id cache, and any lineup that needs that provider keeps its old guide file.
 """
 
+from contextlib import contextmanager
 import datetime
 import gzip
 import json
@@ -373,65 +374,62 @@ class _LineupWriter:
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
         A copy failure midway (disk full) truncates both fragments back to the pre-absorb
         positions before re-raising: a partial fragment must never reach finish()."""
-        stage.channels.close()
-        stage.programmes.close()
-        _mark = (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
         try:
-            for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
-                with open(part, encoding="utf-8") as f:
-                    shutil.copyfileobj(f, out)
-        except Exception:
-            _cpos, _ppos, self.channel_count, self.programme_count = _mark
-            self.channels.seek(_cpos)
-            self.channels.truncate(_cpos)
-            self.programmes.seek(_ppos)
-            self.programmes.truncate(_ppos)
-            raise
-        self.channel_count += stage.channel_count
-        self.programme_count += stage.programme_count
-        self.listed |= stage.listed
-        self.covered |= stage.covered
-        stage.discard()
+            stage.channels.close()
+            stage.programmes.close()
+            with self._append():
+                for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+                    with open(part, encoding="utf-8") as f:
+                        shutil.copyfileobj(f, out)
+            self.channel_count += stage.channel_count
+            self.programme_count += stage.programme_count
+            self.listed |= stage.listed
+            self.covered |= stage.covered
+        finally:
+            stage.discard()
 
     def checkpoint(self):
-        """Fragment positions and counts before one channel's writes, for rollback()."""
+        """Fragment positions and counts before appending a source or a single channel."""
         return (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
 
-    def rollback(self, mark, coax_id, was_listed):
-        """Undo one channel's partial writes: truncate both fragments back to the checkpoint, restore the
-        counts, and unlist the channel when this write listed it. A write that fails midway (a full disk)
-        must not publish a channel's half-written programmes (PR #44/#48 review)."""
-        cpos, ppos, self.channel_count, self.programme_count = mark
-        self.channels.seek(cpos)
-        self.channels.truncate(cpos)
-        self.programmes.seek(ppos)
-        self.programmes.truncate(ppos)
-        if not was_listed:
-            self.listed.discard(coax_id)
+    @contextmanager
+    def _append(self, coax_id=None):
+        """Allow publication only after a complete write or a complete rollback.
+
+        Both tell and seek can flush buffered writes and fail on a full disk.
+        A staged source updates its channel sets only after the copy succeeds.
+        """
+        if self.damaged:
+            raise OSError("guide fragment is damaged")
+        unlist = coax_id is not None and coax_id not in self.listed
+        self.damaged = True
+        mark = self.checkpoint()
+        try:
+            yield
+        except Exception:
+            cpos, ppos, self.channel_count, self.programme_count = mark
+            self.channels.seek(cpos)
+            self.channels.truncate(cpos)
+            self.programmes.seek(ppos)
+            self.programmes.truncate(ppos)
+            if unlist:
+                self.listed.discard(coax_id)
+            self.damaged = False
+            raise
+        self.damaged = False
 
     def fill_channel(self, coax_id, ch, lines, source):
         """Write one optional schedule. A failed rollback disqualifies only this lineup."""
         if self.damaged:
             return False
-        was_listed = coax_id in self.listed
-        mark = None
         try:
-            mark = self.checkpoint()
-            if not was_listed:
-                _add_channel(self, coax_id, ch)
-            for line in lines:
-                self.programmes.write(line)
-                self.programme_count += 1
+            with self._append(coax_id):
+                if coax_id not in self.listed:
+                    _add_channel(self, coax_id, ch)
+                for line in lines:
+                    self.programmes.write(line)
+                    self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
-            # Both tell and seek can flush buffered output on a full disk.
-            # Never publish a fragment unless we know the previous contents survived.
-            self.damaged = True
-            if mark is not None:
-                try:
-                    self.rollback(mark, coax_id, was_listed)
-                    self.damaged = False
-                except (OSError, ValueError):
-                    pass
             log.warning("%s listings not added for channel %s: %s", source, coax_id, type(exc).__name__)
             return False
         self.covered.add(coax_id)

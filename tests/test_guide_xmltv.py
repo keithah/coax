@@ -420,11 +420,21 @@ class RefreshTests(XmltvTestBase):
                 self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
             dvrguide._resume_xmltv(cfg)
             self.assertEqual(ask.call_count, 4)
+            fill = xmltv._fill_empty_stations
+
+            def fail_during_selection(config, writers):
+                with mock.patch.object(xmltv, "_is_event_channel", side_effect=OSError("selection failed")):
+                    return fill(config, writers)
+
+            with mock.patch.object(xmltv, "_fill_empty_stations", side_effect=fail_during_selection):
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 5)
             self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
             root = ET.parse(xmltv.guide_path("main"))
             self.assertEqual(root.findtext("programme[@channel='coax-4']/title"), "Show")
             dvrguide._resume_xmltv(cfg)
-            self.assertEqual(ask.call_count, 4)
+            self.assertEqual(ask.call_count, 5)
 
     def test_waiting_stations_trigger_only_when_their_own_airings_arrive(self):
         from app.guide import dvrguide
@@ -498,6 +508,43 @@ class RefreshTests(XmltvTestBase):
         self.assertFalse(os.path.exists(xmltv.guide_path("main")))
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
+
+    def test_staged_copy_failure_requires_successful_rollback_before_publication(self):
+        for failure in ("copy", "checkpoint", "rollback"):
+            with self.subTest(failure=failure):
+                writer = xmltv._LineupWriter(self.tmp.name, "main")
+                stage = xmltv._LineupWriter(self.tmp.name, "main")
+                self.addCleanup(writer.discard)
+                self.addCleanup(stage.discard)
+                writer.programmes.write("<programme><title>Earlier</title></programme>")
+                stage.channels.write('<channel id="new"/>')
+                stage.programmes.write("<programme/>")
+                final = xmltv.guide_path("main")
+                with open(final, "w") as previous:
+                    previous.write("<tv/>")
+                stream = writer.programmes
+                write = stream.write
+
+                def partial(text):
+                    write(text[:5])
+                    raise OSError("write failed")
+
+                operation = {"copy": "write", "checkpoint": "tell", "rollback": "truncate"}[failure]
+                with mock.patch.object(stream, operation, side_effect=partial if failure == "copy" else OSError("flush failed")):
+                    if failure == "rollback":
+                        with mock.patch.object(stream, "write", side_effect=partial), self.assertRaises(OSError):
+                            writer.absorb(stage)
+                    else:
+                        with self.assertRaises(OSError):
+                            writer.absorb(stage)
+                if failure == "copy":
+                    writer.finish(final)
+                    self.assertEqual(ET.parse(final).findtext("programme/title"), "Earlier")
+                else:
+                    with self.assertRaises(OSError):
+                        writer.finish(final)
+                    self.assertIsNone(ET.parse(final).find("programme"))
+                self.assertIsNone(ET.parse(final).find("channel"))
 
     def test_bonus_fill_rollback_failure_is_local_to_its_lineup(self):
         cfg = make_config()
