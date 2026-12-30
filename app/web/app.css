@@ -129,6 +129,7 @@ body {
     radial-gradient(900px 520px at 92% -8%, var(--glow-b), transparent 62%),
     radial-gradient(800px 480px at 10% -12%, var(--glow-a), transparent 60%),
     linear-gradient(180deg, var(--bg-grad-a) 0, var(--bg-grad-b) 520px, var(--bg-grad-b));
+  background-color: var(--bg-grad-b);
   background-attachment: fixed;
   -webkit-font-smoothing: antialiased;
   transition: background-color var(--t), color var(--t);
