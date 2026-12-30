@@ -302,6 +302,30 @@ class RefreshTests(XmltvTestBase):
         cfg["channels_dvr"]["url"] = "http://other.test"
         self.assertEqual(titles(empty), [])
 
+    def test_late_dvr_index_requests_one_full_xmltv_refresh(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        xmltv._add_channel(writer, 4, cfg["channels"][3])
+        store = mock.Mock()
+        store.get.return_value = cfg
+        timer = dvrguide.Timer(store, read=mock.Mock(side_effect=[0, 10, 10]))
+        with mock.patch.object(dvrguide, "_fill_pending", None), mock.patch("app.providers.scheduler.request_guide") as ask:
+            xmltv._fill_empty_stations(cfg, {"main": writer})
+            timer._guide()
+            ask.assert_not_called()
+            with index.Writer("dvr", origin="wrong") as out:
+                out.channel("a", {"station": "50000", "enabled": True})
+                out.program("a", 100, 200, "Other", program_id="EP123")
+                out.commit()
+            xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assertEqual(writer.programme_count, 0)
+            timer._guide()
+            timer._guide()
+            ask.assert_called_once_with()
+
     def test_dvr_fill_respects_exclusions_before_reading_the_index(self):
         from app.guide import index
         cfg = make_config()

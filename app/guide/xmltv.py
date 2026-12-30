@@ -903,12 +903,10 @@ def _fill_empty_stations(config, writers):
                     wants.setdefault(station, []).append((cid, writer))
         if not wants:
             return
-        reader = index.open_reader(dvrguide.SOURCE)
+        reader = dvrguide.open_for_xmltv(config)
         if reader is None:
             return
         with reader:
-            if not reader.origin or not dvrguide.is_of(reader.origin, config):
-                return
             sources = {}
             for key, data in reader.channels().items():
                 station = data.get("station")

@@ -211,6 +211,39 @@ def _drop():
     index.note(SOURCE, "")
 
 
+_fill_lock = threading.Lock()
+_fill_pending = None
+
+
+def open_for_xmltv(config):
+    """Remember an empty lineup's need for a guide until this server publishes programs."""
+    global _fill_pending
+    origin = _origin(config)
+    # A successful read must not miss a request made while the index was being replaced.
+    with _fill_lock:
+        reader = index.open_reader(SOURCE)
+        if reader is not None:
+            if reader.origin == origin and reader.meta["programs"]:
+                _fill_pending = None
+                return reader
+            with reader:
+                pass
+        if _fill_pending != origin:
+            log.info("XMLTV station fill waiting for the Channels DVR guide")
+        _fill_pending = origin
+        return None
+
+
+def _resume_xmltv(config):
+    global _fill_pending
+    with _fill_lock:
+        if _fill_pending != _origin(config):
+            return
+        _fill_pending = None
+    from app.providers import scheduler
+    scheduler.request_guide()
+
+
 class Timer:
     """One background thread for both indexes. Register with store.listeners.append(timer.on_config). prepare is called
     at every check, and does nothing unless an index is new."""
@@ -315,6 +348,8 @@ class Timer:
             log.warning("Channels DVR guide not read, next try in %d minutes: %s", RETRY_SECONDS // 60, error)
         else:
             log.info("Channels DVR guide read: %s programs", count)
+            if count:
+                _resume_xmltv(config)
 
     def _due(self, url, now):
         failed_url, failed_at = self._failed
