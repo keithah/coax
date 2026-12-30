@@ -509,6 +509,33 @@ class RefreshTests(XmltvTestBase):
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
 
+    def test_damaged_lineup_does_not_block_the_next_provider_for_another_lineup(self):
+        cfg = make_config()
+        cfg["lineups"][0]["channels"].append(5)   # both lineups need p2
+        final = xmltv.guide_path("main")
+        with open(final, "w") as previous:
+            previous.write("<tv/>")
+        absorb = xmltv._LineupWriter.absorb
+        failed = []
+
+        def copy(writer, stage):
+            if writer.lineup_id == "main" and not failed:
+                failed.append(True)
+                with mock.patch.object(writer.programmes, "write", side_effect=OSError("disk full")), \
+                        mock.patch.object(writer.programmes, "seek", side_effect=OSError("flush failed")):
+                    return absorb(writer, stage)
+            return absorb(writer, stage)
+
+        with mock.patch.object(xmltv._LineupWriter, "absorb", copy):
+            summary, _ = self.run_refresh(self.default_mapping(), cfg)
+        self.assertFalse(summary["providers"]["p1"]["ok"])
+        self.assertTrue(summary["providers"]["p2"]["ok"])
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertTrue(summary["lineups"]["uk"]["ok"])
+        self.assertIsNone(ET.parse(final).find("channel"))
+        self.assertIsNotNone(ET.parse(xmltv.guide_path("uk")).find("programme[@channel='coax-5']"))
+        self.assertEqual(self.leftovers(), [])
+
     def test_staged_copy_failure_requires_successful_rollback_before_publication(self):
         for failure in ("copy", "checkpoint", "rollback"):
             with self.subTest(failure=failure):

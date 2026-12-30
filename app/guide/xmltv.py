@@ -654,7 +654,10 @@ def _refresh(config, sinks):
                 try:
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                     for lineup_id, stage in stages.items():
-                        writers[lineup_id].absorb(stage)
+                        # A previous source may have damaged only this lineup. Other lineups
+                        # still need this provider, and the failed writer cannot publish.
+                        if not writers[lineup_id].damaged:
+                            writers[lineup_id].absorb(stage)
                 finally:
                     for stage in stages.values():
                         stage.discard()
