@@ -3704,8 +3704,7 @@ class SyncerTests(DvrTestCase):
         self.stop_background_sync()
 
         def interrupt():
-            # A competing sync replaced the baseline, so the pass must reload config.
-            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
+            # The pass reads the latest config under the lock even if no baseline changed.
             self.store.update(edit)
 
         with mock.patch.object(self.syncer, "_sync") as sync:
@@ -3729,7 +3728,6 @@ class SyncerTests(DvrTestCase):
         self.syncer.add("sports", {"guide": "gracenote_xmltv"})
 
         def interrupt():
-            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
             self.store.update(lambda cfg: cfg["lineups"][1].update(dvr={}))
 
         with mock.patch.object(self.syncer, "_sync", return_value={}) as sync:
@@ -3976,12 +3974,11 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(len(self.xmltv_calls), 2)
         self.assertIs(self.xmltv_calls[-1], self.store.get())
 
-    def test_failed_config_reload_after_overlapping_sync_stops_the_pass(self):
+    def test_failed_config_reload_stops_the_pass(self):
         self.stop_background_sync()
         cfg = self.store.get()
 
         def read():
-            self.syncer.baseline["cable"] = self.syncer.baseline["cable"].copy()
             self.store.get.side_effect = OSError("unavailable")
             return cfg
 

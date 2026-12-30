@@ -22,7 +22,7 @@ Run `python3 -m unittest tests.test_dvr tests.test_guide_xmltv tests.test_guide_
 
 Delayed responses could overwrite a newer view, drop keyboard focus or leave failed actions looking available. The pages now track the active request and preserve focus through retries and redraws. Catalog rows can recover a failed station logo from a matching entry on the same provider.
 
-Use the pinned dependencies from `.github/browser-requirements.txt` with Playwright’s cached Chromium or set `COAX_TEST_CHROME` to an installed Chromium executable. Rendered tests skip when Playwright or Chromium is missing.
+Use the pinned dependencies from `.github/browser-requirements.txt` with Playwright’s cached Chromium or set `COAX_TEST_CHROME` to an installed Chromium executable. Without an explicit browser path, rendered tests skip if Playwright or cached Chromium is missing. With `COAX_TEST_CHROME` set, a missing dependency or invalid path fails the run.
 
 Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
 
