@@ -205,6 +205,7 @@ document.addEventListener("error", (e) => {
     const span = img.parentElement;
     img.remove();
     span.textContent = img.dataset.fb;
+    span.dispatchEvent(new CustomEvent("logoerror", { bubbles: true, detail: img }));
   }
 }, true);
 

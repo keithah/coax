@@ -2873,6 +2873,35 @@ function renderCatalogFilters() {
   f.innerHTML = catalogFiltersHtml();
   if (attr) (f.querySelector(`[${attr}]`) || $("#catQ", root))?.focus({ preventScroll: true });
 }
+// Some local affiliates have a broken image on one feed and a working one on another.
+// Only borrow artwork when the same provider identifies the exact station in its US guide.
+const catalogLogoLookups = new WeakMap();
+async function alternateCatalogLogo(stream, call) {
+  const page = normalizePage(await api.streams({ provider: stream.provider, q: call, all_groups: 1, limit: 100 }));
+  if (page.total > page.items.length) return;
+  const logos = new Set();
+  for (const item of page.items) {
+    if (item.provider !== stream.provider || item.stream_id === stream.stream_id || item.logo === stream.logo) continue;
+    const station = /^\d*([KW][A-Z]{3})\.us$/i.exec(item.tvg_id || "");
+    if (station?.[1].toUpperCase() === call && /^https?:\/\//i.test(item.logo)) logos.add(item.logo);
+  }
+  if (logos.size === 1) return [...logos][0];
+}
+async function recoverCatalogLogo(st, span, img) {
+  if (S !== st || img.dataset.retried) return;
+  const row = span.closest("[data-k]");
+  const stream = row && st.cat.items[row.dataset.idx];
+  if (!stream || row.dataset.k !== refKey(stream) || stream.tvg_id) return;
+  const call = /-([KW][A-Z]{3})$/.exec(stream.name)?.[1];
+  if (!call) return;
+  // Selection redraws the list. Share one lookup across redraws of the same result.
+  if (!catalogLogoLookups.has(stream)) catalogLogoLookups.set(stream, alternateCatalogLogo(stream, call).catch(() => null));
+  const src = await catalogLogoLookups.get(stream);
+  if (!src || S !== st || !span.isConnected || st.cat.items[row.dataset.idx] !== stream) return;
+  img.dataset.retried = "1";
+  img.src = src;
+  span.replaceChildren(img);
+}
 function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
@@ -2886,6 +2915,7 @@ function wireCatalog() {
   }, 220);
   renderCatalogList();   // the panel was just rebuilt: paint its state even for a settled empty result
   const list = $("#catList", root);
+  list.addEventListener("logoerror", (e) => recoverCatalogLogo(st, e.target, e.detail));
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");
     if (!row || !isRowClick(e.target, row, e)) return;

@@ -12,6 +12,45 @@ PAGES = Path(__file__).resolve().parents[1] / "app/web/pages"
 
 
 class DialogControls(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_catalog_logo_recovers_only_an_unambiguous_local_station(self):
+        run_page(self, "channels", """
+let items, requests = 0;
+const normalizePage = page => page;
+const api = {streams: async params => {
+    requests++;
+    assert.deepEqual(params, {provider: "test", q: "KXYZ", all_groups: 1, limit: 100});
+    return {items, total: items.length};
+}};
+const stream = {name: "[Local] IND-KXYZ", provider: "test", stream_id: "7", logo: "https://bad.example/icon"};
+const other = {name: "KXYZ TV", provider: "test", stream_id: "8", logo: "https://ok.example/icon", tvg_id: "12KXYZ.us"};
+const row = {dataset: {idx: "0", k: refKey(stream)}};
+const span = {closest: () => row, isConnected: true, replaceChildren(img) { this.image = img; }};
+const img = {dataset: {}};
+S = freshState();
+S.cat.items = [stream];
+items = [stream, other, {...other, provider: "unrelated"}, {...other, tvg_id: "KXYZ2.us"}];
+await recoverCatalogLogo(S, span, img);
+assert.equal(requests, 1);
+assert.equal(span.image.src, other.logo);
+assert.equal(stream.logo, "https://bad.example/icon");
+span.image = null;
+await recoverCatalogLogo(S, span, img);
+assert.equal(span.image, null);
+assert.equal(requests, 1);
+items = [other, {...other, stream_id: "9", logo: "https://ambiguous.example/icon"}];
+S.cat.items = [{...stream}];
+await recoverCatalogLogo(S, span, {dataset: {}});
+assert.equal(span.image, null);
+items = [other];
+S.cat.items = [{...stream}];
+const pending = recoverCatalogLogo(S, span, {dataset: {}});
+S = freshState();
+await pending;
+assert.equal(span.image, null);
+assert.equal(requests, 3);
+""")
+
     def test_provider_line_labels(self):
         source = (PAGES / "providers.js").read_text()
         lines = source.split("const drawLines = () => {")[1].split("syncType();")[0]
