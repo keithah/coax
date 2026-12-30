@@ -1,4 +1,5 @@
 """Accessibility of the collapsed sidebar and checked lineup presets."""
+import os
 import shutil
 import subprocess
 import unittest
@@ -34,14 +35,17 @@ process.stdout.write(nav.innerHTML);
             self.assertEqual("".join(link.itertext()).strip().lower(), link.get("href").removeprefix("#/"))
 
     def test_mobile_accessible_names_and_checked_description_color(self):
+        chrome = os.environ.get("COAX_TEST_CHROME")
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
+            if chrome:
+                raise
             self.skipTest("needs Playwright and Chromium")
         with sync_playwright() as p:
-            if not Path(p.chromium.executable_path).is_file():
+            if not chrome and not Path(p.chromium.executable_path).is_file():
                 self.skipTest("needs Chromium")
-            browser = p.chromium.launch(headless=True)
+            browser = p.chromium.launch(headless=True, executable_path=chrome)
             page = browser.new_page(viewport={"width": 390, "height": 844})
             page.set_content(self.nav + """
                 <label class="preset"><input type="radio" checked><span class="p-desc">Description</span></label>

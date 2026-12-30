@@ -25,6 +25,9 @@ edits; the image name comes from the repository itself.
   pinned with hashes or the install fails. To add or bump a dependency, follow the header of
   `requirements.txt`: set the exact version, then replace its hashes with every file hash listed at
   `https://pypi.org/pypi/<name>/<version>/json`.
+- Browser tests use the runner's Google Chrome and Playwright from `.github/browser-requirements.txt`.
+  Keep wheel hashes for both Python versions on Linux x86_64. To reproduce locally, install those
+  requirements and set `COAX_TEST_CHROME` to the Chrome executable before running the tests.
 - No setup needed. It starts running as soon as the repository is pushed to GitHub.
 
 ### `image.yml`: build and publish the Docker image (manual only)
