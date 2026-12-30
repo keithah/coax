@@ -154,3 +154,83 @@ class LiveNavigation(unittest.TestCase):
             self.assertEqual(page.evaluate("window.tunes"), ["c:0"])
             self.assertTrue(page.locator('[data-feed][aria-current="true"]').is_visible())
             self.assertFalse(page.locator(".gd-quick").is_visible())
+
+    def test_newly_loaded_rows_show_live_progress_immediately(self):
+        def grid(route):
+            offset = int(parse_qs(urlsplit(route.request.url).query).get("offset", ["0"])[0])
+            now = int(time.time())
+            start = now - 900
+            program = dict(title="Local news", start=start, stop=start + 1800)
+            rows = [dict(key=f"c:{i}", kind="coax", name=f"News {i}", plays=True, programs=[program])
+                    for i in range(offset, offset + 50)]
+            route.fulfill(json=dict(rows=rows, total=100, offset=offset, start=start, stop=start + 10800, now=now))
+
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(4000)
+            page.route("**/*", fixture)
+            page.route("**/api/guide/grid?*", grid)
+            page.goto("http://coax.test/")
+            page.wait_for_selector(".gd-prog.on-air")
+            page.locator(".gd-box").evaluate("el => el.scrollTop = el.scrollHeight")
+            page.wait_for_function('document.querySelectorAll(".gd-row").length === 100')
+            self.assertEqual(page.locator(".gd-prog.on-air").count(), 100)
+            self.assertTrue(page.locator(".gd-prog").last.evaluate('el => !!el.style.getPropertyValue("--elapsed")'))
+
+    def test_landscape_dock_keeps_controls_on_screen(self):
+        with chromium() as browser:
+            page = browser.new_page(viewport={"width": 568, "height": 320}, has_touch=True, reduced_motion="reduce")
+            page.set_default_timeout(3500)
+            page.route("**/*", fixture)
+            page.goto("http://coax.test/")
+            page.locator(".gd-play").first.tap()
+            page.locator('[data-do="dock"]').tap()
+            close = page.locator('[data-dock="close"]')
+            self.assertGreaterEqual(close.bounding_box()["y"], 0)
+            close.tap()
+            self.assertTrue(page.locator(".gd-dock").is_hidden())
+
+    def test_later_window_and_repeated_channel_steps(self):
+        with chromium() as browser:
+            page = browser.new_page(reduced_motion="reduce")
+            page.set_default_timeout(3500)
+            page.route("**/*", fixture)
+            page.goto("http://coax.test/")
+            page.locator(".gd-next").click()
+            page.wait_for_selector('.gd-prog:not(.on-air)')
+            page.wait_for_function('document.querySelector(".gd-prog").dataset.start > Date.now()/1000')
+            page.locator(".gd-play").first.click()
+            page.wait_for_function("window.tunes.length === 1")
+            page.locator("[data-browse]").click()
+            self.assertEqual(page.locator(".gd-quick small, .gd-quick .gd-progress").count(), 0)
+            page.locator(".gd-w-next").focus()
+            page.keyboard.press("Enter")
+            page.wait_for_function("window.tunes.length === 2")
+            self.assertTrue(page.locator(".gd-w-next:focus").count())
+            page.keyboard.press("Enter")
+            page.wait_for_function("window.tunes.length === 3")
+            self.assertEqual(page.evaluate("window.tunes"), ["c:0", "c:1", "c:2"])
+
+    def test_tv_sign_in_and_native_input_keys(self):
+        with chromium() as browser:
+            page = browser.new_page(user_agent="SmartTV", reduced_motion="reduce")
+            page.set_default_timeout(3500)
+            page.route("**/*", fixture)
+            page.goto("http://coax.test/login.html")
+            self.assertTrue(page.locator("body.tv").count())
+            press = page.keyboard.press
+            page.locator("#loginName").focus()
+            page.evaluate('document.addEventListener("keydown", e => window.handled = e.defaultPrevented)')
+            press("ArrowLeft")
+            self.assertFalse(page.evaluate("window.handled"))
+            self.assertTrue(page.locator("#loginName:focus").count())
+            press("ArrowDown")
+            self.assertTrue(page.locator("#loginPass:focus").count())
+            page.evaluate("""document.body.innerHTML = '<input type="checkbox"><button>Next</button>' +
+                          '<input name="a" type="radio" checked><input name="a" type="radio">'""")
+            page.locator("input").first.focus()
+            press("ArrowRight")
+            self.assertTrue(page.locator("button:focus").count())
+            page.locator("input:checked").focus()
+            press("ArrowRight")
+            self.assertTrue(page.locator("input").last.is_checked())

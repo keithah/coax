@@ -2139,8 +2139,11 @@ class Handler(BaseHTTPRequestHandler):
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
                     if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
                         path += "?code=" + code
+                    tv = path in ("/", "/index.html") and self.query.get("tv") == "1"
+                    if tv:
+                        path += "?tv=1"
                     self.send_response(302)
-                    self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
+                    self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe="") + ("&tv=1" if tv else ""))
                     self.send_header("Content-Length", "0")
                     self.send_header("Cache-Control", "no-store")
                     return self.end_headers()

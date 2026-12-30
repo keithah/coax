@@ -339,7 +339,8 @@ api.version().then((v) => {
   if (v?.version) { el.textContent = `v${v.version}`; el.title = `coax ${v.version}`; }
 }).catch(() => {});
 
-// Narrow screens: the sidebar shows icons only, so the IP pill and the version move to a bar above the page.
+// Previously on narrow screens the sidebar showed icons only, so the IP pill and the version moved to a bar above the page.
+// The horizontal navigation now shows labels and keeps that separate bar for the IP and version.
 const narrow = matchMedia("(max-width: 900px)");
 function placeMeta() {
   const pill = $("#netPill"), ver = $("#buildVer"), foot = $(".sidebar-foot"), who = $("#who");

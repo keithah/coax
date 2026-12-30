@@ -150,7 +150,9 @@ async function send(url, init, timeout) {
   }
   if (res.status === 401 && !url.startsWith("/api/auth/")) {
     // Signed out (or the session ended): the sign-in page brings the browser back here afterwards.
-    location.href = "/login.html?next=" + encodeURIComponent(location.pathname + location.hash);
+    const tv = new URLSearchParams(location.search).get("tv") === "1";
+    const next = location.pathname + (tv ? "?tv=1" : "") + location.hash;
+    location.href = "/login.html?next=" + encodeURIComponent(next) + (tv ? "&tv=1" : "");
   }
   if (!res.ok) {
     const msg = (data && typeof data === "object" && (data.error || data.message)) || (typeof data === "string" && data.slice(0, 200)) || `${res.status} ${res.statusText}`;

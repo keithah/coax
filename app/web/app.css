@@ -801,8 +801,9 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
 @media (max-width: 900px) {
   :root { --sidebar-w: 0px; }
   html { scroll-padding-top: 112px; }
+  body:not(.watch-only) .shell { padding-top: 107px; }
   .sidebar {
-    position: sticky; inset: 0 auto auto; width: 100%; padding: 4px 12px 6px;
+    position: fixed; inset: 0 auto auto; width: 100%; padding: 4px 12px 6px;
     display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 4px;
     background: var(--surface-1); border: 0; border-bottom: 1px solid var(--border);
   }
@@ -1282,6 +1283,11 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
   .gd-w-buttons .btn { flex: 1 1 40%; }
 }
 
+@media (max-width: 600px) and (orientation: landscape) {
+  .gd-dock { left: auto; width: min(100%, 100dvh); }
+  .gd-docked { padding-bottom: calc(56.25dvh + 43px + env(safe-area-inset-bottom)); }
+}
+
 /* ---------- Watch in its own tab: no sidebar, the player takes the window ---------- */
 body.watch-only .sidebar, body.watch-only .mobile-bar { display: none; }
 body.watch-only .shell { padding-left: 0; }
@@ -1576,6 +1582,7 @@ body[data-role="manager"] [data-need="admin"] { display: none !important; }
   .gd-quick { max-height: 32dvh; }
 }
 @media (max-height: 550px) and (max-width: 900px) {
+  body:not(.watch-only) .shell { padding-top: 0; }
   .sidebar { position: static; }
   html { scroll-padding-top: 0; }
   .gd-w-cols .gd-w-main:has(.gd-w-slot:not(:empty)):not(:has([data-panel]:not([hidden]))) { position: static; }

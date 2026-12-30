@@ -990,21 +990,22 @@ function watchDialog(key, program = null, { play = false, from = key, fromDock =
 // Browse the loaded grid without tuning a preview or reserving another provider line.
 function quickHtml(W) {
   const now = nowSec(), rows = (S.grid?.rows || []).filter((r) => r.plays);
+  const liveWindow = S.grid && S.grid.start <= now && now < S.grid.stop;
   const last = rows.find((r) => r.key === S.previousChannel && r.key !== W.key);
   const pick = (row) => {
-    const p = onNow(row), next = row.programs?.find((x) => x.start > now);
+    const p = liveWindow && onNow(row), next = liveWindow && row.programs?.find((x) => x.start > now);
     const progress = p ? Math.floor(100 * (now - p.start) / (p.stop - p.start)) : 0;
     return `<button data-tune="${esc(row.key)}" aria-current="${row.key === W.key}">
       <strong>${esc(channelText(row))}</strong>
       ${p ? `<span>${esc(titleText(p))} · ${Math.ceil((p.stop - now) / 60)} min left</span>
         <span class="gd-progress" aria-hidden="true" style="--elapsed:${progress}%"></span>` : ""}
-      ${next ? `<small>${esc(timeText(next.start, S.info.zone))} · ${esc(titleText(next))}</small>` : ""}
+      ${next ? `<small>${esc(dayText(next.start))} ${esc(timeText(next.start, S.info.zone))} · ${esc(titleText(next))}</small>` : ""}
     </button>`;
   };
   return (last ? `<div class="stat-label">Last channel</div>${pick(last)}` : "") +
     `<div class="stat-label">Channels in view</div>` + rows.filter((r) => r !== last).map(pick).join("");
 }
-function browse(W, open) {
+function browse(W, open, restoreFocus = true) {
   const toggle = $("[data-browse]", W.m.body), list = $(".gd-quick", W.m.body);
   toggle.setAttribute("aria-expanded", String(open));
   W.pendingTune = null;
@@ -1016,7 +1017,7 @@ function browse(W, open) {
     list.querySelector("button")?.focus();
   } else {
     list.innerHTML = "";
-    toggle.focus();
+    if (restoreFocus) toggle.focus();
   }
 }
 
@@ -1032,12 +1033,13 @@ async function tuneFromGuide(W, key) {
   W.pendingTune = pending;
   const list = $(".gd-quick", W.m.body);
   list.setAttribute("aria-busy", "true");
-  let info;
-  try { info = await api.guideWatch(key); } catch { /* the current stream remains open */ }
+  let info, failure;
+  try { info = await api.guideWatch(key); } catch (error) { failure = error; }
   if (S?.watch !== W || W.pendingTune !== pending) return;
   if (!info?.feeds?.length) {
     W.pendingTune = null;
     list.removeAttribute("aria-busy");
+    if (failure) return toastError("Could not switch channels", failure);
     toast("Could not switch channels", "No feed was available. Try again.", "bad");
     return;
   }
@@ -1053,7 +1055,7 @@ function onWatchClick(W, e) {
   else if ((b = find("[data-tune]"))) tuneFromGuide(W, b.dataset.tune);
   else if ((b = find("[data-also]"))) showRow(W, W.key, W.also[b.dataset.also], { from: W.from });
   else if ((b = find("[data-step]"))) {
-    if (W.browsing) browse(W, false);
+    if (W.browsing) browse(W, false, false);
     step(W, Number(b.dataset.step));
   } else if ((b = find("[data-feed]"))) startPlay(W, Number(b.dataset.feed));
   else if ((b = find("[data-stats]"))) {
@@ -1528,6 +1530,7 @@ function renderMore(kind, added) {
     list.insertAdjacentHTML("beforeend", added.map((x) => (kind === "airings" ? airingHtml(x)
       : S.narrow.matches ? nowNextHtml(x, at) : rowHtml(x, S.grid.start, shownStop()))).join(""));
     enterCell();
+    if (kind === "grid" && !S.narrow.matches) drawNow();
     watchEnd();
   }
   drawSteps();

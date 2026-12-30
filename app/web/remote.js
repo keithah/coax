@@ -19,8 +19,8 @@ function moveFocus(event) {
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) return;
   // Native players, sliders and text editing keep their own keys.
   const horizontal = key === "ArrowLeft" || key === "ArrowRight";
-  if (target.closest("video, textarea, [contenteditable=true], [role=slider]") ||
-      (horizontal && target.matches("input, select"))) return;
+  if (target.closest('video, textarea, [contenteditable=true], [role=slider], input[type="radio"], input[type="range"]') ||
+      (horizontal && target.matches('input:not([type="checkbox"]), select'))) return;
   const forward = key === "ArrowDown" || key === "ArrowRight";
   const scope = modal || document.body;
   const controls = Array.from(scope.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex]"))

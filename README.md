@@ -2131,7 +2131,7 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 ## Guide
 
 The browser opens on *Guide*. Select **On now** to return from a different time or a search's Airings view.
-The copper bar under a current program shows how much has aired. On phones, swipe the navigation row to reach more pages.
+In the wide grid, the copper bar under a current program shows how much has aired. On phones, swipe the navigation row to reach more pages.
 
 TV browsers can use the remote's arrow keys and Select. On a living-room PC, open `/?tv=1` on your coax server
 for the same controls. From *Guide* in the sidebar, press Right to enter the grid. Escape returns to the sidebar.
