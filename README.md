@@ -2149,7 +2149,7 @@ hid in Channels DVR stays hidden here, and so do a provider that is switched off
 lineups switched off.
 
 **Grid** lists the channels with three hours of programs. The menus at the top go to another day or time, up to two
-weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. Drag the right
+weeks ahead if the guide goes that far. On a narrow screen the button reads **Now & next** and the programs appear in a list. Drag the right
 edge of the channel column to make it wider; this browser remembers the width.
 
 You can filter by source, by what Channels DVR knows (its collections and favorites), by quality and by group.

@@ -64,6 +64,7 @@ async function route() {
   const turn = ++routeTurn;
   const main = $("#main");
   main.innerHTML = "";
+  const focusAtLoad = document.activeElement;
   const mod = await page.load();
   if (turn !== routeTurn) return;
   current = { id: page.id, mod };
@@ -77,6 +78,7 @@ async function route() {
     console.error(e);
   }
   if (turn !== routeTurn || document.querySelector(".modal") || main.contains(document.activeElement)) return;
+  if (document.activeElement !== focusAtLoad && document.activeElement !== document.body) return;
   if (document.body.classList.contains("tv") && page.id !== "watch") {
     nav.querySelector("[aria-current]")?.focus();
   } else main.focus({ preventScroll: true });
@@ -89,7 +91,7 @@ function revealNav() {
   if (nav.scrollWidth > nav.clientWidth) {
     nav.scrollTo({ left: link.offsetLeft + (link.offsetWidth - nav.clientWidth) / 2,
       behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-  } else link.scrollIntoView({ block: "nearest" });
+  } else if (!matchMedia("(max-width: 900px)").matches) link.scrollIntoView({ block: "nearest" });
 }
 window.addEventListener("resize", revealNav);
 $("#nav").addEventListener("keydown", (event) => {
@@ -380,7 +382,8 @@ function showWho(me) {
   who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button" aria-label="Sign out ${esc(me.user)}" title="Sign out ${esc(me.user)}">${icon("power")}<span class="who-label">Sign out</span></button>`;
   who.querySelector("button").addEventListener("click", async () => {
     try { await api.logout(); } catch (err) { toastError("Sign out failed", err); return; }   // still signed in: stay
-    location.href = "/login.html";
+    location.href = new URLSearchParams(location.search).get("tv") === "1"
+      ? "/login.html?next=%2F%3Ftv%3D1&tv=1" : "/login.html";
   });
   document.body.append(who);
   placeMeta();

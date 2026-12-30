@@ -234,3 +234,73 @@ class LiveNavigation(unittest.TestCase):
             page.locator("input:checked").focus()
             press("ArrowRight")
             self.assertTrue(page.locator("input").last.is_checked())
+
+    def test_tv_keeps_navigation_through_expiry_and_sign_out(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(4000)
+            page.route("**/*", fixture)
+            page.route("**/api/guide", lambda r: r.fulfill(status=401, json={"error": "Expired"}), times=1)
+            page.goto("http://coax.test/?tv=1#/guide")
+            page.wait_for_url("**/login.html?next=%2F%3Ftv%3D1%23%2Fguide&tv=1")
+            page.wait_for_selector("body.tv")
+            page.route("**/api/auth/me", lambda r: r.fulfill(json={"role": "admin", "user": "demo"}), times=1)
+            page.locator("#loginName").evaluate("e => e.value='demo'")
+            page.locator("#loginPass").evaluate("e => e.value='example'")
+            page.locator("#loginBtn").click()
+            page.wait_for_selector("body.tv .gd-play")
+            page.locator("#who button").click()
+            page.wait_for_url("**/login.html?next=%2F%3Ftv%3D1&tv=1")
+            page.wait_for_selector("body.tv")
+
+    def test_tv_sidebar_keeps_focus_during_sports_load(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(4000)
+            pending = []
+            page.route("**/*", fixture)
+            page.route("**/api/sports/day*", lambda r: pending.append(r))
+            page.goto("http://coax.test/?tv=1#/sports")
+            page.wait_for_selector("#spQ")
+            page.locator('#nav a[href="#/sports"]').focus()
+            page.keyboard.press("ArrowDown")
+            pending.pop().fulfill(json={"sports": []})
+            page.wait_for_selector("#spBody > *")
+            self.assertTrue(page.locator('#nav a[href="#/providers"]:focus').count())
+            page.keyboard.press("Escape")
+            self.assertTrue(page.locator('#nav a[href="#/sports"]:focus').count())
+
+    def test_sports_day_change_respects_motion_preference(self):
+        def day(route):
+            dates = ["2026-12-06", "2026-12-07"]
+            date = parse_qs(urlsplit(route.request.url).query).get("date", dates)[0]
+            route.fulfill(json=dict(date=date, sport="Football", sports=[dict(sport="Football", games=0)],
+                                    days=[dict(date=d, games=0) for d in dates], leagues=[]))
+
+        with chromium() as browser:
+            for motion in ("reduce", "no-preference"):
+                page = browser.new_page(reduced_motion=motion)
+                page.set_default_timeout(4000)
+                page.route("**/*", fixture)
+                page.route("**/api/sports/day*", day)
+                page.goto("http://coax.test/#/sports")
+                page.locator("[data-date]").last.click()
+                panel = page.locator(".sp-change .sp-days + *")
+                expected = "none" if motion == "reduce" else "tune-in"
+                self.assertEqual(panel.evaluate("el => getComputedStyle(el).animationName"), expected)
+                self.assertTrue(page.locator('[data-date][aria-pressed="true"]:focus').count())
+                page.close()
+
+    def test_resize_keeps_viewer_position_with_one_navigation_link(self):
+        with chromium() as browser:
+            page = browser.new_page(viewport={"width": 740, "height": 360}, reduced_motion="reduce")
+            page.set_default_timeout(4000)
+            page.route("**/*", fixture)
+            page.route("**/api/auth/me", lambda r: r.fulfill(json={"local": True, "role": "viewer"}))
+            page.goto("http://coax.test/")
+            page.wait_for_selector(".gd-play")
+            self.assertEqual(page.locator("#nav a").count(), 1)
+            page.evaluate("window.scrollTo(0, 300)")
+            page.set_viewport_size({"width": 750, "height": 360})
+            page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+            self.assertEqual(page.evaluate("window.scrollY"), 300)

@@ -53,11 +53,12 @@ const CHANNEL = { key: "coax.guide.channelWidth", min: 160, max: 480, base: 236,
 function channelWidth(px) {
   return Number.isFinite(px) ? Math.min(CHANNEL.max, Math.max(CHANNEL.min, Math.round(px))) : CHANNEL.base;
 }
+const defaultChannelWidth = () => document.body.classList.contains("tv") ? 320 : CHANNEL.base;
 function readChannelWidth(base = CHANNEL.base) {
   try {
     const stored = localStorage.getItem(CHANNEL.key);
-    return stored == null ? base : channelWidth(Number(stored));
-  } catch { return CHANNEL.base; }
+    return stored == null || !Number.isFinite(Number(stored)) ? base : channelWidth(Number(stored));
+  } catch { return base; }
 }
 function applyChannelWidth() {
   $(".gd-card", root)?.style.setProperty("--gd-channel", `${S.channelWidth}px`);
@@ -156,7 +157,7 @@ export function mount(el) {
   S.narrow = matchMedia("(max-width: 900px)");
   S.narrow.addEventListener("change", onWidth);
   S.clock = setInterval(tick, 60000);
-  S.channelWidth = readChannelWidth(document.body.classList.contains("tv") ? 320 : CHANNEL.base);
+  S.channelWidth = readChannelWidth(defaultChannelWidth());
   renderFrame();
   applyChannelWidth();
   loadInfo();             // not awaited: the router moves the focus after mount, and a search may be typed by then
@@ -507,7 +508,7 @@ function renderFrame() {
   root.addEventListener("click", onClick);
   root.addEventListener("pointerdown", onResizeDown);
   root.addEventListener("keydown", onResizeKey, true);       // before the grid's own arrow keys
-  root.addEventListener("dblclick", (e) => { if (e.target.matches?.(".gd-resize")) setChannelWidth(CHANNEL.base); });
+  root.addEventListener("dblclick", (e) => { if (e.target.matches?.(".gd-resize")) setChannelWidth(defaultChannelWidth()); });
   $("#gdBox", root).addEventListener("keydown", onGridKey);
   placeAges();
   renderControls();
@@ -703,7 +704,10 @@ const emptyText = (row) => (row.how ? "Nothing listed at this time" : "No guide"
 // Programs as they are drawn: cut where the next one starts, none shorter than can be clicked, none over another.
 function laidOut(programs, start, stop) {
   const cells = programs.filter((p, i) => p.start < stop && (!i || p.start !== programs[i - 1].start))   // one listed twice
-    .map((p, i, all) => ({ ...p, to: Math.min(p.stop, stop, all[i + 1]?.start ?? stop) })).filter((p) => p.to > start);
+    .map((p, i, all) => {
+      const liveUntil = Math.min(p.stop, all[i + 1]?.start ?? p.stop);
+      return { ...p, liveUntil, to: Math.min(liveUntil, stop) };
+    }).filter((p) => p.to > start);
   const least = Math.min(LEAST, (stop - start) / cells.length);
   let edge = start;
   for (const c of cells) {
@@ -724,7 +728,7 @@ function cellHtml(p, start, stop) {
   const also = alsoText(p.row, p), when = [spanText(p), also].filter(Boolean).join(", ");
   const label = [titleText(p), when, p.row && channelText(p.row)].filter(Boolean).join(", ");
   return `<div class="gd-cell" role="gridcell" style="left:${pct(from - start)}%;width:${pct(to - from)}%">
-    <button class="gd-prog" data-stop="${esc(p.stop)}" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(when)}">
+    <button class="gd-prog" data-stop="${esc(p.liveUntil ?? p.stop)}" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(when)}">
       ${p.start < start ? `<span class="gd-earlier">${icon("chevron")}</span>` : ""}<span class="gd-prog-text"><span class="gd-title ellip">${esc(p.title)}</span><span class="gd-sub ellip">${esc(also || p.subtitle || spanText(p))}</span></span></button></div>`;
 }
 function rowHtml(row, start, stop) {
@@ -736,7 +740,7 @@ function rowHtml(row, start, stop) {
 // A channel with what is on at a time and what comes after it. With a search, also the program it was found by when
 // that is neither.
 function nowNextHtml(row, at) {
-  const on = row.programs.find((p) => p.start <= at && p.stop > at), next = row.programs.find((p) => p.start > at);
+  const on = onNow(row, at), next = row.programs.find((p) => p.start > at);
   const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
   const isNow = Math.abs(at - Date.now() / 1000) < 90;
   const when = (p) => [spanText(p), alsoText(row, p)].filter(Boolean).join(", ");
@@ -900,7 +904,15 @@ const watchBody = () => `<div class="gd-w"><div class="gd-w-steps" data-part="st
 const part = (W, name) => $(`[data-part="${name}"]`, W.m.body);
 const isLive = () => !!S.player && ["loading", "playing"].includes(S.player.state);
 const playingFeed = (W) => (isLive() && S.playing?.key === W.key ? S.playing.feed : -1);
-const onNow = (row) => (row?.programs || []).find((p) => p.start <= nowSec() && p.stop > nowSec()) || null;
+// As in the grid, a later start ends an overlapping listing. Keep the first of equal starts.
+function onNow(row, at = nowSec()) {
+  let current = null;
+  for (const p of row?.programs || []) {
+    if (p.start > at) break;
+    if (!current || p.start > current.start) current = p;
+  }
+  return current && current.stop > at ? current : null;
+}
 const rowOf = (key) => shownRows().find((r) => r.key === key) || null;
 
 // The list the dialog steps through: the grid's rows or the airings, as on screen.
@@ -991,13 +1003,15 @@ function watchDialog(key, program = null, { play = false, from = key, fromDock =
 function quickHtml(W) {
   const now = nowSec(), rows = (S.grid?.rows || []).filter((r) => r.plays);
   const liveWindow = S.grid && S.grid.start <= now && now < S.grid.stop;
-  const last = rows.find((r) => r.key === S.previousChannel && r.key !== W.key);
+  const previous = S.lastChannel === W.key ? S.previousChannel : S.lastChannel;
+  const last = rows.find((r) => r.key === previous && r.key !== W.key);
   const pick = (row) => {
     const p = liveWindow && onNow(row), next = liveWindow && row.programs?.find((x) => x.start > now);
-    const progress = p ? Math.floor(100 * (now - p.start) / (p.stop - p.start)) : 0;
+    const end = p && Math.min(p.stop, next?.start ?? p.stop);
+    const progress = p ? Math.floor(100 * (now - p.start) / (end - p.start)) : 0;
     return `<button data-tune="${esc(row.key)}" aria-current="${row.key === W.key}">
       <strong>${esc(channelText(row))}</strong>
-      ${p ? `<span>${esc(titleText(p))} · ${Math.ceil((p.stop - now) / 60)} min left</span>
+      ${p ? `<span>${esc(titleText(p))} · ${Math.ceil((end - now) / 60)} min left</span>
         <span class="gd-progress" aria-hidden="true" style="--elapsed:${progress}%"></span>` : ""}
       ${next ? `<small>${esc(dayText(next.start))} ${esc(timeText(next.start, S.info.zone))} · ${esc(titleText(next))}</small>` : ""}
     </button>`;

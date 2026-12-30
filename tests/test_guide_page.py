@@ -1493,6 +1493,19 @@ return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; 
         self.assertEqual(self.run_js("return [channelWidth(100), channelWidth(999), channelWidth(250.6), channelWidth(NaN)];"),
                          [160, 480, 251, 236])
 
+    def test_overlapping_programs_end_the_first_highlight_at_the_second_start(self):
+        programs = [program(THREE, THREE + HOUR), program(THREE + HALF, SIX, "Sports")]
+        html = self.html("rowHtml", row(*programs), THREE, SIX)
+        self.assertEqual(re.findall(r'data-stop="(\d+)"', html), [str(THREE + HALF), str(SIX)])
+
+    def test_last_channel_after_an_unsuccessful_tune(self):
+        html = self.run_js("""
+S.grid = { start: %d, stop: %d, rows: %s };
+S.lastChannel = "c:1";
+return quickHtml({ key: "c:2" });
+""" % (THREE, SIX, json.dumps([row(plays=True), row(key="c:2", plays=True)])))
+        self.assertIn('Last channel</div><button data-tune="c:1"', html)
+
     def test_channel_width_read(self):
         for stored, expected in (("300", 300), ("abc", 236), ("9999", 480), (None, 236)):
             with self.subTest(stored=stored):
@@ -1500,6 +1513,7 @@ return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; 
                 self.assertEqual(self.run_js("return readChannelWidth();", store=store), expected)
         failing = "globalThis.localStorage = { getItem() { throw new Error('denied'); } };\nconst stored = {};\n"
         self.assertEqual(self.run_js("return readChannelWidth();", store=failing), 236)
+        self.assertEqual(self.run_js("return readChannelWidth(320);", store=failing), 320)
 
     def test_channel_width_saved(self):
         got = self.run_js("""
