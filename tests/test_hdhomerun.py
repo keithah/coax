@@ -378,13 +378,13 @@ class BridgeHlsEndpointTests(BridgeHlsCase):
         data = tables() + picture(30, more=adbreaks.admarks._sei("bridge", 9)) + picture(37)
         Path(self.store_dir, "104.ts").write_bytes(data)
         self.assertEqual(self.request("HEAD", "/stream/u1/seg/104.ts?ads=1")[0], 200)
-        self.assertFalse(self.session.share.ads.has_segment(104))
+        self.assertNotIn(104, self.session.share.ads.segments)
         for _ in range(2):
             status, body, _headers = self.request("GET", "/stream/u1/seg/104.ts?ads=1")
             self.assertEqual((status, body), (200, data))
         self.request("GET", "/stream/u1/seg/105.ts?ads=marks")
         from tests.fixtures.hub.support import wait_for
-        self.assertTrue(wait_for(lambda: self.session.share.ads.has_segment(105)))
+        self.assertTrue(wait_for(lambda: 105 in self.session.share.ads.segments))
         self.session.share.ads.dates_for([[104, 6], [105, 6]])
         self.assertEqual(self.session.share.ads.during(33, self.session.share.ads.dates[104] + 3), [{"start": 30, "end": 37, "by": "source"}])
 

@@ -295,7 +295,7 @@ class PictureClockTests(unittest.TestCase):
             return False
 
         clear.scan(7, short)
-        self.assertFalse(clear.has_segment(7))
+        self.assertNotIn(7, clear.segments)
         clear.sent(7, data + picture(3))
         self.assertEqual(clear.during(0, pts=True), [{"start": 0, "end": 3, "by": "source"}])
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 3, "by": "source"}])
@@ -305,7 +305,7 @@ class PictureClockTests(unittest.TestCase):
         for n in range(1000, 1120):
             clear.sent(n, b"")
         clear.sent(1, tables() + picture(1))
-        self.assertTrue(clear.has_segment(1))
+        self.assertIn(1, clear.segments)
         self.assertEqual(len(clear.segments), 120)
 
     def test_same_timestamp_can_start_a_different_break(self):

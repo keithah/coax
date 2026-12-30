@@ -342,10 +342,6 @@ class Clear:
                 self.ends.pop(oldest, None)
             return self._published(segments)
 
-    def has_segment(self, seq):
-        with self.lock:
-            return seq in self.segments
-
     def sent(self, seq, data):
         """Scan a cut segment after sending the bytes to its player."""
         def observe(feed):

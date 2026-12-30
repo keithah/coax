@@ -297,13 +297,13 @@ class RouteTests(_MediaTokenCase):
         from app.server import Handler
         handler = mock.Mock(media_token="signed", query={})
         handler._cut_hub.return_value = self.hub
-        handler._send_raw.side_effect = lambda *args: self.assertFalse(self.cut.ads.has_segment(7))
+        handler._send_raw.side_effect = lambda *args: self.assertNotIn(7, self.cut.ads.segments)
         Handler.h_stream_live_segment(handler, "u1", "7")
         handler._send_raw.assert_called_once_with(200, b"SEG7", "video/mp2t")
-        self.assertFalse(self.cut.ads.has_segment(7))
+        self.assertNotIn(7, self.cut.ads.segments)
         handler.query["ads"] = "1"
         Handler.h_stream_live_segment(handler, "u1", "7")
-        self.assertTrue(self.cut.ads.has_segment(7))
+        self.assertIn(7, self.cut.ads.segments)
 
     def test_cut_marks_without_dates(self):
         with remote():
@@ -312,7 +312,7 @@ class RouteTests(_MediaTokenCase):
             self.assertNotIn("#EXT-X-PROGRAM-DATE-TIME:", variant)
             path = next(line for line in variant.splitlines() if line.startswith("live/7.ts?ads=marks&t="))
             self.assertEqual(self.get("/stream/u1/" + path), (200, "SEG7"))
-            self.assertTrue(wait_for(lambda: self.cut.ads.has_segment(7)))
+            self.assertTrue(wait_for(lambda: 7 in self.cut.ads.segments))
 
     def test_a_signed_player_opts_in_to_dates(self):
         with remote():

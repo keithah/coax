@@ -3039,7 +3039,7 @@ class HlsServingTests(unittest.TestCase):
         pending = h.hls_timeline(second, {})
         pending.sent(51, tables() + picture(104, more=adbreaks.admarks._sei("a", 2)))
         resumed = h.hls_timeline(second, state)
-        self.assertTrue(resumed.has_segment(51))
+        self.assertIn(51, resumed.segments)
         self.assertEqual(resumed.window([[50, 4], [51, 4]], dated=True), dates)
         self.assertEqual([ad["start"] for ad in resumed.during(105, pts=True)], [100, 104])
         fresh = h.hls_timeline(second, {"store_id": "different", "t": 20})
