@@ -472,16 +472,32 @@ function dvrAdminEditorCurrent(c) {
   return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
 }
 function replaceDvrSection(el, html) {
-  const refresh = el.querySelector("[data-dvradmin-refresh]:focus");
+  // The user may have moved on since pressing Refresh. Capture focus at each redraw.
+  const active = el.querySelector(":focus");
+  const file = el.querySelector('[data-dvrf="file"]');
   el.innerHTML = html;
-  if (refresh) el.querySelector("[data-dvradmin-refresh]")?.focus({ preventScroll: true });
+  if (file?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(file);
+  // Client rows and editor fields have their own restoration after the disclosure opens.
+  if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
+  let next;
+  if (active.matches("[data-dvrclientq]")) {
+    next = el.querySelector("[data-dvrclientq]");
+    if (next) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+  } else if (active === file) {
+    next = el.querySelector('[data-dvrf="file"]');
+  } else if (active.matches("[data-dvract]")) {
+    next = [...el.querySelectorAll("[data-dvract]")].find((button) =>
+      ["dvract", "action", "name"].every((key) => button.dataset[key] === active.dataset[key]));
+  } else if (active.matches("a[download]")) {
+    next = [...el.querySelectorAll("a[download]")].find((link) => link.href === active.href);
+  } else if (active.matches("summary")) {
+    next = el.querySelector("summary");
+  }
+  (next || el.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
 }
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
-  if (!el) return;
-  const selected = el.querySelector('[data-dvrf="file"]');
-  replaceDvrSection(el, dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError));
-  if (selected?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(selected);
+  if (el) replaceDvrSection(el, dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError));
 }
 function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);

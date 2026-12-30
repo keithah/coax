@@ -130,10 +130,10 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page = browser.new_page(viewport={"width": width, "height": 844})
                     page.set_default_timeout(6000)
                     page.route("**/*", fixture)
-                    names = iter(["Two", "Updated", "Refreshed"])
+                    names = iter(["Two", "Updated", "Refreshed", "Refreshing"])
                     page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={
                         "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": next(names)}]}))
-                    backups = iter(["first", "second"])
+                    backups = iter(["first", "second", "third"])
                     page.route("**/api/dvr/backups?*", lambda route: route.fulfill(
                         json={"backups": [{"name": next(backups)}]}))
                     page.goto("http://coax.test/")
@@ -160,12 +160,30 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     second.get_by_text("Refreshed", exact=True).wait_for()
                     self.assertTrue(refresh.evaluate("button => button === document.activeElement"))
                     self.assertEqual(alias.input_value(), "Unsaved")
+                    # Move into search before the pending response replaces the card.
+                    refresh.evaluate("""button => {
+                        button.click();
+                        const input = document.querySelector("#dvrAdminClientSearch");
+                        input.focus();
+                        input.value = "Ref";
+                        input.dispatchEvent(new Event("input", {bubbles: true}));
+                        input.setSelectionRange(1, 2);
+                    }""")
+                    second.get_by_text("Refreshing", exact=True).wait_for()
+                    search = page.locator("#dvrAdminClientSearch")
+                    self.assertEqual(search.evaluate("s => [s === document.activeElement, s.value, s.selectionStart, s.selectionEnd]"),
+                                     [True, "Ref", 1, 2])
                     picker = page.locator('#dvrAdminBackups input[type=file]')
                     picker.set_input_files({"name": "chosen.db", "mimeType": "application/octet-stream", "buffer": b"qa"})
                     page.click('[data-dvradmin-refresh="backups"]')
                     page.locator("#dvrAdminBackups").get_by_text("second", exact=True).wait_for()
                     self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
                     self.assertEqual(page.locator('[data-dvradmin-refresh="backups"]:focus').count(), 1)
+                    picker.focus()
+                    page.locator('[data-dvradmin-refresh="backups"]').evaluate("button => button.click()")
+                    page.locator("#dvrAdminBackups").get_by_text("third", exact=True).wait_for()
+                    self.assertTrue(picker.evaluate("input => input === document.activeElement"))
+                    self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
                     page.route("**/api/dvr/frames?*", lambda route: route.fulfill(json={"count": 42}))
                     page.route("**/api/dvr/trash?*", lambda route: route.fulfill(json=[{"name": "Archived show"}]))
                     for section, text in (("maintenance", "42 frames detected"), ("trash", "Archived show")):
@@ -173,6 +191,12 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                         button.press("Enter")
                         page.get_by_text(text).first.wait_for()
                         self.assertTrue(button.evaluate("el => el === document.activeElement"))
+                    page.route("**/api/dvr/frames?*", lambda route: route.fulfill(json={"count": 43}))
+                    action = page.locator('[data-dvract="maint"]').nth(1)
+                    action.focus()
+                    page.locator('[data-dvradmin-refresh="maintenance"]').evaluate("button => button.click()")
+                    page.get_by_text("43 frames detected").first.wait_for()
+                    self.assertTrue(action.evaluate("el => el === document.activeElement"))
                     page.close()
 
     def test_catalog_image_error_reaches_the_station_lookup(self):
