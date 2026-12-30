@@ -422,7 +422,7 @@ body.querySelector = q => ['[data-record="g2"]', '[data-record]'].includes(q) ? 
 body.innerHTML = panelHtml(findGame("g2"));
 """
 
-    def test_missing_controls_report_refusals_only_in_the_original_panel(self):
+    def test_missing_controls_and_reopened_panel_report_refusals_once(self):
         got = self.run_js(self.PANEL + """
 const messages = [];
 toast = (title, message) => messages.push(message);
@@ -439,11 +439,37 @@ const late = guide();
 openGame("g2");
 await late;
 return messages;""")
-        self.assertEqual(got, [REFUSED, REFUSED])
+        self.assertEqual(got, [REFUSED] * 3)
+
+    def test_panel_changes_send_refusals_to_toasts_until_leaving_sports(self):
+        got = self.run_js(self.PANEL + """
+const messages = [];
+toast = (title, message, kind) => messages.push([message, kind]);
+globalThis.full = true;
+modal.close();
+const input = flip("league", "l:efl", true);
+const page = setGuide("league", "l:efl", true, input);
+openGame("g2");
+await page;
+const record = modal.click({ ...sw, dataset: { on: "1" } });
+modal.close();
+await record;
+openGame("g2");
+globalThis.fetch = async () => answer(503, { error: "DVR unavailable" });
+const cancel = modal.click({ ...sw, dataset: { on: "0" } });
+openGame("g3");
+await cancel;
+const late = [modal.change(flip("league", "l:efl", true)), modal.click({ ...sw, dataset: { on: "0" } })];
+unmount();
+await Promise.all(late);
+return [input.checked, added.length, messages];""")
+        self.assertEqual(got, [False, 0, [[REFUSED, "bad"], [REFUSED, "bad"], ["DVR unavailable", "bad"]]])
 
     def test_record_refusal_follows_redraw_but_never_a_reopened_panel(self):
         got = self.run_js(self.RECORD_PANEL + """
 globalThis.full = true;
+const messages = [];
+toast = (title, message) => messages.push(message);
 button.focus();
 const pending = modal.click(button), before = button.innerHTML;
 findGame("g2").league.in_guide = !findGame("g2").league.in_guide;
@@ -457,8 +483,8 @@ hideRefused();
 const late = modal.click(button);
 openGame("g2");
 await late;
-return [...checks, added.length];""")
-        self.assertEqual(got, ["Saving...", "Saving...", "Record", True, True, 1, 1, 0])
+return [...checks, added.length, messages];""")
+        self.assertEqual(got, ["Saving...", "Saving...", "Record", True, True, 1, 1, 0, [REFUSED]])
 
     def test_record_focus_survives_refusal_and_action_changes_without_stealing_focus(self):
         got = self.run_js(self.RECORD_PANEL + """

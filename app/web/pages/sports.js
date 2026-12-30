@@ -475,7 +475,7 @@ export async function setGuide(kind, key, on, input, sessions) {
   } catch (e) {
     if (visit !== visitSeq) return false;
     if (input) input.checked = !input.checked;
-    if (input && panel === originalPanel) showRefused(input.closest(".switch, .sp-session"), e.message);
+    if (input) showRefused(input.closest(".switch, .sp-session"), e.message, originalPanel);
     return false;
   }
 }
@@ -510,9 +510,10 @@ export function hideRefused() {
 }
 const onRefusedKey = (e) => { if (e.key === "Escape") hideRefused(); };
 
-function showRefused(anchor, text) {
+function showRefused(anchor, text, originalPanel) {
+  if (panel !== originalPanel || originalPanel?.closed || !anchor?.isConnected)
+    return toastError("Could not save the change", text);
   hideRefused();
-  if (!anchor?.isConnected) return toastError("Could not save the change", text);
   refused = document.createElement("div");
   refused.className = "popover sp-refused measuring";
   refused.setAttribute("role", "alert");
@@ -772,6 +773,7 @@ export function openGame(key) {
     const b = e.target.closest("button[data-record]");
     if (!b || recording) return;
     // Native disabled drops keyboard focus. Guard the whole request even if a redraw replaces the button.
+    const visit = visitSeq;
     recording = true;
     saving(b);
     let error;
@@ -783,7 +785,7 @@ export function openGame(key) {
         button.innerHTML = label;
         button.ariaDisabled = null;
       }
-      if (error && panel === m && !m.closed) showRefused(button, error);
+      if (error && visit === visitSeq) showRefused(button, error, m);
     }
   });
 }
