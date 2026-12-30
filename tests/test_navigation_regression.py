@@ -1,27 +1,7 @@
 """Exercise page handlers with Node and small DOM stubs."""
 import unittest
 
-from tests.web_node import NODE, run_node, script_source
-
-
-def run_page(case, page, test):
-    script = """
-const assert = require("node:assert/strict");
-const document = {addEventListener() {}, removeEventListener() {}};
-const timers = [];
-const setTimeout = fn => timers.push(fn);
-const newDraft = options => ({...options}), logoHtml = () => "";
-""" + script_source("../ui.js") + """
-(async () => {
-""" + script_source(page + ".js") + "\n" + test + """
-})().then(() => console.log("finished"), error => {
-    console.error(error);
-    process.exitCode = 1;
-});
-"""
-    result = run_node(script, timeout=10)
-    # Node exits successfully with a pending promise if the event loop empties.
-    case.assertIn("finished", result.splitlines(), f"{page} test did not finish")
+from tests.web_node import NODE, run_page
 
 
 @unittest.skipUnless(NODE, "needs Node")

@@ -2,12 +2,8 @@
 
 import unittest
 
-from tests.test_navigation_regression import run_page
-
-
-from tests.test_control_labels import fixture
-from tests.web_browser import chromium
-from tests.web_node import NODE
+from tests.web_browser import chromium, fixture
+from tests.web_node import NODE, run_page
 
 
 class DialogControls(unittest.TestCase):
@@ -126,6 +122,24 @@ assert.deepEqual(await lookup("KABC"), []);
 assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
 assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 """)
+
+    def test_catalog_image_error_reaches_the_station_lookup(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.route("**/*", fixture)
+            page.route("https://images.test/missing", lambda route: route.fulfill(status=404, body=""))
+            page.route("https://images.test/station", lambda route: route.fulfill(
+                content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>'))
+            page.route("**/api/**", lambda route: route.fulfill(json={
+                "total": 1, "items": [{"provider": "test", "stream_id": "8", "tvg_id": "KXYZ.us",
+                                       "logo": "https://images.test/station"}]}))
+            page.goto("http://coax.test/")
+            page.evaluate("""async () => (await import('/pages/channels.js')).testCatalog({
+                name: "IND-KXYZ", provider: "test", stream_id: "7", logo: "https://images.test/missing"
+            })""")
+            page.wait_for_function("""() => document.querySelector('#catList .cat-row img')?.naturalWidth === 12""",
+                                   timeout=5000)
+            self.assertEqual(page.locator("#catList .cat-row img").get_attribute("src"), "https://images.test/station")
 
     def test_rendered_dialog_labels(self):
         with chromium() as browser:
