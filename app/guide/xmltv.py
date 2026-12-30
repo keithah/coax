@@ -450,7 +450,6 @@ class _LineupWriter:
         except OSError as exc:
             self.damaged = True
             self.damage_reason = _write_error(exc)
-            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id, self.damage_reason)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -750,9 +749,10 @@ def _refresh(config, sinks):
                             stage = stages[lineup_id] = _LineupWriter(folder, lineup_id)
                         except OSError as exc:
                             reason = _write_error(exc)
-                            log.warning("Could not stage guide from provider %s for lineup %s: %s", pid, lineup_id, reason)
                             if pid in lineup_providers[lineup_id]:
                                 fragment_failures[lineup_id] = f"could not stage {pid}: {reason}"
+                            else:
+                                log.warning("Could not stage guide from provider %s for lineup %s: %s", pid, lineup_id, reason)
                             continue
                         for key in keys:
                             route.setdefault(key, []).append(stage)
@@ -766,9 +766,10 @@ def _refresh(config, sinks):
                         except Exception as exc:
                             action = "stage" if stage.damaged else "copy"
                             reason = _write_error(exc)
-                            log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
                             if writer.damaged or pid in lineup_providers[lineup_id]:
                                 fragment_failures[lineup_id] = f"could not {action} {pid}: {reason}"
+                            else:
+                                log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
                 finally:
                     for stage in stages.values():
                         stage.discard()
@@ -1367,9 +1368,9 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
                 # Remembering which URL to try next time is optional. We already have the guide.
                 try:
                     fastchannels.set_plain_guide(provider, True)
-                except OSError as exc:
+                except OSError as save_error:
                     log.warning("Could not save the FastChannels guide preference for %s: %s",
-                                provider.get("id"), _write_error(exc))
+                                provider.get("id"), _write_error(save_error))
                 url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
