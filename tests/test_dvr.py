@@ -3982,8 +3982,12 @@ class SyncerTests(DvrTestCase):
             self.store.get.side_effect = OSError("unavailable")
             return cfg
 
-        with mock.patch.object(self.store, "get", side_effect=read), self.assertLogs(dvr.log, "ERROR"):
+        with (mock.patch.object(self.store, "get", side_effect=read),
+              mock.patch.object(self.syncer, "_sync") as sync,
+              self.assertLogs(dvr.log, "ERROR") as logs):
             self.syncer.sync_all()
+        self.assertIn("could not reload the config", logs.output[0])
+        sync.assert_not_called()
         self.assertEqual(self.fake.calls(), [])
 
     def test_new_event_on_a_slot_downloads_guide(self):

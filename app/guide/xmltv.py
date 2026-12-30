@@ -20,6 +20,7 @@ id cache, and any lineup that needs that provider keeps its old guide file.
 
 from contextlib import contextmanager
 import datetime
+import errno
 import gzip
 import json
 import logging
@@ -326,7 +327,7 @@ def _is_event_channel(config, ch):
 
 def _write_error(exc):
     """Describe local I/O failures without including filenames or upstream data."""
-    if isinstance(exc, OSError) and exc.errno:
+    if isinstance(exc, OSError) and isinstance(exc.errno, int) and exc.errno in errno.errorcode:
         return os.strerror(exc.errno)
     return type(exc).__name__
 
@@ -469,7 +470,7 @@ class _LineupWriter:
                 try:
                     f.close()
                 except OSError as exc:
-                    log.warning("Could not close discarded guide fragment: %s", type(exc).__name__)
+                    log.warning("Could not close discarded guide fragment: %s", _write_error(exc))
         _unlink(self.channels_path)
         _unlink(self.programmes_path)
 

@@ -539,6 +539,11 @@ class RefreshTests(XmltvTestBase):
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
 
+    def assert_disk_full_warning(self, logs, context):
+        self.assertTrue(any(context in line and os.strerror(errno.ENOSPC) in line for line in logs.output),
+                        logs.output)
+        self.assertNotIn("private path", str(logs.output))
+
     def test_stage_write_failure_does_not_fail_a_shared_provider(self):
         cfg = make_config()
         cfg["lineups"][1]["channels"].append(1)
@@ -548,12 +553,14 @@ class RefreshTests(XmltvTestBase):
             stages = [w for writers in route.values() for w in writers if w.lineup_id == "main"]
             if not stages:
                 return parse(stream, wanted, route, sink)
-            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError("disk full")):
+            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError(errno.ENOSPC, "private path")):
                 return parse(stream, wanted, route, sink)
 
         for part in ("channels", "programmes"):
             with self.subTest(part=part), mock.patch.object(xmltv, "parse_source", break_stage):
-                summary, _ = self.run_refresh(self.default_mapping(), cfg)
+                with self.assertLogs(xmltv.log, "WARNING") as logs:
+                    summary, _ = self.run_refresh(self.default_mapping(), cfg)
+                self.assert_disk_full_warning(logs, "Could not stage guide")
                 self.assertTrue(summary["providers"]["p1"]["ok"])
                 self.assertFalse(summary["lineups"]["main"]["ok"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
@@ -591,6 +598,12 @@ class RefreshTests(XmltvTestBase):
         self.assertIsNotNone(uk.find("programme[@channel='coax-5']"))
         self.assertEqual(self.leftovers(), [])
 
+    def test_write_error_ignores_invalid_error_numbers_and_private_text(self):
+        for exc in (OSError("private path"), OSError("private", "path"),
+                    OSError(2**64, "private path"), ValueError("private path")):
+            with self.subTest(exc=exc):
+                self.assertEqual(xmltv._write_error(exc), type(exc).__name__)
+
     def test_rolled_back_copy_is_optional_only_for_a_bonus_source(self):
         cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
         cfg["channels"][3]["guide"].pop("xmltv_id")
@@ -607,8 +620,7 @@ class RefreshTests(XmltvTestBase):
 
                 with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log, level="WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
-                self.assertTrue(any(os.strerror(errno.ENOSPC) in line for line in logs.output))
-                self.assertNotIn("private path", str(logs.output))
+                self.assert_disk_full_warning(logs, "Could not copy provider")
                 self.assertEqual(summary["lineups"]["main"]["ok"], optional)
                 self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
@@ -689,10 +701,12 @@ class RefreshTests(XmltvTestBase):
 
         def failed_flush():
             close()
-            raise OSError("flush failed")
+            raise OSError(errno.ENOSPC, "private path")
 
-        with mock.patch.object(main.channels, "close", side_effect=failed_flush), self.assertLogs(xmltv.log, "WARNING"):
+        with (mock.patch.object(main.channels, "close", side_effect=failed_flush),
+              self.assertLogs(xmltv.log, "WARNING") as logs):
             main.discard()
+        self.assert_disk_full_warning(logs, "Could not close discarded guide fragment")
         self.assertTrue(main.programmes.closed)
         self.assertFalse(os.path.exists(main.channels_path))
         self.assertFalse(os.path.exists(main.programmes_path))
@@ -764,12 +778,13 @@ class RefreshTests(XmltvTestBase):
         def partial(text):
             if "Second" in text:
                 write(text[:10])
-                raise OSError("disk full")
+                raise OSError(errno.ENOSPC, "private path")
             return write(text)
 
         with mock.patch.object(writer.programmes, "write", side_effect=partial) as output:
-            with self.assertLogs(xmltv.log, level="WARNING"):
+            with self.assertLogs(xmltv.log, level="WARNING") as logs:
                 gaps = xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assert_disk_full_warning(logs, "listings not added for channel")
             self.assertEqual(gaps, {"main": {"50000", "99999"}})
             self.assertEqual(output.call_count, 2)
         self.assertEqual(writer.checkpoint(), mark)
