@@ -687,6 +687,7 @@ def _refresh(config, sinks):
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
+    fragment_failures = {}   # lineup id -> safe reason a required fragment could not be created or copied
     for lineup_id in lineup_providers:
         try:
             guide.check_id(lineup_id, "lineup id")
@@ -696,12 +697,9 @@ def _refresh(config, sinks):
         try:
             writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
         except OSError as exc:
-            reason = "guide not updated: could not create guide fragments: " + _write_error(exc)
-            log.warning("Could not start XMLTV for lineup %s: %s", lineup_id, reason)
-            summary["lineups"][lineup_id] = {"ok": False, "error": reason}
+            fragment_failures[lineup_id] = "could not create guide fragments: " + _write_error(exc)
 
     failed = set()
-    fragment_failures = {}   # lineup id -> safe reason a required stage or copy failed
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -809,7 +807,9 @@ def _refresh(config, sinks):
         event_guide = events.Guide(config, espn=events.Espn(fresh=events.RESOLVE_RETRY))
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         written = {}
-        for lineup_id, writer in writers.items():
+        for lineup_id in lineup_providers:
+            if lineup_id in summary["lineups"]:  # invalid id
+                continue
             errors = [fragment_failures[lineup_id]] if lineup_id in fragment_failures else []
             for pid in sorted(lineup_providers[lineup_id] & failed):
                 reason = summary["providers"].get(pid, {}).get("error") or "not configured"
@@ -817,9 +817,11 @@ def _refresh(config, sinks):
             if errors:
                 reason = "guide not updated: " + "; ".join(errors)
                 log.warning("XMLTV for lineup %s: %s", lineup_id, reason)
-                writer.discard()
+                if lineup_id in writers:
+                    writers[lineup_id].discard()
                 summary["lineups"][lineup_id] = {"ok": False, "error": reason}
                 continue
+            writer = writers[lineup_id]
             try:
                 action = "add events"
                 _add_events(config, lineup_id, writer, event_guide)
@@ -1343,26 +1345,29 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     with _source_file("create the XMLTV download file"):
         fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     try:
-        with _source_file("write the XMLTV download"):
+        with _source_file("close the XMLTV temporary file"):
             os.close(fd)
-            if provider.get("plex"):
-                from app.guide import plexguide
+        if provider.get("plex"):
+            from app.guide import plexguide
+            with _source_file("build the Plex guide"):
                 if plexguide.build(tmp, provider, wanted, token=provider.get("plex_token") or ""):
                     # days beyond today are still to read: in the background, and the guide is rebuilt when they are in
                     plexguide.fill_later(provider, list(wanted), _plex_filled)
-            else:
-                try:
+        else:
+            try:
+                with _source_file("write the XMLTV download"):
                     download(url, tmp, __import__("app").USER_AGENT, provider)
-                except Exception as exc:
-                    plain = _fastchannels_plain(provider, url, exc)
-                    if not plain:
-                        raise
+            except Exception as exc:
+                plain = _fastchannels_plain(provider, url, exc)
+                if not plain:
+                    raise
+                with _source_file("write the plain XMLTV download"):
                     download(plain, tmp, __import__("app").USER_AGENT, provider)
-                    from app.providers import fastchannels
+                from app.providers import fastchannels
+                with _source_file("save the FastChannels guide preference"):
                     fastchannels.set_plain_guide(provider, True)
-                    url = plain
-        with _source_file("open the XMLTV index"):
-            sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
+                url = plain
+        sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
             with _source_file("read the XMLTV download"), open_source(tmp) as stream:
                 result = parse_source(stream, wanted, route, sink)

@@ -1302,7 +1302,7 @@ class Syncer:
                             # A local rewrite skips a lineup without a file until its first full refresh.
                             return None if kind == "events" else "no guide published"
                         if entry.get("ok") is False:
-                            return entry.get("error") or "kept the previous guide"
+                            return entry.get("error") or "guide not updated"
                     return None
 
                 def rebuild():

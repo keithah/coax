@@ -556,12 +556,14 @@ class LiveRestartTest(unittest.TestCase):
         # in its summary instead of raising; _sync must keep the lineup owed.
         def failing(cfg):
             self.refreshes.append(cfg)
-            return {"providers": {}, "lineups": {"main": {"ok": False, "error": "kept the previous guide"}},
+            return {"providers": {}, "lineups": {"main": {"ok": False, "error": "no space"}},
                     "finished_at": ""}
         self.syncer.xmltv_refresh = failing
         self.cfg["channels"][0]["name"] = "One HD"
-        with self.assertLogs("coax.livetv", level="WARNING"):
+        with self.assertLogs("coax.livetv", level="WARNING") as logs:
             self.syncer.sync_all()
+        self.assertIn("main failed: no space", str(logs.output))
+        self.assertNotIn("previous guide", str(logs.output))
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
         self.assertIn("main", self.syncer._owed)
         # Healthy refresh again: the owed retry provisions whole and clears the debt.
@@ -574,10 +576,12 @@ class LiveRestartTest(unittest.TestCase):
     def test_add_summary_failure_keeps_lineup_owed(self):
         # F-B in add(): a summary reporting this lineup not rebuilt keeps it owed.
         self.syncer.xmltv_refresh = lambda cfg: {
-            "lineups": {"main": {"ok": False, "error": "kept the previous guide"}}, "finished_at": ""}
-        with self.assertLogs("coax.livetv", level="WARNING"):
+            "lineups": {"main": {"ok": False, "error": "no space"}}, "finished_at": ""}
+        with self.assertLogs("coax.livetv", level="WARNING") as logs:
             answer = self.syncer.add("main")
         self.assertTrue(answer["created"])
+        self.assertIn("main failed: no space", str(logs.output))
+        self.assertNotIn("previous guide", str(logs.output))
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
         self.assertIn("main", self.syncer._owed)
         self.syncer.xmltv_refresh = lambda cfg: {"lineups": {"main": {"ok": True}}, "finished_at": ""}

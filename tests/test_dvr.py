@@ -3902,6 +3902,7 @@ class SyncerTests(DvrTestCase):
         self.assertEqual(self.syncer.events_refresh.call_count, 1)
         self.assertEqual(self.syncer.xmltv_refresh.call_count, 1)
         self.assertFalse(self.syncer.last_result("middle")["ok"])
+        self.assertIn("guide not updated", str(self.syncer.last_result("middle")))
         self.assertTrue(self.syncer.last_result("last")["ok"])
         self.assertIn(("PUT", "/dvr/lineups/X-coaxlast"), self.fake.calls())
 

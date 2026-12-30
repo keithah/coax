@@ -720,8 +720,7 @@ class LiveSyncer:
                 elif _xmltv_summary_failed(refreshed.get("summary"), lineup_id):
                     refresh_failed = True
                     entry = _summary_entry(refreshed.get("summary"), lineup_id) or {}
-                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
-                                "previous guide: %s", self.dest, lineup_id,
+                    log.warning("%s live: XMLTV refresh before provisioning %s failed: %s", self.dest, lineup_id,
                                 entry.get("error") or "not rebuilt")
                 else:
                     refresh_failed = False
@@ -900,8 +899,7 @@ class LiveSyncer:
                 if _xmltv_summary_failed(summary, lineup_id):
                     refresh_failed = True
                     entry = _summary_entry(summary, lineup_id) or {}
-                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
-                                "previous guide: %s", self.dest, lineup_id,
+                    log.warning("%s live: XMLTV refresh before provisioning %s failed: %s", self.dest, lineup_id,
                                 entry.get("error") or "not rebuilt")
                     self._owed.add(lineup_id)
             # Capture the inputs the connector is about to apply, not the config after the

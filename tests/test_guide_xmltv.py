@@ -573,7 +573,9 @@ class RefreshTests(XmltvTestBase):
             with self.subTest(fail=fail):
                 with mock.patch.object(xmltv, "_LineupWriter", start), self.assertLogs(xmltv.log, "WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
-                self.assert_disk_full_warning(logs, "Could not start" if fail == "destination" else "Could not stage guide from provider " + ("p1" if fail == "required" else "fc"))
+                context = {"destination": "create guide fragments", "required": "stage guide from provider p1",
+                           "bonus": "stage guide from provider fc"}
+                self.assert_disk_full_warning(logs, context[fail])
                 result = summary["lineups"]["main"]
                 self.assertEqual(result["ok"], fail == "bonus")
                 if fail != "bonus":
@@ -730,6 +732,26 @@ class RefreshTests(XmltvTestBase):
                 self.assertNotIn("private", str((result, logs.output)))
                 self.assertNotIn("kept the previous", str((result, logs.output)))
                 self.assertEqual(self.leftovers(), [])
+
+    def test_destination_failure_keeps_missing_provider_diagnostic(self):
+        cfg = make_config()
+        cfg["channels"][0]["guide"]["xmltv_provider"] = "removed"
+        with mock.patch.object(xmltv, "_LineupWriter", side_effect=OSError(errno.ENOSPC, "private")):
+            summary, _ = self.run_refresh(self.default_mapping(), cfg)
+        message = summary["lineups"]["main"]["error"]
+        self.assertIn("create guide fragments", message)
+        self.assertIn("removed: not configured", message)
+        self.assertNotIn("private", message)
+
+    def test_plex_write_failure_names_the_guide_build(self):
+        cfg = make_config()
+        cfg["providers"][0]["plex"] = {"lineup": "a"}
+        with mock.patch("app.guide.plexguide.build", side_effect=OSError(errno.ENOSPC, "private")):
+            summary, _ = self.run_refresh(self.default_mapping(), cfg)
+        self.assertIn("build the Plex guide", summary["providers"]["p1"]["error"])
+        self.assertNotIn("private", str(summary))
+        self.assertTrue(summary["lineups"]["uk"]["ok"])
+        self.assertEqual(self.leftovers(), [])
 
     def test_copy_and_missing_source_failures_are_both_reported(self):
         cfg = make_config()
@@ -1149,6 +1171,10 @@ class RefreshTests(XmltvTestBase):
         self.assertEqual(xmltv.provider_xmltv_url(fc), "http://fc.test/epg.xml")
         # Another error is not a reason to read the plain guide.
         fastchannels.set_plain_guide(fc, False)
+        with mock.patch.object(fastchannels, "set_plain_guide", side_effect=OSError(errno.ENOSPC, "private")):
+            summary, _ = self.run_refresh(mapping, config)
+        self.assertIn("save the FastChannels guide preference", summary["providers"]["fc"]["error"])
+        self.assertNotIn("private", str(summary))
         mapping["http://fc.test" + fastchannels.GUIDE + "/epg.xml"] = OSError("connection refused")
         summary, fake = self.run_refresh(mapping, config)
         self.assertFalse(summary["providers"]["fc"]["ok"], summary)
