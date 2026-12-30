@@ -271,6 +271,20 @@ class PictureClockTests(unittest.TestCase):
                             + picture(0.04, key=False) + picture(-0.04, key=False) + picture(2))
         self.assertEqual(clear.during(1), [{"start": -2, "end": 2, "by": "source"}])
 
+    def test_sps_ends_a_break_on_the_open_gop_intra_picture_only(self):
+        def frame(at, first):
+            p = picture(at, key=False, more=b"\0\0\1\x67abc")
+            return p.replace(b"slice", bytes([first]) + b"data")
+
+        for intra in (0xb0, 0x88):  # I slice types 2 and 7
+            clear = adbreaks.Clear()
+            clear.pictures.feed(tables() + picture(10, more=adbreaks.admarks._sei("a", 30))
+                                + frame(11, 0xc0) + frame(10.96, 0xa0))  # P then reordered B
+            p = frame(12, intra)
+            clear.pictures.feed(packet(VIDEO, p[5 + p[4]:-5]))
+            clear.pictures.feed(packet(VIDEO, p[-5:], start=False))
+            self.assertEqual(clear.during(11), [{"start": 10, "end": 12, "by": "source"}])
+
     def test_keyframe_split_before_its_slice_does_not_restart_the_clock(self):
         clear = adbreaks.Clear()
         frame = picture(12)
