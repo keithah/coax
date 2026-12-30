@@ -181,7 +181,10 @@ function goTab(id) {
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
   const top = $(".set-layout", root);
-  if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+  if (top) {
+    const inset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (top.getBoundingClientRect().top < inset) top.scrollIntoView({ block: "start" });
+  }
 }
 // Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {

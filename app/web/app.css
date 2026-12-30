@@ -1575,10 +1575,12 @@ body[data-role="manager"] [data-need="admin"] { display: none !important; }
   .gd-time select.input { height: 44px; }
   .gd-item .gd-place { margin-bottom: 6px; }
   .gd-item .gd-nn-when { flex-basis: 52px; color: var(--text-2); }
-  .gd-place + .gd-nn .gd-nn-when { color: var(--accent); }
-  .gd-place + .gd-nn .gd-nn-prog { background: var(--accent-soft); }
+  .gd-nn.on-air .gd-nn-when { color: var(--accent); }
+  .gd-nn.on-air .gd-nn-prog { background: var(--accent-soft); }
   .gd-w-main:has(.gd-w-slot:not(:empty)):not(:has([data-panel]:not([hidden]))) { position: sticky; top: 0; z-index: 2; background: var(--surface-2); }
-  .gd-w .watch-player:not(:fullscreen) { width: min(100%, 60dvh); }
+  @media (min-height: 551px) {
+    .gd-w .watch-player:not(:fullscreen) { width: min(100%, 60dvh); }
+  }
   .gd-quick { max-height: 32dvh; }
 }
 @media (max-height: 550px) and (max-width: 900px) {

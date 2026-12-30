@@ -744,7 +744,7 @@ function nowNextHtml(row, at) {
   const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
   const isNow = Math.abs(at - Date.now() / 1000) < 90;
   const when = (p) => [spanText(p), alsoText(row, p)].filter(Boolean).join(", ");
-  const line = (label, p) => `<div class="gd-nn"><span class="gd-nn-when">${esc(label)}</span>${p
+  const line = (label, p) => `<div class="gd-nn${isNow && p && p === on ? " on-air" : ""}"><span class="gd-nn-when">${esc(label)}</span>${p
     ? `<button class="gd-nn-prog" ${programAttrs(row.key, p)} aria-label="${esc(`${titleText(p)}, ${when(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(when(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
   return `<li class="gd-item">${placeHtml(row)}${on || next
@@ -1507,7 +1507,8 @@ function noRowsHtml() {
     return emptyState({ title: "Nothing found", text: "No channel, and no program in these hours, matches every word.", art: "tv", actions: other });
   }
   return filtered() ? emptyState({ title: "No channels", text: "No channel matches these filters.", art: "tv", actions: `<button class="btn" data-clear>Clear the filters</button>` })
-    : emptyState({ title: "No channels yet", text: "Channels you add, and the streams of the provider groups you pick, show up here.", art: "tv" });
+    : emptyState({ title: "No channels yet", text: "Channels you add, and the streams of the provider groups you pick, show up here.", art: "tv",
+        actions: can("manager") ? '<a class="btn btn-primary" href="#/channels">Set up channels</a>' : "" });
 }
 const loadingHtml = () => `<div class="gd-loading" aria-hidden="true">${Array.from({ length: 8 }, (_, i) => `<div><span class="skel" style="width:${110 + (i * 37) % 60}px"></span><span class="skel" style="flex:${1 + i % 3}"></span><span class="skel" style="flex:${2 + (i + 1) % 2}"></span></div>`).join("")}</div>`;
 

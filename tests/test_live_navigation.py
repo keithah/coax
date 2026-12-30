@@ -140,16 +140,24 @@ class LiveNavigation(unittest.TestCase):
             page.locator(".gd-play").first.tap()
             page.wait_for_function("window.tunes.length === 1")
             page.locator("[data-browse]").tap()
+            page.route("**/api/guide/watch?*", lambda r: r.fulfill(status=503, json={"error": "Guide offline"}), times=1)
+            page.locator('[data-tune="c:2"]').tap()
+            page.get_by_text("Guide offline").wait_for()
+            self.assertEqual(page.evaluate("window.tunes"), ["c:0"])
+            self.assertTrue(page.locator(".gd-quick").is_visible())
+            self.assertFalse(page.locator('.gd-quick[aria-busy]').count())
             page.route("**/api/guide/watch?*", lambda r: r.fulfill(json={"feeds": []}), times=1)
             page.locator('[data-tune="c:2"]').tap()
-            page.wait_for_selector(".toast.bad")
+            page.get_by_text("No feed was available. Try again.").wait_for()
             pending = []
             page.route("**/api/guide/watch?*", lambda r: pending.append(r), times=1)
             page.locator('[data-tune="c:1"]').tap()
             page.wait_for_selector('.gd-quick[aria-busy="true"]')
             page.keyboard.press("Escape")
-            with page.expect_response("**/api/guide/watch?*"):
+            with page.expect_response("**/api/guide/watch?*") as response:
                 fixture(pending.pop())
+            response.value.finished()
+            page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
             page.wait_for_function("!document.querySelector('.gd-quick').hasAttribute('aria-busy')")
             self.assertEqual(page.evaluate("window.tunes"), ["c:0"])
             self.assertTrue(page.locator('[data-feed][aria-current="true"]').is_visible())
@@ -184,6 +192,7 @@ class LiveNavigation(unittest.TestCase):
             page.route("**/*", fixture)
             page.goto("http://coax.test/")
             page.locator(".gd-play").first.tap()
+            self.assertGreater(page.locator(".watch-player").bounding_box()["width"], 200)
             page.locator('[data-do="dock"]').tap()
             close = page.locator('[data-dock="close"]')
             self.assertGreaterEqual(close.bounding_box()["y"], 0)
@@ -234,6 +243,13 @@ class LiveNavigation(unittest.TestCase):
             page.locator("input:checked").focus()
             press("ArrowRight")
             self.assertTrue(page.locator("input").last.is_checked())
+            page.evaluate("""document.body.style.cssText = "display:flex;flex-direction:column;align-items:center";
+                          document.body.insertAdjacentHTML("beforeend",
+                          '<textarea style="display:block"></textarea><button style="display:block">Done</button>')""")
+            press("ArrowDown")
+            self.assertTrue(page.locator("textarea:focus").count())
+            press("ArrowDown")
+            self.assertTrue(page.locator("button:focus").count())
 
     def test_tv_keeps_navigation_through_expiry_and_sign_out(self):
         with chromium() as browser:

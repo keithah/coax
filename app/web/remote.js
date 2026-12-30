@@ -19,9 +19,11 @@ function moveFocus(event) {
   if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(key)) return;
   // Native players, sliders and text editing keep their own keys.
   const horizontal = key === "ArrowLeft" || key === "ArrowRight";
-  if (target.closest('video, textarea, [contenteditable=true], [role=slider], input[type="radio"], input[type="range"]') ||
-      (horizontal && target.matches('input:not([type="checkbox"]), select'))) return;
   const forward = key === "ArrowDown" || key === "ArrowRight";
+  if (target.closest('video, [contenteditable=true]') ||
+      (horizontal && target.matches('input:not([type="checkbox"]), textarea, select, [role=slider]'))) return;
+  // Move out of a multiline field only at the beginning or end of its text.
+  if (target.matches("textarea") && (forward ? target.selectionEnd < target.value.length : target.selectionStart > 0)) return;
   const scope = modal || document.body;
   const controls = Array.from(scope.querySelectorAll("button, a[href], input, select, textarea, summary, [tabindex]"))
     .filter(el => el.tabIndex >= 0 && !el.matches(":disabled, [aria-disabled=true], .skip-link, #gdBox, .gd-resize") &&
@@ -34,6 +36,9 @@ function moveFocus(event) {
     const rect = target.getBoundingClientRect();
     let best = Infinity;
     for (const el of controls) {
+      // Left and Right select a radio. Up and Down leave the group without changing the value.
+      if (target.matches('input[type="radio"]') && el.matches('input[type="radio"]') &&
+          el.name === target.name && el.form === target.form) continue;
       const r = el.getBoundingClientRect();
       const dx = (r.left + r.right - rect.left - rect.right) / 2;
       const dy = (r.top + r.bottom - rect.top - rect.bottom) / 2;
