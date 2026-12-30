@@ -3047,6 +3047,23 @@ class HlsServingTests(unittest.TestCase):
         self.assertIsNot(h.hls_timeline(second, state), fresh)
         self.assertIs(second.share.ads, fresh)
 
+    def test_hls_store_restart_after_wall_clock_moves_back(self):
+        h, _ = make(hls_config([("fc", "x")]))
+        self.addCleanup(h.shutdown)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        legacy = {"store_id": "legacy", "t": 1000}
+        old = {"store_id": "old", "t": 900, "store_mono": 10}
+        original = h.hls_timeline(session, legacy)
+        previous = h.hls_timeline(session, old)
+        self.assertIsNot(previous, original)
+        self.assertIs(session.share.ads, previous)
+        fresh = h.hls_timeline(session, {"store_id": "new", "t": 800, "store_mono": 20})
+        self.assertIsNot(fresh, previous)
+        for late in (old, legacy):
+            self.assertIsNot(h.hls_timeline(session, late), fresh)
+            self.assertIs(session.share.ads, fresh)
+        self.assertEqual(session.share.store_id, "new")
+
     def test_late_hls_reads_leave_the_closed_sessions_window_for_a_retune(self):
         h, _ = make(hls_config([("fc", "x")]))
         self.addCleanup(h.shutdown)

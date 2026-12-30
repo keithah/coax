@@ -323,9 +323,11 @@ class StoreTests(unittest.TestCase):
 
         ns = restart()
         ns["store_seg"](104, 6.0, b"A", "main")
-        ns["save"]()
+        with mock.patch("time.monotonic", return_value=123.5):
+            ns["save"]()
         with open(state) as f:
             saved = json.load(f)
+        self.assertEqual(saved["store_mono"], 123.5)
         self.assertTrue(saved["store_id"])
         self.assertEqual(saved["store_id"], ns["store_id"][0])
         warm = restart()

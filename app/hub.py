@@ -2604,9 +2604,15 @@ class Hub:
         with self._lock:
             if not store_id:
                 return shared.ads
-            if at < shared.store_at or session.closed:
+            # Once the engine writes monotonic stamps, only delayed legacy reads can lack one.
+            stamp = state.get("store_mono")
+            if shared.store_mono is None:
+                stale = stamp is None and at < shared.store_at
+            else:
+                stale = stamp is None or stamp < shared.store_mono
+            if stale or session.closed:
                 return shared.ads if shared.store_id == store_id else adbreaks.Clear()
-            shared.store_at = at
+            shared.store_at, shared.store_mono = at, stamp
             if shared.store_id != store_id:
                 saved = self._hls_ads.pop(session.uuid, None)
                 if saved and time.monotonic() - saved[0] < 60 and saved[1:3] == (session.instance, store_id):
