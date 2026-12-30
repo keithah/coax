@@ -471,16 +471,21 @@ function dvrAdminEditorCurrent(c) {
   if (!cid || cid !== dvrAdminOpenCid) return "";
   return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
 }
+function replaceDvrSection(el, html) {
+  const refresh = el.querySelector("[data-dvradmin-refresh]:focus");
+  el.innerHTML = html;
+  if (refresh) el.querySelector("[data-dvradmin-refresh]")?.focus({ preventScroll: true });
+}
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
   if (!el) return;
   const selected = el.querySelector('[data-dvrf="file"]');
-  el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
+  replaceDvrSection(el, dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError));
   if (selected?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(selected);
 }
 function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
-  if (el) el.innerHTML = dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError);
+  if (el) replaceDvrSection(el, dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError));
 }
 function replaceDvrClients(el, html) {
   // Both the loading and settings draws replace the disclosure and the focused row.
@@ -490,7 +495,7 @@ function replaceDvrClients(el, html) {
   // Search results and read errors temporarily remove the disclosure.
   if (previous) dvrAdminAwayOpen = previous.open;
   const focused = el.querySelector("[data-dvrclient]:focus")?.dataset.dvrclient;
-  el.innerHTML = html;
+  replaceDvrSection(el, html);
   const away = el.querySelector("details");
   // Reveal an editor entering this group, but respect a collapse around the same editor.
   const editor = editorId(away);
@@ -510,7 +515,7 @@ function drawDvrAdminClientList() {
 }
 function drawDvrAdminTrash() {
   const el = $("#dvrAdminTrash", root);
-  if (el) el.innerHTML = dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError);
+  if (el) replaceDvrSection(el, dvrAdminTrashHtml(dvrAdminTrash, dvrAdminTrashError));
 }
 async function loadDvrAdminBackups() {
   const mine = root, turn = ++dvrAdminTurns.backups;

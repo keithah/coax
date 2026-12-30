@@ -16,7 +16,7 @@ The XMLTV export includes season and episode numbers from Gracenote. Guide group
 
 A provider can also declare a station but supply no programmes. The final XMLTV fill checks the current DVR index for Gracenote airings of the same station. Existing programmes win. If an optional source fails, its missing declarations become eligible again when a later source refresh restores them.
 
-Run `python3 -m unittest tests.test_dvr tests.test_guide_xmltv tests.test_guide_dvr tests.test_guide_browse`. Compare each M3U, including its HLS split, with its HDHomeRun listing. Parse every programme reference. Check for empty declarations, duplicate numbers and guide refreshes still pending after Sync now.
+Run `python3 -m unittest tests.test_dvr tests.test_live tests.test_guide_index tests.test_guide_xmltv tests.test_guide_dvr tests.test_guide_browse`. Compare each M3U, including its HLS split, with its HDHomeRun listing. Parse every programme reference. Check for empty declarations, duplicate numbers and guide refreshes still pending after Sync now.
 
 ## Web navigation, accessibility and Sports
 

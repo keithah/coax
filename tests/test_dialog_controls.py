@@ -130,7 +130,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page = browser.new_page(viewport={"width": width, "height": 844})
                     page.set_default_timeout(6000)
                     page.route("**/*", fixture)
-                    names = iter(["Two", "Updated"])
+                    names = iter(["Two", "Updated", "Refreshed"])
                     page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={
                         "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": next(names)}]}))
                     backups = iter(["first", "second"])
@@ -155,11 +155,24 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     second.get_by_text("Updated", exact=True).wait_for()
                     self.assertEqual(alias.input_value(), "Unsaved")
                     self.assertTrue(alias.evaluate("input => input === document.activeElement"))
+                    refresh = page.locator('[data-dvradmin-refresh="clients"]')
+                    refresh.press("Enter")
+                    second.get_by_text("Refreshed", exact=True).wait_for()
+                    self.assertTrue(refresh.evaluate("button => button === document.activeElement"))
+                    self.assertEqual(alias.input_value(), "Unsaved")
                     picker = page.locator('#dvrAdminBackups input[type=file]')
                     picker.set_input_files({"name": "chosen.db", "mimeType": "application/octet-stream", "buffer": b"qa"})
                     page.click('[data-dvradmin-refresh="backups"]')
                     page.locator("#dvrAdminBackups").get_by_text("second", exact=True).wait_for()
                     self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
+                    self.assertEqual(page.locator('[data-dvradmin-refresh="backups"]:focus').count(), 1)
+                    page.route("**/api/dvr/frames?*", lambda route: route.fulfill(json={"count": 42}))
+                    page.route("**/api/dvr/trash?*", lambda route: route.fulfill(json=[{"name": "Archived show"}]))
+                    for section, text in (("maintenance", "42 frames detected"), ("trash", "Archived show")):
+                        button = page.locator(f'[data-dvradmin-refresh="{section}"]')
+                        button.press("Enter")
+                        page.get_by_text(text).first.wait_for()
+                        self.assertTrue(button.evaluate("el => el === document.activeElement"))
                     page.close()
 
     def test_catalog_image_error_reaches_the_station_lookup(self):

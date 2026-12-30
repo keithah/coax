@@ -1899,7 +1899,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
@@ -2038,7 +2038,7 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   dvrAdminClients = CLIENTS;
   let details, focused, rows;
   els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : focused,
+    querySelector: (sel) => sel === "details" ? details : sel === "[data-dvrclient]:focus" ? focused : null,
     querySelectorAll: () => rows,
     set innerHTML(html) {
       focused = null;
