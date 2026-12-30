@@ -992,11 +992,16 @@ for (const [which, method] of [["day", "sportsDay"], ["search", "sportsSearch"],
   checks.push(bodyHtml().includes("Saved settings may be out of date."));
   api[method] = read;
   const before = asked.length;
-  await Promise.all([onClick({target: button}), onClick({target: button})]);
+  const body = { contains: () => false, querySelectorAll: () => [] };
+  root = { querySelector: q => q === "#spBody" ? body : null };
+  const pending = onClick({target: button});
+  checks.push(body.innerHTML?.includes('data-retry' + which + '="1" aria-disabled="true">Retrying...') || false);
+  await Promise.all([pending, onClick({target: button})]);
+  root = null;
   checks.push(asked.length === before + 1 && !bodyHtml().includes("offline") && !settingsStale());
 }
 return checks;""")
-        self.assertEqual(got, [True] * 12)
+        self.assertEqual(got, [True] * 15)
 
     def test_browse_failure_retry_and_navigation(self):
         got = self.run_js("""

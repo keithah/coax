@@ -102,7 +102,7 @@ function onClick(e) {
   else if (d.retryfocus && st.focus?.error && !st.focus.refreshing) return loadFocus(st.focus);
   else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport);
   else if (d.retryday && st.error && !st.error.pending) return loadDay(st.error.date, st.error.sport);
-  else if (d.retrysearch && st.found?.error) return search(st.q, st.found.refresh);
+  else if (d.retrysearch && st.found?.error && !st.found.pending) return search(st.q, st.found.refresh);
   else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
 }
 
@@ -275,7 +275,11 @@ async function loadFocus({ kind, key, data: previous = null, error: failed }) {
 // Teams and leagues are searched on the server; only the newest answer is drawn.
 export async function search(text, refresh = false) {
   const visit = visitSeq, n = ++asks;
-  if (st.q !== text || st.found?.error) st.found = null;
+  if (st.q !== text) st.found = null;
+  else if (st.found?.error) {
+    st.found.pending = true;
+    draw();
+  }
   st.q = text;
   let ans = null;
   if (text) {
@@ -916,7 +920,7 @@ function node(id, name, summary, kids, attrs = "", cls = "") {
 // league or cup > its games, then its clubs (fetched when opened; an event with no teams, a WWE show or a golf
 // tournament, is a game here too), each club opening in place to its games in every competition. A name opens it alone.
 export function browseHtml(b) {
-  const failure = st.browseError ? retryHtml("browse", st.browseError) : "";
+  const failure = st.browseError ? retryHtml("browse", st.browseError, st.browsePending) : "";
   if (!b) return failure || '<p class="faint small sp-pad">Loading...</p>';
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
@@ -994,7 +998,7 @@ export function focusHtml(f) {
 // Search results under the box: leagues (open Browse at the league), then teams (open the team's games).
 export function resultsHtml(f) {
   if (!f) return '<p class="faint small sp-pad">Searching...</p>';
-  if (f.error) return retryHtml("search", f.error);
+  if (f.error) return retryHtml("search", f.error, f.pending);
   const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${favHtml("league", l, "")}${count(l.games)}${guideSwitch("league", l.key, l.in_guide, "")}</div>`).join("");
   const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "), "")).join("");
   if (!ls && !ts) return '<p class="faint small sp-pad">No team or league matches.</p>';
