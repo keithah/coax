@@ -104,7 +104,7 @@ function onClick(e) {
   else if (d.retryfocus && st.focus?.error && !st.focus.refreshing) return loadFocus(st.focus);
   else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport, false, true);
   else if (d.retryday && st.error && !st.error.pending) return loadDay(st.error.date, st.error.sport);
-  else if (d.retrysearch && st.found?.error && !st.found.pending) return search(st.q, st.found.refresh);
+  else if (d.retrysearch && st.found?.error && !st.found.pending) return search(st.q, st.found.refresh, true);
   else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
 }
 
@@ -186,7 +186,7 @@ async function loadDay(date, sport, refresh = false) {
   if (refresh) st.dayInvalid = true;
   if (st.error) st.error.pending = true;
   st.picking = date && st.day && date !== st.day.date ? date : null;
-  if (st.picking || st.error) draw();   // show the picked date or retry progress while waiting
+  if (!refresh && (st.picking || st.error)) draw();   // show the picked date or retry progress while waiting
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== dayAsks) return;      // a later day (or another mount) owns the view
   st.picking = null;
@@ -203,7 +203,7 @@ async function loadDay(date, sport, refresh = false) {
     if (st.view === "schedule" && st.day) st.sport = st.day.sport;
     st.error = { date, sport, stale, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
   }
-  draw();
+  if (!refresh) draw();
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
   if (day && st.view === "browse" && !st.browse && !st.browsePending && !st.browseError) await loadBrowse(st.sport);
 }
@@ -232,7 +232,7 @@ async function loadBrowse(sport, refresh = false, retry = false) {
   } else {
     st.browse = st.browseError = null;
   }
-  if (st.view === "browse") draw();
+  if (!refresh && st.view === "browse") draw();
 }
 
 export const pickDay = (date) => loadDay(date, st.sport);
@@ -270,10 +270,10 @@ export async function openFocus(kind, key) {
 }
 
 // Each retry or refresh supersedes the previous read. Keep any games already shown during a refresh.
-async function loadFocus({ kind, key, data: previous = null, error: failed }) {
+async function loadFocus({ kind, key, data: previous = null, error: failed }, refresh = false) {
   const visit = visitSeq, focus = { kind, key, data: previous, refreshing: !!failed, error: failed };
   st.focus = focus;
-  if (!previous || failed) draw();
+  if (!refresh && (!previous || failed)) draw();
   let data = null, error = null;
   try { data = await (kind === "league" ? api.sportsLeague(key) : api.sportsTeam(key)); } catch (e) { error = e.message; }
   if (visit !== visitSeq || st.focus !== focus) return;     // another address since
@@ -285,16 +285,16 @@ async function loadFocus({ kind, key, data: previous = null, error: failed }) {
   } else focus.error = previous
     ? refreshError(`this ${kind}`, error)
     : error || `Could not load this ${kind}.`;
-  draw();
+  if (!refresh) draw();
 }
 
 // Teams and leagues are searched on the server; only the newest answer is drawn.
-export async function search(text, refresh = false) {
+export async function search(text, refresh = false, retry = false) {
   const visit = visitSeq, n = ++asks;
   if (st.q !== text) st.found = null;
   else if (st.found?.error) {
     st.found.pending = true;
-    draw();
+    if (!refresh || retry) draw();
   }
   st.q = text;
   let ans = null;
@@ -305,7 +305,7 @@ export async function search(text, refresh = false) {
     if (visit !== visitSeq || n !== asks) return;
   }
   st.found = ans;
-  draw();
+  if (!refresh || retry) draw();
 }
 
 // A save started in an earlier visit has landed. Nothing of its answer is drawn, but the visit showing now may have
@@ -557,6 +557,7 @@ function showRefused(anchor, text, originalPanel) {
 }
 
 // After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
+// Refresh reads leave drawing to reload so an early answer cannot reset a just-saved switch.
 let reloadAsks = 0;
 async function reload() {
   const visit = visitSeq, day = st.day, n = ++reloadAsks;
@@ -568,7 +569,7 @@ async function reload() {
   await Promise.all([
     day ? loadDay(st.picking || day.date, st.view === "schedule" ? st.sport : day.sport, true) : null,
     st.q ? search(st.q, true) : null,
-    st.focus ? loadFocus(st.focus) : null,
+    st.focus ? loadFocus(st.focus, true) : null,
     st.view === "browse" ? loadBrowse(st.sport, true) : null,
   ]);
   if (visit !== visitSeq || n !== reloadAsks) return;

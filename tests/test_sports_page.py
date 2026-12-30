@@ -1050,6 +1050,32 @@ return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !
         !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")
         self.assertEqual(got, [True] * 5)
 
+    def test_saved_switch_waits_for_the_visible_view_before_redrawing(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); await search("sunder");
+const pending = [], draws = [];
+draw = () => draws.push(st.view);
+api.sportsBrowse = () => new Promise(resolve => pending.push(resolve));
+api.sportsTeam = () => new Promise(resolve => pending.push(resolve));
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const browse = setGuide("league", "l:efl", true);
+await tick();
+const result = [draws.splice(0)];
+pending.shift()(st.browse); await browse;
+result.push(draws.splice(0));
+const team = ROUTES["GET /api/sports/team?key=t%3Alee"];
+const opening = openFocus("team", "t:lee");
+pending.shift()(team); await opening;
+draws.length = 0;
+const focus = setGuide("team", "t:lee", true);
+await tick();
+result.push(draws.splice(0));
+await showView("schedule");
+result.push(draws.splice(0));
+pending.shift()({...team, in_guide: true}); await focus;
+return [...result, st.view, st.focus];""")
+        self.assertEqual(got, [[], ["browse"], [], ["schedule"], "schedule", None])
+
     def test_browse_refresh_survives_schedule_and_focus_but_newer_data_wins(self):
         got = self.run_js("""
 await pickDay(); await showView("browse");
