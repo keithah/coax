@@ -573,7 +573,7 @@ class RefreshTests(XmltvTestBase):
             with self.subTest(fail=fail):
                 with mock.patch.object(xmltv, "_LineupWriter", start), self.assertLogs(xmltv.log, "WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
-                self.assert_disk_full_warning(logs, "Could not start" if fail == "destination" else "Could not stage")
+                self.assert_disk_full_warning(logs, "Could not start" if fail == "destination" else "Could not stage guide from provider " + ("p1" if fail == "required" else "fc"))
                 result = summary["lineups"]["main"]
                 self.assertEqual(result["ok"], fail == "bonus")
                 if fail != "bonus":
@@ -684,8 +684,44 @@ class RefreshTests(XmltvTestBase):
                 self.assertIsNone(ET.parse(xmltv.guide_path("main")).find("channel"))
                 self.assertEqual(self.leftovers(), [])
 
+    def test_download_guards_keep_the_reason_in_the_lineup_error(self):
+        cfg = make_config()
+        cfg["providers"] = cfg["providers"][:1]
+        cfg["lineups"] = cfg["lineups"][:1]
+        for limit, end, reason in ((2, 0, "larger than 2 bytes"), (100, 901, "took too long")):
+            with (self.subTest(reason=reason), mock.patch("requests.get") as get,
+                  mock.patch.object(xmltv, "time", wraps=time) as clock,
+                  mock.patch.object(xmltv, "DOWNLOAD_LIMIT", limit)):
+                get.return_value.__enter__.return_value.iter_content.return_value = [b"<tv/>"]
+                clock.monotonic.side_effect = [0, end]
+                summary = xmltv.refresh(cfg)
+                self.assertIn(reason, summary["providers"]["p1"]["error"])
+                self.assertIn(reason, summary["lineups"]["main"]["error"])
+                self.assertEqual(self.leftovers(), [])
+
+    def test_missing_provider_is_reported_alongside_other_failures(self):
+        cfg = make_config()
+        cfg["channels"][0]["guide"]["xmltv_provider"] = "removed"
+        mapping = self.default_mapping()
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                if broken:
+                    mapping["http://p1.test/xmltv"] = b"<tv>"
+                summary, _ = self.run_refresh(mapping, cfg)
+                message = summary["lineups"]["main"]["error"]
+                self.assertIn("removed: not configured", message)
+                self.assertEqual("p1: no element found" in message, broken)
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+
     def test_provider_errors_reach_the_lineup_without_private_paths_or_xml(self):
+        import requests
+        response = requests.Response()
+        response.status_code = 503
+        corrupt = bytearray(gzip.compress(b"<tv/>"))
+        corrupt[-8] ^= 1  # corrupt the CRC
         for failure, reason in ((OSError(errno.ENOSPC, "private", "/private/path"), os.strerror(errno.ENOSPC)),
+                                (requests.HTTPError("private", response=response), "HTTP 503"),
+                                (bytes(corrupt), "invalid or truncated compressed XMLTV guide"),
                                 (b"<tv>\n<private></tv>", "mismatched tag at line 2")):
             with self.subTest(reason=reason), self.assertLogs(xmltv.log) as logs:
                 summary, _ = self.run_refresh(self.default_mapping() | {"http://p1.test/xmltv": failure})
@@ -1327,6 +1363,7 @@ class EventChannelTests(XmltvTestBase):
                 self.assertLogs("coax.guide.xmltv", "WARNING") as logs:
             summary = xmltv.refresh_events(config)
         self.assertIn("could not add games: RuntimeError", summary["lineups"]["main"]["error"])
+        self.assertIn("_rewrite_events:", str(logs.output))
         self.assertNotIn("boom", str((summary, logs.output)))
         self.assertFalse(summary["lineups"]["main"]["ok"])
         self.assertEqual(self.read(), before)

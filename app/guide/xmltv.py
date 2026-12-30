@@ -29,9 +29,11 @@ import re
 import shutil
 import tempfile
 import threading
+import traceback
 import time
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
+import zlib
 
 from app import guide
 
@@ -78,10 +80,6 @@ def provider_xmltv_url(provider):
         return (provider.get("xmltv_url") or "").strip()
 
 
-class _DownloadLimit(OSError):
-    """A local size or duration limit stopped the download."""
-
-
 def download(url, dest_path, user_agent=None, provider=None):
     """Stream `url` into `dest_path`. Raises on HTTP or network errors.
 
@@ -111,9 +109,9 @@ def download(url, dest_path, user_agent=None, provider=None):
                 if chunk:
                     size += len(chunk)
                     if size > DOWNLOAD_LIMIT:
-                        raise _DownloadLimit("guide download is larger than %d bytes; refusing it" % DOWNLOAD_LIMIT)
+                        raise OSError("guide download is larger than %d bytes; refusing it" % DOWNLOAD_LIMIT)
                     if time.monotonic() > deadline:
-                        raise _DownloadLimit("guide download took too long (overall deadline exceeded)")
+                        raise OSError("guide download took too long (overall deadline exceeded)")
                     f.write(chunk)
 
 
@@ -330,6 +328,10 @@ def _is_event_channel(config, ch):
 # Streaming parse
 # ----------------------------------------------------------------------
 
+class _GameRewriteError(Exception):
+    """A game entry could not be built during the strict events rewrite."""
+
+
 class _NotXmltv(ValueError):
     """The guide root is missing or has the wrong element name."""
 
@@ -340,6 +342,8 @@ class _DamagedFragment(OSError):
 
 def _write_error(exc):
     """Describe local I/O failures without including filenames or upstream data."""
+    if isinstance(exc, _GameRewriteError):
+        return "could not add games: " + _write_error(exc.__cause__)
     if isinstance(exc, (_DamagedFragment, _NotXmltv)):
         return str(exc)  # Our own messages, with no text from the file.
     if isinstance(exc, ET.ParseError):
@@ -728,7 +732,7 @@ def _refresh(config, sinks):
                             stage = stages[lineup_id] = _LineupWriter(folder, lineup_id)
                         except OSError as exc:
                             reason = _write_error(exc)
-                            log.warning("Could not stage guide for lineup %s: %s", lineup_id, reason)
+                            log.warning("Could not stage guide from provider %s for lineup %s: %s", pid, lineup_id, reason)
                             if pid in lineup_providers[lineup_id]:
                                 fragment_failures[lineup_id] = f"could not stage {pid}: {reason}"
                             continue
@@ -764,8 +768,11 @@ def _refresh(config, sinks):
             except Exception as e:   # one provider never stops the others
                 from app.guide import index
                 # Requests exceptions also inherit OSError. Keep their safe HTTP status.
-                if (isinstance(e, (OSError, ET.ParseError)) and not isinstance(e, _DownloadLimit)
-                        and type(e).__module__.split(".")[0] not in ("requests", "urllib3", "http")):
+                if isinstance(e, (gzip.BadGzipFile, EOFError, zlib.error)):
+                    result["error"] = "invalid or truncated compressed XMLTV guide"
+                elif isinstance(e, ET.ParseError) or (
+                        isinstance(e, OSError) and not index.is_http_error(e)
+                        and (e.errno is not None or e.filename is not None or e.filename2 is not None)):
                     result["error"] = _write_error(e)
                 else:
                     result["error"] = index.error_text(e)
@@ -1255,7 +1262,10 @@ def refresh_events(config):
                 summary["lineups"][lineup_id] = {"ok": True, "programmes": _rewrite_events(config, lineup_id, path)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
                 reason = "kept the previous guide; could not rewrite events: " + _write_error(e)
-                log.warning("XMLTV events for lineup %s: %s", lineup_id, reason)
+                cause = e.__cause__ if isinstance(e, _GameRewriteError) else e
+                # A traceback with the exception text or source lines can expose guide data.
+                frames = [f"{frame.f_code.co_name}:{line}" for frame, line in traceback.walk_tb(cause.__traceback__)]
+                log.warning("XMLTV events for lineup %s: %s (%s)", lineup_id, reason, " > ".join(frames))
                 summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": reason}
         return summary
 
@@ -1301,7 +1311,7 @@ def _rewrite_events(config, lineup_id, path):
         try:
             _add_games(config, lineup_id, writer, strict=True)
         except Exception as exc:
-            raise _DamagedFragment("could not add games: " + _write_error(exc)) from exc
+            raise _GameRewriteError() from exc
         writer.finish(path)
         return writer.programme_count
     finally:
