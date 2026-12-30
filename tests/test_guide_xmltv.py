@@ -539,7 +539,7 @@ class RefreshTests(XmltvTestBase):
         mark = main.checkpoint()
         with self.assertRaises(xmltv._DamagedFragment) as caught:
             main.absorb(stage)
-        self.assertIn("lineup", xmltv._write_error(caught.exception))
+        self.assertIn("lineup", xmltv._safe_error(caught.exception))
         self.assertEqual(main.checkpoint(), mark)
         with self.assertRaises(xmltv._DamagedFragment):
             main.finish(xmltv.guide_path("main"))
@@ -958,7 +958,7 @@ class RefreshTests(XmltvTestBase):
         for exc in (OSError("private path"), OSError("private", "path"),
                     OSError(2**64, "private path"), ValueError("private path")):
             with self.subTest(exc=exc):
-                self.assertEqual(xmltv._write_error(exc), type(exc).__name__)
+                self.assertEqual(xmltv._safe_error(exc), type(exc).__name__)
 
     def test_rolled_back_copy_is_optional_only_for_a_bonus_source(self):
         cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
