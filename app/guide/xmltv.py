@@ -449,7 +449,7 @@ class _LineupWriter:
                 self.listed.add(coax_id)
         except OSError as exc:
             self.damaged = True
-            self.damage_reason = "incomplete guide fragment from staging: " + _write_error(exc)
+            self.damage_reason = _write_error(exc)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.

@@ -909,9 +909,9 @@ class RefreshTests(XmltvTestBase):
                 if number == errno.ENOSPC:
                     self.assert_disk_full_warning(logs, "could not stage p1")
                 else:
-                    self.assertIn("incomplete guide fragment from staging: OSError", "\n".join(logs.output))
+                    self.assertIn("could not stage p1: OSError", "\n".join(logs.output))
                     self.assertNotIn("private path", str(logs.output))
-                self.assertEqual(sum("incomplete guide fragment" in line for line in logs.output), 1)
+                self.assertEqual(sum("could not stage p1" in line for line in logs.output), 1)
                 self.assertIn("stage p1", summary["lineups"]["main"]["error"])
                 if number == errno.ENOSPC:
                     self.assertIn(os.strerror(number), summary["lineups"]["main"]["error"])
