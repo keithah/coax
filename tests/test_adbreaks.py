@@ -248,6 +248,16 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
                                                {"start": 2.04, "end": 5.04, "by": "source"}])
 
+    def test_evicted_clocks_still_count_toward_hls_dates(self):
+        clear = adbreaks.Clear()
+        clear.dates[1] = NOON
+        data = tables()
+        for start in (60, 50, 40, 30, 20, 10):
+            data += picture(start) + picture(start + 1, key=False)
+        clear.sent(1, data + picture(0, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual([part[0] for part in clear.segments[1]], [2, 3, 4, 5, 6])
+        self.assertEqual(clear.during(0, NOON), [{"start": 6, "end": 9, "by": "source"}])
+
     def test_reordered_frames_set_the_duration_before_an_hls_restart(self):
         clear = adbreaks.Clear()
         clear.window([[1, 6]], dated=True)

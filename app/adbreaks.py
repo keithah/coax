@@ -130,6 +130,7 @@ class Pictures:
         self.rest = b""
         self.events = collections.deque(maxlen=2000)
         self.previous = collections.deque(maxlen=4)
+        self.evicted_duration = 0.0
         self.failed = False
 
     def feed(self, chunk):
@@ -196,6 +197,9 @@ class Pictures:
     def _archive(self):
         # A player may still be displaying buffered pictures from before a switch.
         if self.first is not None:
+            if len(self.previous) == self.previous.maxlen:
+                # Retained pictures still start this far into the HLS segment.
+                self.evicted_duration += self.previous[0][-1]
             self.previous.append((time.monotonic(), self.first, self.last, self.events, self._length()))
             self.events = collections.deque(maxlen=2000)
             self.first = self.last = self.frame = self.prior = None
@@ -208,7 +212,7 @@ class Pictures:
 
     def parts(self):
         """Each timestamp run in one segment, with its offset from the program date."""
-        offset = 0.0
+        offset = self.evicted_duration
         for _, first, _, events, length in self.previous:
             yield offset, first, events, length
             offset += length
