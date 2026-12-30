@@ -1361,7 +1361,7 @@ body.watch-only .shell { padding-left: 0; }
 .sp-sport-name .num { margin-left: auto; }
 .sp-pin { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 7px; background: none; color: var(--text-3); cursor: pointer; }
 .sp-pin svg { width: 15px; height: 15px; }
-.sp-pin:hover { color: var(--text); }
+.sp-pin:enabled:hover { color: var(--text); }
 .sp-pin[aria-pressed="true"] { color: var(--accent); }
 .sp-pin[aria-pressed="true"] svg { fill: currentColor; }
 .sp-view { min-width: 0; }
@@ -1385,6 +1385,11 @@ body.watch-only .shell { padding-left: 0; }
 .sp-switch input:checked ~ span:last-child { color: var(--ok); }
 .sp-sessions { display: flex; flex-wrap: wrap; gap: 6px 16px; flex-basis: 100%; font-size: 13px; color: var(--text-2); }
 .sp-session { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.sp-switch:has(input:disabled), .sp-session:has(input:disabled), .sp-sessions .check input:disabled, .sp-pin:disabled { cursor: not-allowed; }
+.sp-switch input:disabled ~ span:last-child, .sp-session:has(input:disabled), .sp-pin:disabled { color: var(--text-2); }
+.sp-switch input:disabled + .track, .sp-sessions .check input:disabled, .sp-pin:disabled { background: var(--surface-3); border: 1px dashed var(--text-3); }
+.sp-switch input:disabled + .track::after { background: var(--text-3); }
+.sp-sessions .check input:disabled:checked::after { border-color: var(--text-2); }
 .sp-node > .sp-head:has(.sp-sessions) { flex-wrap: wrap; }
 .sp-node > .sp-head .sp-sessions { padding-left: 22px; }
 .sp-follow .sp-sessions { padding-bottom: 6px; }
