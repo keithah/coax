@@ -1,5 +1,6 @@
 """Tests for app.channels_dvr against a fake Channels DVR server on localhost."""
 
+import errno
 import io
 import json
 import os as _os
@@ -2900,6 +2901,19 @@ class AddTests(DvrTestCase):
         self.assertFalse(result["ok"])
         self.assertIn("boom", result["error"])
         self.assertEqual(syncer.baseline["cable"]["m3u"], before_m3u)   # unchanged: retried next pass
+
+    def test_raised_refresh_preserves_disk_reason_without_private_path(self):
+        refresh = mock.Mock(side_effect=OSError(errno.ENOSPC, "private detail", "/private/path"))
+        syncer = dvr.Syncer(self.store, start=False, xmltv_refresh=refresh)
+        syncer.add("cable", {"guide": "xmltv"})
+        self.store.update(lambda c: next(l for l in c["lineups"] if l["id"] == "cable")["channels"].append(2))
+        with self.assertLogs("coax.dvr", "WARNING") as logs:
+            syncer.sync_all(tick=True)
+        result = syncer.last_result("cable")
+        self.assertFalse(result["ok"])
+        for text in (result["error"], str(logs.output)):
+            self.assertIn("XMLTV full refresh failed: " + os.strerror(errno.ENOSPC), text)
+            self.assertNotIn("private", text)
 
     def test_add_guide_download_failure_is_not_marked_synced(self):
         # Round 47: a DvrError from the guide download on Add propagates (source already saved);

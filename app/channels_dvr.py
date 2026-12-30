@@ -1290,11 +1290,14 @@ class Syncer:
                         try:
                             rebuilt[kind] = refresh(cfg)
                         except Exception as exc:  # noqa: BLE001
-                            log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
+                            from app.guide import xmltv
+                            reason = f"XMLTV {kind} refresh failed: {xmltv.safe_error(exc)}"
+                            log.warning("%s before the DVR guide download", reason)
                             rebuilt[kind] = False
+                            rebuilt[kind + "_error"] = reason
                     summary = rebuilt[kind]
                     if summary is False:
-                        return "XMLTV refresh failed"
+                        return rebuilt.get(kind + "_error", "XMLTV refresh failed")
                     lineups = summary.get("lineups") if isinstance(summary, dict) else None
                     if isinstance(lineups, dict):
                         entry = lineups.get(lineup_id)

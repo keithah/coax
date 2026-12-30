@@ -425,7 +425,8 @@ class LiveSyncerTest(unittest.TestCase):
         self.syncer.xmltv_refresh = boom
         with self.assertLogs("coax.livetv", level="WARNING") as logs:
             answer = self.syncer.add("main")
-        self.assertTrue(any("refresh boom" in line for line in logs.output), logs.output)
+        self.assertIn("RuntimeError", str(logs.output))
+        self.assertNotIn("refresh boom", str(logs.output))
         self.assertTrue(answer["created"])
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
         self.assertIn("main", self.syncer._owed)
@@ -552,7 +553,7 @@ class LiveRestartTest(unittest.TestCase):
         self.assertEqual(second_fake.provisions(), [])
 
     def test_summary_failure_keeps_lineup_owed(self):
-        # F-B: xmltv.refresh keeps the previous guide and reports the lineup ok=False
+        # F-B: xmltv.refresh leaves any existing guide unchanged and reports the lineup ok=False
         # in its summary instead of raising; _sync must keep the lineup owed.
         def failing(cfg):
             self.refreshes.append(cfg)
@@ -686,8 +687,10 @@ class LiveRestartTest(unittest.TestCase):
         self.syncer.xmltv_refresh = boom
         self.cfg["channels"][0]["name"] = "One HD"
         self.cfg["channels"][1]["name"] = "Two HD"
-        with self.assertLogs("coax.livetv", level="WARNING"):
+        with self.assertLogs("coax.livetv", level="WARNING") as logs:
             self.syncer.sync_all()
+        self.assertIn("RuntimeError", str(logs.output))
+        self.assertNotIn("refresh boom", str(logs.output))
         self.assertEqual(self.syncer._owed, {"main", "kids"})
         self.syncer.xmltv_refresh = lambda cfg: {
             "lineups": {"main": {"ok": True}, "kids": {"ok": True}}, "finished_at": ""}

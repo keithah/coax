@@ -340,10 +340,10 @@ class _DamagedFragment(OSError):
     """A previous write failed. Never copy the partial guide."""
 
 
-def _safe_error(exc):
+def safe_error(exc):
     """Describe guide failures without exposing filenames, addresses or source text."""
     if isinstance(exc, _GameRewriteError):
-        return "could not add games: " + _safe_error(exc.__cause__)
+        return "could not add games: " + safe_error(exc.__cause__)
     if isinstance(exc, (_DamagedFragment, _NotXmltv)):
         return str(exc)  # Our own messages, with no text from the file.
     if isinstance(exc, ET.ParseError):
@@ -375,7 +375,7 @@ def _source_file(action):
         if (index.is_http_error(exc) or isinstance(exc, gzip.BadGzipFile)
                 or (exc.errno is None and exc.filename is None and exc.filename2 is None)):
             raise
-        raise OSError(f"could not {action}: {_safe_error(exc)}") from exc
+        raise OSError(f"could not {action}: {safe_error(exc)}") from exc
 
 
 class _LineupWriter:
@@ -449,7 +449,7 @@ class _LineupWriter:
                 self.listed.add(coax_id)
         except OSError as exc:
             self.damaged = True
-            self.damage_reason = _safe_error(exc)
+            self.damage_reason = safe_error(exc)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -517,7 +517,7 @@ class _LineupWriter:
                     self.programmes.write(line)
                     self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
-            reason = _safe_error(exc)
+            reason = safe_error(exc)
             if self.damaged:
                 self.damage_reason = "could not recover the partial lineup fill: " + reason
             log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
@@ -532,7 +532,7 @@ class _LineupWriter:
                 try:
                     f.close()
                 except OSError as exc:
-                    log.warning("Could not close discarded guide fragment: %s", _safe_error(exc))
+                    log.warning("Could not close discarded guide fragment: %s", safe_error(exc))
         _unlink(self.channels_path)
         _unlink(self.programmes_path)
 
@@ -703,7 +703,7 @@ def _refresh(config, sinks):
         try:
             writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
         except OSError as exc:
-            fragment_failures[lineup_id] = "could not create guide fragments: " + _safe_error(exc)
+            fragment_failures[lineup_id] = "could not create guide fragments: " + safe_error(exc)
 
     failed = set()
     try:
@@ -755,7 +755,7 @@ def _refresh(config, sinks):
                         try:
                             stage = stages[lineup_id] = _LineupWriter(folder, lineup_id)
                         except OSError as exc:
-                            fragment_failed(lineup_id, pid, "stage", _safe_error(exc))
+                            fragment_failed(lineup_id, pid, "stage", safe_error(exc))
                             continue
                         for key in keys:
                             route.setdefault(key, []).append(stage)
@@ -775,7 +775,7 @@ def _refresh(config, sinks):
                             writer.absorb(stage)
                         except Exception as exc:
                             action = "stage" if stage.damaged else "copy"
-                            fragment_failed(lineup_id, pid, action, _safe_error(exc))
+                            fragment_failed(lineup_id, pid, action, safe_error(exc))
                 finally:
                     for stage in stages.values():
                         stage.discard()
@@ -796,7 +796,7 @@ def _refresh(config, sinks):
                 if isinstance(e, (gzip.BadGzipFile, EOFError, zlib.error)):
                     result["error"] = "invalid or truncated compressed XMLTV guide"
                 elif isinstance(e, ET.ParseError):
-                    result["error"] = _safe_error(e)
+                    result["error"] = safe_error(e)
                 else:
                     result["error"] = index.error_text(e)
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
@@ -835,7 +835,7 @@ def _refresh(config, sinks):
                 action = "add games"
                 _add_games(config, lineup_id, writer)
             except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
-                reason = f"guide not updated: could not {action}: {_safe_error(e)}"
+                reason = f"guide not updated: could not {action}: {safe_error(e)}"
                 log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
                 writer.discard()
                 summary["lineups"][lineup_id] = {"ok": False, "error": reason}
@@ -859,7 +859,7 @@ def _refresh(config, sinks):
                         "ok": True, "error": "", "channels": writer.channel_count,
                         "programmes": writer.programme_count}
                 except Exception as e:
-                    reason = "guide not updated: could not publish XMLTV: " + _safe_error(e)
+                    reason = "guide not updated: could not publish XMLTV: " + safe_error(e)
                     log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
                     summary["lineups"][lineup_id] = {"ok": False, "error": reason}
     finally:
@@ -1079,7 +1079,7 @@ def _fill_empty_stations(config, writers):
 
 def _log_skipped(kind, lineup_id, exc):
     """A failed optional entry must not expose the guide text or an address."""
-    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, _safe_error(exc), _error_trace(exc))
+    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, safe_error(exc), _error_trace(exc))
 
 
 def _add_events(config, lineup_id, writer, event_guide=None):
@@ -1286,7 +1286,7 @@ def refresh_events(config):
             try:
                 summary["lineups"][lineup_id] = {"ok": True, "programmes": _rewrite_events(config, lineup_id, path)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
-                reason = "guide not updated: could not rewrite events: " + _safe_error(e)
+                reason = "guide not updated: could not rewrite events: " + safe_error(e)
                 cause = e.__cause__ if isinstance(e, _GameRewriteError) else e
                 log.warning("XMLTV events for lineup %s: %s (%s)", lineup_id, reason, _error_trace(cause))
                 summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": reason}
@@ -1381,7 +1381,7 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
                     fastchannels.set_plain_guide(provider, True)
                 except OSError as save_error:
                     log.warning("Could not save the FastChannels guide preference for %s: %s",
-                                provider.get("id"), _safe_error(save_error))
+                                provider.get("id"), safe_error(save_error))
                 url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
