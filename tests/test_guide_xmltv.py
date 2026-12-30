@@ -272,7 +272,8 @@ class RefreshTests(XmltvTestBase):
         with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
             for key, station in (("a", "50000"), ("b", "50000"), ("c", "50001")):
                 out.channel(key, {"station": station, "enabled": True, "name": "BBC One"})
-                out.program(key, now - 100, now + 900, "A & B" if key != "c" else "Other", program_id="EP123")
+                out.program(key, now - 100, now + 900, "A & B" if key != "c" else "Other", program_id="EP123",
+                            subtitle="Part <1>", desc="This & that", genres=["Drama", "News"])
                 out.program(key, now + 900, now + 1800, "From XMLTV")
             out.commit()
         mapping = self.default_mapping()
@@ -286,10 +287,52 @@ class RefreshTests(XmltvTestBase):
 
         empty = b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
         self.assertEqual(titles(empty), ["A & B"])
+        programme = ET.parse(xmltv.guide_path("main")).find("programme[@channel='coax-4']")
+        self.assertEqual(programme.get("start"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now - 100)))
+        self.assertEqual(programme.get("stop"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now + 900)))
+        self.assertEqual(programme.findtext("sub-title"), "Part <1>")
+        self.assertEqual(programme.findtext("desc"), "This & that")
+        self.assertEqual([e.text for e in programme.findall("category")], ["Drama", "News"])
         self.assertEqual(titles(empty + b'<programme channel="fubo.7"><title>Own</title></programme>'), ["Own"])
         self.assertEqual(titles(b'<channel id="other"/>'), [])
         cfg["channels_dvr"]["url"] = "http://other.test"
         self.assertEqual(titles(empty), [])
+
+    def test_dvr_fill_rolls_back_partial_station_without_losing_earlier_programmes(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            out.channel("a", {"station": "50000", "enabled": True})
+            out.program("a", now, now + 900, "First", program_id="EP123")
+            out.program("a", now + 900, now + 1800, "Second", program_id="EP124")
+            out.commit()
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        xmltv._add_channel(writer, 4, cfg["channels"][3])
+        writer.programmes.write('<programme channel="coax-1"><title>Earlier</title></programme>')
+        writer.programme_count = 1
+        mark = writer.checkpoint()
+        write = writer.programmes.write
+
+        def partial(text):
+            if "Second" in text:
+                write(text[:10])
+                raise OSError("disk full")
+            return write(text)
+
+        with mock.patch.object(writer.programmes, "write", side_effect=partial) as output:
+            with self.assertLogs(xmltv.log, level="WARNING"):
+                xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assertEqual(output.call_count, 2)
+        self.assertEqual(writer.checkpoint(), mark)
+        self.assertEqual(writer.listed, {4})
+        self.assertNotIn(4, writer.covered)
+        writer.finish(xmltv.guide_path("main"))
+        root = ET.parse(xmltv.guide_path("main"))
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier"])
 
     def test_fastchannels_answer_that_is_not_xml_does_not_hold_lineups_back(self):
         """A FastChannels guide answering 200 with an empty, plain-text or JSON body wrote nothing into any lineup: the
