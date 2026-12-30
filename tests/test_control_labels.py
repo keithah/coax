@@ -14,13 +14,17 @@ WEB = Path(__file__).resolve().parents[1] / "app" / "web"
 def fixture(route):
     path = urlsplit(route.request.url).path
     if path == "/":
-        return route.fulfill(content_type="text/html", body='<body data-role="admin"><main></main></body>')
+        return route.fulfill(content_type="text/html", body='<body data-role="admin"><main></main><div id="modalRoot"></div></body>')
     if path == "/app.js":
         return route.fulfill(content_type="text/javascript", body="export const refreshNetwork = () => {}, placeName = String;")
     if path.endswith(".js"):
         source = (WEB / path[1:]).read_text()
         if path == "/pages/status.js":
             source += "\nexport { eventsHtml };"
+        if path == "/pages/providers.js":
+            source += "\nexport { editModal };"
+        if path == "/pages/channels.js":
+            source += '\nexport function testGuide(){ S = freshState(); guideModal({id:1, name:"QA", streams:[]}); }'
         return route.fulfill(content_type="text/javascript", body=source)
     if path == "/api/config":
         return route.fulfill(json={

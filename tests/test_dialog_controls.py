@@ -1,14 +1,13 @@
 """Accessible names and focus targets in the provider and channel dialogs."""
 
-import re
 import shutil
 import unittest
-from pathlib import Path
 
 from tests.test_navigation_regression import run_page
 
 
-PAGES = Path(__file__).resolve().parents[1] / "app/web/pages"
+from tests.test_control_labels import fixture
+from tests.web_browser import chromium
 
 
 class DialogControls(unittest.TestCase):
@@ -116,20 +115,24 @@ assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
 assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 """)
 
-    def test_provider_line_labels(self):
-        source = (PAGES / "providers.js").read_text()
-        lines = source.split("const drawLines = () => {")[1].split("syncType();")[0]
-        fields = re.findall(r'(<label.*?</label>)(<input [^>]*data-f="([^"]+)"[^>]*>)', lines)
-        self.assertEqual(len(fields), 9)
-        for label, control, key in fields:
-            with self.subTest(key=key):
-                target = 'fLine-${i}-' + key
-                self.assertIn(f'for="{target}"', label)
-                self.assertIn(f'id="{target}"', control)
-
-    def test_xmltv_source_name(self):
-        source = (PAGES / "channels.js").read_text()
-        self.assertRegex(source, r'<select [^>]*id="xmSrc"[^>]*aria-label="XMLTV source"')
+    def test_rendered_dialog_labels(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.route("**/*", fixture)
+            for kind, count in (("xtream", 10), ("m3u", 8)):
+                page.goto("http://coax.test/")
+                page.evaluate("""async type => {
+                    const {editModal} = await import('/pages/providers.js');
+                    editModal({name:"QA", type, lines:[{}, {}]});
+                }""", kind)
+                fields = page.locator("#fLines input[data-f]")
+                self.assertEqual(fields.count(), count)
+                self.assertTrue(fields.evaluate_all("""fields => fields.every(el =>
+                    el.id && el.labels.length === 1 && el.labels[0].textContent.trim() &&
+                    document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)"""))
+            page.goto("http://coax.test/")
+            page.evaluate("async () => (await import('/pages/channels.js')).testGuide()")
+            self.assertEqual(page.locator("#xmSrc").get_attribute("aria-label"), "XMLTV source")
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_catalog_row_is_the_only_interactive_checkbox(self):
