@@ -1,0 +1,25 @@
+# Playback, guide sync and web regression checks
+
+This branch carries independent fixes for production regressions. Review or backport each area separately. Keep its tests with the change.
+
+## Playback and ad timing
+
+A buffered viewer can be on a different clock from the live engine. A retune can also replace the segment store while requests are still in flight. The shared timeline follows the viewer and the store that produced the segment. A finite HLS scan keeps all timestamp runs and separates jumps longer than the segment or ten seconds. Continuous MPEG-TS retains four previous runs to bound memory. Repeated requests reuse the timeline only while the published engine snapshot is unchanged.
+
+Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hub`. Include failed transfers, repeated timestamps, reordered pictures, late requests, shared viewers and warm restarts. Run `tests.test_quality_ffmpeg` with the image's FFmpeg to check that decoded audio and video continue across a switch.
+
+## DVR sync and XMLTV
+
+An edit during sync could publish an old guide or lose a pending refresh. Sync rechecks the current lineup and keeps track of refreshes until they succeed. A provider can also declare a station but supply no programmes. The final XMLTV fill checks the current DVR index for Gracenote airings of the same station. Existing programmes win.
+
+Run `python3 -m unittest tests.test_dvr tests.test_guide_xmltv`. Compare each M3U, including its HLS split, with its HDHomeRun listing. Parse every programme reference. Check for empty declarations, duplicate numbers and guide refreshes still pending after Sync now.
+
+## Web navigation, accessibility and Sports
+
+Delayed responses could overwrite a newer view, drop keyboard focus or leave failed actions looking available. The pages now track the active request and preserve focus through retries and redraws. Catalog rows can recover a failed station logo from a matching entry on the same provider.
+
+Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
+
+## Full regression
+
+Run `python3 -m unittest discover tests -v` with the pinned dependencies on Python 3.11 and 3.13. Use the image for FFmpeg cases and a browser-enabled environment for the rendered accessibility test. Confirm the running image revision and compare changed assets with the checkout before repeating live tests.
