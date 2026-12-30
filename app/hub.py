@@ -1349,6 +1349,10 @@ class Hub:
             name += "~%d" % int(instance)
         return os.path.join("/tmp", name + ".json")
 
+    @staticmethod
+    def _snapshot_id(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
     def loop_state(self, channel_id, instance=0):
         """That session instance's latest published state dict (its segment window lives there),
         or {} when its loop has published nothing yet: a file older than the session's engine is the last session's,
@@ -1356,6 +1360,8 @@ class Hub:
         try:
             with open(self.loop_state_path(channel_id, instance), encoding="utf-8") as f:
                 state = json.load(f)
+                if isinstance(state, dict) and state.get("store_id"):
+                    state["_snapshot"] = self._snapshot_id(os.fstat(f.fileno()))
             if not isinstance(state, dict):
                 return {}
             with self._lock:
@@ -2597,10 +2603,23 @@ class Hub:
         """The sessions whose engine runs as this channel id; with the engine's instance (it says which it is), at most one."""
         return [s for s in self._sessions if str(s.engine[0]) == str(channel_id) and instance in (None, s.engine[1])]
 
-    def hls_timeline(self, session, state):
+    def hls_timeline(self, session, state=None):
         """Only the engine knows whether it adopted the old window, including on a quick normal retune."""
-        store_id, at = state.get("store_id"), state.get("t", 0)
         shared = session.share
+        if state is None:
+            # Segment requests often follow the same playlist. The engine replaces its
+            # state atomically. Reuse the binding only while that exact file remains.
+            cached = getattr(session, "hls_snapshot", None)
+            if cached:
+                try:
+                    info = os.stat(self.loop_state_path(session.channel_id, session.instance))
+                except OSError:
+                    pass
+                else:
+                    if cached == (session.spawned_at, self._snapshot_id(info), shared.ads) and not session.closed:
+                        return cached[2]
+            state = self.loop_state(session.channel_id, session.instance)
+        store_id, at = state.get("store_id"), state.get("t", 0)
         with self._lock:
             if not store_id:
                 return shared.ads
@@ -2620,6 +2639,8 @@ class Hub:
                 elif shared.store_id is not None or saved:
                     shared.ads = adbreaks.Clear()
                 shared.store_id = store_id
+            if state.get("_snapshot"):
+                session.hls_snapshot = (session.spawned_at, state["_snapshot"], shared.ads)
             return shared.ads
 
     def hls_device(self, session, device):
