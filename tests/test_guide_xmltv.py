@@ -512,6 +512,7 @@ class RefreshTests(XmltvTestBase):
     def test_damaged_lineup_does_not_block_the_next_provider_for_another_lineup(self):
         cfg = make_config()
         cfg["lineups"][0]["channels"].append(5)   # both lineups need p2
+        cfg["lineups"][1]["channels"].append(1)   # both lineups need p1 too
         final = xmltv.guide_path("main")
         with open(final, "w") as previous:
             previous.write("<tv/>")
@@ -528,13 +529,39 @@ class RefreshTests(XmltvTestBase):
 
         with mock.patch.object(xmltv._LineupWriter, "absorb", copy):
             summary, _ = self.run_refresh(self.default_mapping(), cfg)
-        self.assertFalse(summary["providers"]["p1"]["ok"])
+        self.assertTrue(summary["providers"]["p1"]["ok"])
         self.assertTrue(summary["providers"]["p2"]["ok"])
         self.assertFalse(summary["lineups"]["main"]["ok"])
         self.assertTrue(summary["lineups"]["uk"]["ok"])
         self.assertIsNone(ET.parse(final).find("channel"))
-        self.assertIsNotNone(ET.parse(xmltv.guide_path("uk")).find("programme[@channel='coax-5']"))
+        uk = ET.parse(xmltv.guide_path("uk"))
+        self.assertIsNotNone(uk.find("programme[@channel='coax-1']"))
+        self.assertIsNotNone(uk.find("programme[@channel='coax-5']"))
         self.assertEqual(self.leftovers(), [])
+
+    def test_rolled_back_copy_is_optional_only_for_a_bonus_source(self):
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        absorb = xmltv._LineupWriter.absorb
+        for channel_id, optional in ((4, True), (1, False)):
+            with self.subTest(channel=channel_id):
+                def copy(writer, stage):
+                    if writer.lineup_id == "main" and channel_id in stage.listed:
+                        with mock.patch.object(writer.channels, "write", side_effect=OSError("disk full")):
+                            return absorb(writer, stage)
+                    return absorb(writer, stage)
+
+                with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log, level="WARNING"):
+                    summary, _ = self.run_refresh(mapping, cfg)
+                self.assertEqual(summary["lineups"]["main"]["ok"], optional)
+                self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                guide = ET.parse(xmltv.guide_path("main"))
+                self.assertIsNone(guide.find("channel[@id='coax-4']"))
+                self.assertIsNotNone(guide.find("channel[@id='coax-1']"))
+                self.assertEqual(self.leftovers(), [])
 
     def test_staged_copy_failure_requires_successful_rollback_before_publication(self):
         for failure in ("copy", "checkpoint", "rollback"):

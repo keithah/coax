@@ -608,6 +608,7 @@ def _refresh(config, sinks):
         writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
 
     failed = set()
+    copy_failures = {}   # lineup id -> source whose parsed fragments could not be copied
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -650,14 +651,21 @@ def _refresh(config, sinks):
                     for coax_id in coax_ids:
                         route[(xid, coax_id)] = [
                             stages.get(lineup_id) or stages.setdefault(lineup_id, _LineupWriter(folder, lineup_id))
-                            for lineup_id in routes.get((pid, xid, coax_id), ()) if lineup_id in writers]
+                            for lineup_id in routes.get((pid, xid, coax_id), ())
+                            if lineup_id in writers and lineup_id not in copy_failures]
                 try:
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                     for lineup_id, stage in stages.items():
-                        # A previous source may have damaged only this lineup. Other lineups
-                        # still need this provider, and the failed writer cannot publish.
-                        if not writers[lineup_id].damaged:
-                            writers[lineup_id].absorb(stage)
+                        # The source was read successfully. A local copy failure belongs to
+                        # one lineup, and a rolled-back bonus source can simply be omitted.
+                        writer = writers[lineup_id]
+                        try:
+                            writer.absorb(stage)
+                        except Exception as exc:
+                            log.warning("Could not copy provider %s into lineup %s: %s", pid, lineup_id,
+                                        type(exc).__name__)
+                            if writer.damaged or pid in lineup_providers[lineup_id]:
+                                copy_failures[lineup_id] = pid
                 finally:
                     for stage in stages.values():
                         stage.discard()
@@ -691,6 +699,11 @@ def _refresh(config, sinks):
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         written = {}
         for lineup_id, writer in writers.items():
+            if lineup_id in copy_failures:
+                writer.discard()
+                summary["lineups"][lineup_id] = {
+                    "ok": False, "error": "kept the previous guide; could not copy " + copy_failures[lineup_id]}
+                continue
             bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
