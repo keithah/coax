@@ -181,7 +181,10 @@ function goTab(id) {
   if (!changed) return;
   // Scrolled down a long section, the next one would open mid-card (or at its end): bring its top into view.
   const top = $(".set-layout", root);
-  if (top && top.getBoundingClientRect().top < 0) top.scrollIntoView({ block: "start" });
+  if (top) {
+    const inset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+    if (top.getBoundingClientRect().top < inset) top.scrollIntoView({ block: "start" });
+  }
 }
 // Read the guide status again (on mount when the Guide tab is the open one, and whenever it is shown); a failure shows in the summary card only.
 async function loadGuide() {
@@ -1095,6 +1098,8 @@ function render() {
   $(".set-rail", root).addEventListener("keydown", (e) => {
     // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    // In TV mode Up and Down select sections. Right enters the panel, Left returns to navigation.
+    if (document.body.classList.contains("tv") && ["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;

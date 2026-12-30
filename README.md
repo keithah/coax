@@ -2130,6 +2130,12 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 
 ## Guide
 
+The browser opens on *Guide*. Select **On now** to return from a different time or a search's Airings view.
+In the wide grid, the copper bar under a current program shows how much has aired. On phones, swipe the navigation row to reach more pages.
+
+TV browsers can use the remote's arrow keys and Select. On a living-room PC, open `/?tv=1` on your coax server
+for the same controls. From *Guide* in the sidebar, press Right to enter the grid. Escape returns to the sidebar.
+
 The *Guide* page answers "where is this on?" in one place. It shows three kinds of channels together:
 
 - your coax channels that are turned on
@@ -2143,7 +2149,7 @@ hid in Channels DVR stays hidden here, and so do a provider that is switched off
 lineups switched off.
 
 **Grid** lists the channels with three hours of programs. The menus at the top go to another day or time, up to two
-weeks ahead if the guide goes that far. On a narrow screen it is a list with what is on now and next. Drag the right
+weeks ahead if the guide goes that far. On a narrow screen the button reads **Now & next** and the programs appear in a list. Drag the right
 edge of the channel column to make it wider; this browser remembers the width.
 
 You can filter by source, by what Channels DVR knows (its collections and favorites), by quality and by group.
@@ -2215,9 +2221,13 @@ pick the group.
 
 ### Watching in the browser
 
+**Quick Guide** in the Watch dialog lists playable channels from the loaded guide rows. You can browse while watching.
+Select a channel to switch. **Last channel** returns to the previous channel when it is still in the list.
+Escape closes Quick Guide and keeps the player open. Escape again closes Watch.
+
 A channel or stream that can play has a play button beside its name. It opens the *Watch* dialog and plays; clicking
-a program opens the same dialog without playing. The dialog shows the channel, what is on now and the channel's
-*Feeds*, then the player. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
+a program opens the same dialog without playing. The dialog groups the player with channel details, what is on now and the
+channel’s *Feeds*. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
 
 | Row | Feeds | Where it plays from |
 | --- | --- | --- |

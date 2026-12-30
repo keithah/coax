@@ -144,7 +144,7 @@ function loadNode(row, retry) {
   if (row.dataset.fillLeague) return fillLeague(row.dataset.fillLeague, retry);
 }
 
-function draw() {
+function draw(previousDate) {
   hideRefused();
   panel?.redraw();
   if (!root) return;
@@ -152,6 +152,13 @@ function draw() {
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
   const body = $("#spBody", root);
   keepFocus(body, () => { body.innerHTML = bodyHtml(); });
+  if (previousDate && st.view === "schedule" && previousDate !== st.day.date) {
+    const view = $(".sp-view", body);
+    if (view) {
+      view.style.setProperty("--travel", st.day.date < previousDate ? "-18px" : "18px");
+      view.classList.add("sp-change");
+    }
+  }
   announceErrors(body);
   // Search opens matching leagues. Only an explicit reopen or Retry retries a failed read.
   for (const row of body.querySelectorAll(".sp-node[data-open]")) loadNode(row, false);
@@ -189,6 +196,7 @@ async function loadDay(date, sport, refresh = false) {
   if (!refresh && (st.picking || st.error)) draw();   // show the picked date or retry progress while waiting
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== dayAsks) return;      // a later day (or another mount) owns the view
+  const previousDate = st.day?.date;
   st.picking = null;
   if (day) {
     st.day = day;
@@ -203,7 +211,7 @@ async function loadDay(date, sport, refresh = false) {
     if (st.view === "schedule" && st.day) st.sport = st.day.sport;
     st.error = { date, sport, stale, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
   }
-  if (!refresh) draw();
+  if (!refresh) draw(day && previousDate);
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
   if (day && st.view === "browse" && !st.browse && !st.browsePending && !st.browseError) await loadBrowse(st.sport);
 }

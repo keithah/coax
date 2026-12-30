@@ -136,7 +136,7 @@ function save(name, href) {
 
 // What the dialog shows for the page in front of the user.
 async function here() {
-  const info = { page: location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels", browser: navigator.userAgent };
+  const info = { page: location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "guide", browser: navigator.userAgent };
   let shot = "", r;
   try {
     const [copy, slots] = copyPage();   // taken before the dialog covers the page

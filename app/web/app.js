@@ -37,10 +37,16 @@ export function setBadge(id, text) {
 
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
-  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
+  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "guide").toLowerCase();
   const page = pages().find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || pages()[0];
   document.body.classList.toggle("watch-only", page.id === "watch");
-  renderNav(page.id);
+  const nav = $("#nav");
+  if (!nav.children.length) renderNav(page.id);
+  for (const link of nav.children) {
+    if (link.hash === "#/" + page.id) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  revealNav();
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
   // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.
   // reroute() returns false when a fresh load is better (nothing unsaved), and then the page remounts as before.
@@ -58,6 +64,7 @@ async function route() {
   const turn = ++routeTurn;
   const main = $("#main");
   main.innerHTML = "";
+  const focusAtLoad = document.activeElement;
   const mod = await page.load();
   if (turn !== routeTurn) return;
   current = { id: page.id, mod };
@@ -70,8 +77,33 @@ async function route() {
   } catch (e) {
     console.error(e);
   }
-  main.focus({ preventScroll: true });
+  if (turn !== routeTurn || document.querySelector(".modal") || main.contains(document.activeElement)) return;
+  if (document.activeElement !== focusAtLoad && document.activeElement !== document.body) return;
+  if (document.body.classList.contains("tv") && page.id !== "watch") {
+    nav.querySelector("[aria-current]")?.focus();
+  } else main.focus({ preventScroll: true });
 }
+
+// Scroll only the rail. Moving the document here would lose the Guide's place.
+function revealNav() {
+  const nav = $("#nav"), link = nav.querySelector("[aria-current]");
+  if (!link || !nav.clientWidth) return;
+  if (nav.scrollWidth > nav.clientWidth) {
+    nav.scrollTo({ left: link.offsetLeft + (link.offsetWidth - nav.clientWidth) / 2,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  } else if (!matchMedia("(max-width: 900px)").matches) link.scrollIntoView({ block: "nearest" });
+}
+window.addEventListener("resize", revealNav);
+$("#nav").addEventListener("keydown", (event) => {
+  const horizontal = matchMedia("(max-width: 900px)").matches;
+  const keys = horizontal ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  if (event.altKey || event.metaKey || event.ctrlKey || !keys.includes(event.key)) return;
+  const link = event.target.closest("a");
+  const next = event.key === keys[0] ? link.previousElementSibling : link.nextElementSibling;
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+});
 
 // ---------- Theme ----------
 function applyThemeIcon() {
@@ -309,7 +341,8 @@ api.version().then((v) => {
   if (v?.version) { el.textContent = `v${v.version}`; el.title = `coax ${v.version}`; }
 }).catch(() => {});
 
-// Narrow screens: the sidebar shows icons only, so the IP pill and the version move to a bar above the page.
+// Previously on narrow screens the sidebar showed icons only, so the IP pill and the version moved to a bar above the page.
+// The horizontal navigation now shows labels and keeps that separate bar for the IP and version.
 const narrow = matchMedia("(max-width: 900px)");
 function placeMeta() {
   const pill = $("#netPill"), ver = $("#buildVer"), foot = $(".sidebar-foot"), who = $("#who");
@@ -349,7 +382,8 @@ function showWho(me) {
   who.innerHTML = `<span class="who-name" title="Signed in">${esc(me.user)}</span><button class="btn btn-ghost btn-sm" type="button" aria-label="Sign out ${esc(me.user)}" title="Sign out ${esc(me.user)}">${icon("power")}<span class="who-label">Sign out</span></button>`;
   who.querySelector("button").addEventListener("click", async () => {
     try { await api.logout(); } catch (err) { toastError("Sign out failed", err); return; }   // still signed in: stay
-    location.href = "/login.html";
+    location.href = new URLSearchParams(location.search).get("tv") === "1"
+      ? "/login.html?next=%2F%3Ftv%3D1&tv=1" : "/login.html";
   });
   document.body.append(who);
   placeMeta();

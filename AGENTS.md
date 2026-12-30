@@ -176,7 +176,7 @@ app/
                      through Channels DVR /devices, played via DVR stream.mpg; auto-provisioned id dvr-hdhr by
                      channels_dvr.sync_hdhr_provider). The order of config `providers`
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
-  web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
+  web/               index.html, app.js (shell, router, bell, IP pill), remote.js (TV arrow keys), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
                      invite.html/invite.js (accept an invite), welcome.html/welcome.js (every way to watch), applinks.js (the
                      app download addresses APPLE_APP_URL, ANDROID_APP_URL and KODI_ADDON_URL; an empty one hides its section),
@@ -1632,7 +1632,8 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   so a stale list can never add or drop a stream. A reorder never switches the playing stream: the order sets the
   main stream for the next tune and breaks ties in the score-ranked failover list (`backup_urls`). Switching stays the deliberate **Switch** button (a settled decision).
 - Layout: the sidebar is `position: fixed` (sticky moved at the end of a scroll on phones) and `.shell` pads
-  for it. At 900 px or less the sidebar is icon-only and `app.js` moves the IP pill (with the country name) and
+  for it. At 900 px or less it becomes a horizontal navigation bar with labels. On narrow screens
+  550 px high or shorter it scrolls with the page. `app.js` moves the IP pill (with the country name) and
   the version into `#mobileBar` above the page; at 600 px or less cards, rows and dialogs restack (the phone
   block at the end of the responsive rules). Avoid fixed `grid-template-columns` in inline styles: use a class
   with a phone override (`.line-row.region-row`, `.bk-row`, `.xs-row`), or rely on the rule that collapses

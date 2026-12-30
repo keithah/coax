@@ -80,7 +80,7 @@ HTTPS_PORT = 7782    # the same app over TLS for the home network, while Setting
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
-OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/remote.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
               "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
               "/api/invite/accept")
@@ -2139,8 +2139,11 @@ class Handler(BaseHTTPRequestHandler):
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
                     if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
                         path += "?code=" + code
+                    tv = path in ("/", "/index.html") and self.query.get("tv") == "1"
+                    if tv:
+                        path += "?tv=1"
                     self.send_response(302)
-                    self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
+                    self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe="") + ("&tv=1" if tv else ""))
                     self.send_header("Content-Length", "0")
                     self.send_header("Cache-Control", "no-store")
                     return self.end_headers()

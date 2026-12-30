@@ -24,7 +24,7 @@ Delayed responses could overwrite a newer view, drop keyboard focus or leave fai
 
 Use the pinned dependencies from `.github/browser-requirements.txt` with Playwright’s cached Chromium or set `COAX_TEST_CHROME` to an installed Chromium executable. Rendered tests skip when Playwright or Chromium is missing.
 
-Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
+Run `python3 -m unittest tests.test_navigation_regression tests.test_live_navigation tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
 
 ## Full regression
 

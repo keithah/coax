@@ -106,7 +106,7 @@ export const toastError = (what, err) => toast(what, err?.message || String(err)
 
 // ---------- Modals ----------
 let modalStack = [];
-export function openModal({ title, body = "", foot = "", wide = false, onClose } = {}) {
+export function openModal({ title, body = "", foot = "", wide = false, onClose, onEscape } = {}) {
   const prevFocus = document.activeElement;
   const back = document.createElement("div");
   back.className = "modal-backdrop";
@@ -121,7 +121,9 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
       m.closed = true;
       modalStack = modalStack.filter((x) => x !== m);
       back.classList.add("closing");
-      setTimeout(() => back.remove(), 160);
+      back.inert = true;
+      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) back.remove();
+      else setTimeout(() => back.remove(), 160);
       document.removeEventListener("keydown", onKey, true);
       onClose && onClose();
       // Focus the opener only if it is still in the document: a redraw while the dialog was up (the common
@@ -130,8 +132,8 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
     },
   };
   const onKey = (e) => {
-    if (modalStack[modalStack.length - 1] !== m) return;
-    if (e.key === "Escape") { e.stopPropagation(); m.close(); }
+    if (document.fullscreenElement || modalStack[modalStack.length - 1] !== m) return;
+    if (e.key === "Escape") { e.stopPropagation(); if (!onEscape?.()) m.close(); }
     if (e.key === "Tab") {
       const f = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', m.el).filter((x) => !x.disabled && x.offsetParent);
       if (!f.length) return;
@@ -146,6 +148,7 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
   $("#modalRoot").appendChild(back);
   modalStack.push(m);
   requestAnimationFrame(() => {
+    if (m.closed || modalStack.at(-1) !== m) return;
     const auto = m.el.querySelector("[autofocus]") || m.el.querySelector(".modal-body input, .modal-body select, .modal-body button");
     (auto || m.el.querySelector("[data-close]")).focus();
   });

@@ -48,8 +48,8 @@ globalThis.localStorage = { getItem: (k) => (k in stored ? stored[k] : null), se
         script = (store if store is not None else self.STORE) + """
 globalThis.document = { addEventListener() {} };
 globalThis.location = { origin: "http://coax:7780" };
-const ui = (() => { %s; return { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, cached }; })();
-const { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, cached } = ui;
+const ui = (() => { %s; return { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, logo, cached }; })();
+const { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, busy, logo, cached } = ui;
 const qs = (p) => "?" + new URLSearchParams(p);
 const routes = { watch: (p) => "/api/watch" + qs(p), watchState: (wid) => "/api/watch/" + wid, watchStop: (wid) => "/api/watch/" + wid + "/stop",
   watchM3u: (p) => "/api/watch.m3u" + qs(p) };
@@ -232,11 +232,17 @@ return out;""")
                  program(THREE + HOUR, THREE + 2 * HOUR, "Second"), program(THREE + 2 * HOUR, SIX, "Third")]
         html = self.html("nowNextHtml", row(*shows), THREE + 600)
         self.assertRegex(html, r"(?s)>Now<.*First.*>Next<.*Second")
+        self.assertEqual(html.count("gd-nn on-air"), 1)
+        pinned = self.html("nowNextHtml", row(*shows), THREE)
+        self.assertEqual(pinned.count("gd-nn on-air"), 1)
         self.assertNotIn("Over", html)
         self.assertNotIn("Third", html)
         later = self.html("nowNextHtml", row(*shows), THREE + HOUR)      # a chosen time, not the time it is
         self.assertRegex(later, r"(?s)>4:00 PM<.*Second.*>Next<.*Third")
         self.assertNotIn(">Now<", later)
+        self.assertNotIn("gd-nn on-air", later)
+        overlap = row(program(THREE, SIX, "Long"), program(THREE + 300, THREE + 500, "Short"))
+        self.assertNotIn("gd-nn on-air", self.html("nowNextHtml", overlap, THREE + 600))
         gap = self.html("nowNextHtml", row(shows[2]), THREE + 600)
         self.assertRegex(gap, r"(?s)>Now<.*Nothing listed.*>Next<.*Second")
         self.assertNotIn(">Next<", self.html("nowNextHtml", row(shows[1]), THREE + 600))
@@ -518,7 +524,7 @@ return { asked: page.map((a) => a.p), have, then: asked.length };""")
     # The real renderTime, on elements that only keep what is set.
     MENUS = """
 renderBody = () => {}; renderControls = () => {}; watchEnd = () => {}; showState = () => {}; renderAges = () => {}; drawNow = () => {};
-const els = {}; root = { querySelector: (s) => (s === ".gd-now" ? null : els[s] ??= { innerHTML: "", value: "", disabled: true }), querySelectorAll: () => [] };
+const els = {}; root = { querySelector: (s) => (s === ".gd-now" ? null : els[s] ??= { innerHTML: "", value: "", disabled: true, setAttribute(name, value) { this[name] = value; } }), querySelectorAll: () => [] };
 const menus = () => [els["#gdDay"].value, els["#gdTime"].value];
 const answer = async (start) => { asked.pop().resolve({ rows: [{}], total: 1, start, stop: start + 10800 }); await new Promise(setImmediate); };
 load(); await answer(%d);
@@ -1493,6 +1499,19 @@ return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; 
         self.assertEqual(self.run_js("return [channelWidth(100), channelWidth(999), channelWidth(250.6), channelWidth(NaN)];"),
                          [160, 480, 251, 236])
 
+    def test_overlapping_programs_end_the_first_highlight_at_the_second_start(self):
+        programs = [program(THREE, THREE + HOUR), program(THREE + HALF, SIX, "Sports")]
+        html = self.html("rowHtml", row(*programs), THREE, SIX)
+        self.assertEqual(re.findall(r'data-stop="(\d+)"', html), [str(THREE + HALF), str(SIX)])
+
+    def test_last_channel_after_an_unsuccessful_tune(self):
+        html = self.run_js("""
+S.grid = { start: %d, stop: %d, rows: %s };
+S.lastChannel = "c:1";
+return quickHtml({ key: "c:2" });
+""" % (THREE, SIX, json.dumps([row(plays=True), row(key="c:2", plays=True)])))
+        self.assertIn('Last channel</div><button data-tune="c:1"', html)
+
     def test_channel_width_read(self):
         for stored, expected in (("300", 300), ("abc", 236), ("9999", 480), (None, 236)):
             with self.subTest(stored=stored):
@@ -1500,6 +1519,7 @@ return filtersHtml() + [true, false].map((matches) => { S.narrow = { matches }; 
                 self.assertEqual(self.run_js("return readChannelWidth();", store=store), expected)
         failing = "globalThis.localStorage = { getItem() { throw new Error('denied'); } };\nconst stored = {};\n"
         self.assertEqual(self.run_js("return readChannelWidth();", store=failing), 236)
+        self.assertEqual(self.run_js("return readChannelWidth(320);", store=failing), 320)
 
     def test_channel_width_saved(self):
         got = self.run_js("""
