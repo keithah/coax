@@ -930,7 +930,7 @@ class Syncer:
                 state_changed = True
             if state_changed:
                 self._save_guide_state()   # once for the whole prune, not per lineup
-        rebuilt = []    # share each XMLTV rebuild across lineups using the same config
+        rebuilt = {}    # share each XMLTV rebuild across lineups using the same config
         refreshed_ids = None
         for lineup_id in lineups:
             with self.lock:
@@ -1273,27 +1273,28 @@ class Syncer:
                             self.baseline[lineup_id] = new
                             return None
                 if rebuilt is None:
-                    rebuilt = []
+                    rebuilt = {}
 
                 def rebuild():
-                    if lineup.get("guide") != "gracenote" and "full" not in rebuilt and (
-                            full_guide or "events" not in rebuilt):
-                        # Rebuild the lineup's XMLTV file so the DVR downloads the new guide. A full rebuild also
-                        # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
-                        rebuilt.append("full" if full_guide else "events")
+                    if lineup.get("guide") == "gracenote":
+                        return
+                    # A full refresh also writes the events. Share the work, but check each
+                    # lineup's publication before downloading its file or advancing its baseline.
+                    kind = "full" if full_guide or "full" in rebuilt else "events"
+                    if kind not in rebuilt:
                         try:
-                            summary = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                            rebuilt[kind] = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
-                            return
-                        # The refreshes report a kept old file as ok=False instead of raising: fail
-                        # the pass whole (baseline unchanged, retried) instead of downloading the
-                        # stale guide as success and never retrying the update.
-                        lineups = summary.get("lineups") if isinstance(summary, dict) else None
-                        entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
-                        if isinstance(entry, dict) and entry.get("ok") is False:
-                            raise DvrError("guide rebuild for lineup %s failed: %s"
-                                           % (lineup_id, entry.get("error") or "kept the previous guide"))
+                            rebuilt[kind] = False
+                    summary = rebuilt[kind]
+                    if summary is False:
+                        raise DvrError("XMLTV refresh failed")
+                    lineups = summary.get("lineups") if isinstance(summary, dict) else None
+                    entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
+                    if isinstance(entry, dict) and entry.get("ok") is False:
+                        raise DvrError("guide rebuild for lineup %s failed: %s"
+                                       % (lineup_id, entry.get("error") or "kept the previous guide"))
                 # The game channels that came: Channels DVR must know them before it downloads their programs.
                 was = _game_ids(old.get("games"))
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
