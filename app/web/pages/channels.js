@@ -2906,7 +2906,7 @@ async function recoverCatalogLogo(st, span, img) {
   if (S !== st || img.dataset.retried) return;
   const row = span.closest("[data-k]");
   const stream = row && st.cat.items[row.dataset.idx];
-  if (!stream || row.dataset.k !== refKey(stream)) return;
+  if (!stream || row.dataset.k !== refKey(stream) || st.cat.recoveredLogos?.has(stream)) return;
   const call = localCall(stream);
   if (!call) return;
   const matches = await stationLogos(st, stream.provider, call);
@@ -2915,6 +2915,8 @@ async function recoverCatalogLogo(st, span, img) {
     .map(item => item.logo));
   if (logos.size !== 1) return;
   const [src] = logos;
+  // Keep the replacement across selection redraws, but forget it when the catalog reloads.
+  (st.cat.recoveredLogos ??= new WeakMap()).set(stream, src);
   img.dataset.retried = "1";
   img.src = src;
   span.replaceChildren(img);
@@ -3022,7 +3024,7 @@ function renderCatalogList() {
         const k = refKey(s);
         const used = (s.channels || []).length;
         return `<div class="cat-row ${c.selected.has(k) ? "on" : ""}" data-k="${esc(k)}" data-idx="${i}" role="checkbox" aria-checked="${c.selected.has(k)}" tabindex="0">
-          ${checkHtml(c.selected.has(k), 'disabled aria-hidden="true"')}${logo(s.logo, s.name, "logo-sm")}
+          ${checkHtml(c.selected.has(k), 'disabled aria-hidden="true"')}${logo(c.recoveredLogos?.get(s) || s.logo, s.name, "logo-sm")}
           <span class="cat-main" data-pop="${esc(s.name)}" data-pop-sub="${esc(s.group || "")}"><span class="ellip cat-name">${esc(s.name)}</span><span class="ellip faint small">${esc(s.group || "")}${S.providers.length > 1 ? ` · ${esc(providerName(S.providers, s.provider))}` : ""}</span>${fcPill(s)}</span>${used ? `<span class="badge badge-ok" title="Already used by ${used} channel(s)">${icon("check", 'style="width:11px;height:11px"')}in use</span>` : ""}</div>`;
       }).join("");
     setPageBox(list.querySelector("[data-cat-all]"), c.items.filter((s) => c.selected.has(refKey(s))).length, c.items.length);
