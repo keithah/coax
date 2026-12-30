@@ -4,7 +4,7 @@ read() is the only reader of /devices/<device id>/guide: one device and one day 
 never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a read that failed or gave no program, and
 rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh, also during a read. After a
 new index it has the rows of an opened Guide page built (Browser.prepare). When an empty XMLTV station gains identified airings,
-Timer requests a full provider guide refresh once for the newly available schedules."""
+Timer requests a full guide refresh. A lineup that fails to publish retries on a later DVR read."""
 
 from contextlib import contextmanager
 import functools

@@ -2281,6 +2281,27 @@ class AddTests(DvrTestCase):
         configmod.atomic_write(self.store.path, json.dumps(cfg).encode())
         self.store.load()
 
+    def test_recording_the_hls_key_reuses_the_shared_guide(self):
+        self.split_config()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]}))
+        calls = []
+        syncer = dvr.Syncer(self.store, start=False, xmltv_refresh=calls.append)
+        for key in ("cable", "sports"):
+            syncer.add(key, {"guide": "gracenote_xmltv"})
+
+        def edit(cfg):
+            cfg["lineups"][0]["dvr"].pop("hls_key", None)
+            cfg["channels"][0]["guide"].update(mode="xmltv", xmltv_id="new.us")
+            cfg["channels"][-1]["name"] = "Updated HLS"
+
+        self.store.update(edit)
+        calls.clear()
+        syncer.sync_all()
+        self.assertTrue(syncer.last_result("sports")["ok"])
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["hls_key"], dvr.device_id("cable", "hls"))
+        self.assertEqual(len(calls), 1)
+
     def test_split_lineup_adds_both_sources(self):
         self.split_config()
         result = self.add(guide="xmltv")
