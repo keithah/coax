@@ -1034,6 +1034,24 @@ await showView("browse");
 return st.browse.countries;""")
         self.assertEqual(got, [])
 
+    def test_schedule_reload_cancels_pending_browse_until_return(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const old = st.browse;
+let release;
+api.sportsBrowse = () => new Promise(resolve => { release = resolve; });
+const refresh = reload();
+await showView("schedule");
+await reload();
+const cancelled = !st.browsePending && !st.browse;
+release(old); await refresh;
+const ignored = !st.browse;
+const fresh = { ...old, countries: [] };
+api.sportsBrowse = async () => fresh;
+await showView("browse");
+return [cancelled, ignored, st.browse === fresh];""")
+        self.assertEqual(got, [True, True, True])
+
     def test_browse_failed_refresh_superseding_retry(self):
         got = self.run_js("""
 await pickDay(); await showView("browse");

@@ -541,6 +541,7 @@ async function reload() {
   const visit = visitSeq, day = st.day, n = ++reloadAsks;
   if (st.view !== "browse") {
     browseAsks++;
+    st.browsePending = false;
     st.browse = st.browseError = null;
   }
   await Promise.all([
