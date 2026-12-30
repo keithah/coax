@@ -313,6 +313,8 @@ class DvrTestCase(unittest.TestCase):
     def setUp(self):
         self.fake = FakeDvr()
         self.tmp = tempfile.mkdtemp()
+        self.enterContext(mock.patch("app.guide.CACHE_DIR", os.path.join(self.tmp, "cache")))
+        self.enterContext(mock.patch("app.guide.xmltv.provider_xmltv_url", return_value=""))
         self.store = configmod.ConfigStore(os.path.join(self.tmp, "config.json"))
         configmod.atomic_write(self.store.path, json.dumps(make_config(self.fake.url)).encode())
         self.store.load()
@@ -3801,6 +3803,7 @@ class SyncerTests(DvrTestCase):
         self.fake.requests.clear()
         refresh = mock.Mock(side_effect=[
             {"lineups": {"cable": {"ok": True}, "sports": {"ok": False, "error": "write failed"}}},
+            {"lineups": {}},
             {"lineups": {"sports": {"ok": True}}},
         ])
         self.syncer.xmltv_refresh = refresh
@@ -3813,6 +3816,10 @@ class SyncerTests(DvrTestCase):
         self.assertNotIn(download, self.fake.calls())
         self.syncer.sync_all()
         self.assertEqual(refresh.call_count, 2)
+        self.assertIs(self.syncer.baseline["sports"], before)
+        self.assertNotIn(download, self.fake.calls())
+        self.syncer.sync_all()
+        self.assertEqual(refresh.call_count, 3)
         self.assertIn(download, self.fake.calls())
         self.assertTrue(self.syncer.last_result("sports")["ok"])
         self.assertIsNot(self.syncer.baseline["sports"], before)

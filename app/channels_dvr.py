@@ -1290,7 +1290,8 @@ class Syncer:
                     if isinstance(lineups, dict):
                         entry = lineups.get(lineup_id)
                         if not entry:
-                            return "no guide published"
+                            # A local rewrite skips a lineup without a file until its first full refresh.
+                            return None if kind == "events" else "no guide published"
                         if entry.get("ok") is False:
                             return entry.get("error") or "kept the previous guide"
                     return None
