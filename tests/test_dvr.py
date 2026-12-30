@@ -2633,9 +2633,9 @@ class AddTests(DvrTestCase):
         owed_at_force = []
         real_force = syncer2._force_guide
 
-        def capture_force(cfg):
+        def capture_force():
             owed_at_force.append(set(syncer2._owed))
-            return real_force(cfg)
+            return real_force()
 
         with mock.patch.object(dvr, "download_guide", side_effect=["", True]) as _dl, \
                 mock.patch.object(syncer2, "_force_guide", capture_force):
@@ -2673,9 +2673,9 @@ class AddTests(DvrTestCase):
         owed_at_force = []
         real_force = syncer._force_guide
 
-        def capture_force(cfg):
+        def capture_force():
             owed_at_force.append(set(syncer._owed))
-            return real_force(cfg)
+            return real_force()
 
         with mock.patch.object(syncer, "_force_guide", capture_force):
             syncer.add("cable", {"guide": "xmltv"})
@@ -3007,7 +3007,7 @@ class SyncerTests(DvrTestCase):
         pushed = []
         self.syncer.on_pushed = lambda: pushed.append(1)
         self.syncer._sync = lambda cfg, lineup_id, force=False, **_kw: {}
-        self.syncer._force_guide = lambda cfg: None
+        self.syncer._force_guide = lambda: None
         self.syncer._collections = lambda lineups: None
         self.syncer.sync_now("cable")
         self.assertEqual(pushed, [])
@@ -3465,20 +3465,21 @@ class SyncerTests(DvrTestCase):
 
     def test_pending_refresh_uses_the_current_dvr_or_waits(self):
         self.syncer.stop()
+        self.syncer.thread.join()  # The startup tuner sweep must finish before we mock config reads.
         current = self.store.get()
-        old = {"channels_dvr": {"url": "http://old.invalid"}}
+        current["channels_dvr"]["url"] = "http://new.invalid"
         off = {"channels_dvr": dict(current["channels_dvr"], enabled=False)}
         self.syncer._owed.add("cable")
         with mock.patch.object(dvr, "force_guide") as send, \
                 mock.patch.object(self.store, "get", side_effect=[OSError(), off, current]) as read:
             for _ in range(2):
-                self.syncer._force_guide(old)
+                self.syncer._force_guide()
                 send.assert_not_called()
                 self.assertEqual(self.syncer._owed, {"cable"})
-            self.syncer._force_guide(old)
+            self.syncer._force_guide()
             send.assert_called_once_with(current)
             self.assertFalse(self.syncer._owed)
-            self.syncer._force_guide(old)
+            self.syncer._force_guide()
             self.assertEqual(read.call_count, 3)
 
     def test_refused_refresh_warns_once_per_streak(self):
@@ -3488,7 +3489,7 @@ class SyncerTests(DvrTestCase):
                     self.assertLogs("coax.dvr", "DEBUG") as logs:
                 for _ in errors:
                     self.syncer._owed.add("cable")
-                    self.syncer._force_guide(self.store.get())
+                    self.syncer._force_guide()
             return [r for r in logs.records if r.levelname == "WARNING"]
         self.assertEqual(len(warnings(dvr.DvrError(""), dvr.DvrError("busy"))), 1)
         self.assertEqual(self.syncer.guide_refresh_error("cable"), "busy")
