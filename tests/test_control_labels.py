@@ -1,40 +1,72 @@
 """Keyboard access to the settings, monitoring and history pages."""
-import re
 import shutil
 import unittest
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from tests.test_navigation_regression import run_page
+from tests.web_browser import chromium
 
 
-def page(name):
-    return (Path(__file__).resolve().parents[1] / "app/web/pages" / (name + ".js")).read_text()
+WEB = Path(__file__).resolve().parents[1] / "app" / "web"
+
+
+def fixture(route):
+    path = urlsplit(route.request.url).path
+    if path == "/":
+        return route.fulfill(content_type="text/html", body='<body data-role="admin"><main></main></body>')
+    if path == "/app.js":
+        return route.fulfill(content_type="text/javascript", body="export const refreshNetwork = () => {}, placeName = String;")
+    if path.endswith(".js"):
+        source = (WEB / path[1:]).read_text()
+        if path == "/pages/status.js":
+            source += "\nexport { eventsHtml };"
+        return route.fulfill(content_type="text/javascript", body=source)
+    if path == "/api/config":
+        return route.fulfill(json={
+            "channels_dvr": {"url": "http://dvr.test"},
+            "egress": {"endpoints": [{"id": kind, "kind": kind} for kind in ("warp", "gluetun")]},
+            "providers": [{"id": "p1"}, {"id": "p2"}],
+            "gracenote": {"regions": [{"country": "USA"}, {"country": "CAN"}]},
+            "xmltv_sources": [{"name": "First"}, {"name": "Second"}],
+        })
+    if path == "/api/backups":
+        return route.fulfill(json={"backups": [{"name": "one"}, {"name": "two"}]})
+    return route.fulfill(json={})
 
 
 class ControlLabels(unittest.TestCase):
-    def test_settings_fields(self):
-        html = page("settings")
-        for field in ("bk", "eg", "egf", "xf", "rc", "rp"):
-            controls = re.findall(rf'<(?:input|select) [^>]*data-{field}="[^"]+"[^>]*>', html)
-            self.assertTrue(controls, field)
-            for control in controls:
-                if 'type="checkbox"' in control:
-                    continue  # Wrapped in switch labels.
-                with self.subTest(control=control):
-                    ident = re.search(r' id="([^"]+)"', control)
-                    self.assertIsNotNone(ident)
-                    self.assertRegex(html, rf'<label\b[^>]*\sfor="{re.escape(ident[1])}"')
-        self.assertRegex(html, r'<button\b(?=[^>]*\sdata-bkdel=)[^>]*aria-label="Delete [^"]+"')
-        self.assertRegex(html, r'<select\b(?=[^>]*\sdata-egp=)[^>]*aria-label="[^"]+"')
-
-    def test_filters(self):
-        for name, key in (("dvr", "dvrDev"), ("logs", "lLevel"), ("logs", "lSource")):
-            self.assertRegex(page(name), rf'<select\b(?=[^>]*\sid="{key}")[^>]*aria-label="[^"]+"')
-
-    def test_keyboard_scroll(self):
-        self.assertRegex(page("status"), r'<ol [^>]*tabindex="0"')
-        for name, key in (("dvr", "dvrTable"), ("logs", "log"), ("logs", "audit")):
-            self.assertRegex(page(name), rf'<div\b(?=[^>]*\sid="{key}")[^>]*tabindex="0"')
+    def test_rendered_controls(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(15000)
+            page.route("**/*", fixture)
+            for name in ("settings", "logs", "dvr", "status"):
+                page.goto("http://coax.test/")
+                page.evaluate("""async name => {
+                    const mod = await import('/pages/' + name + '.js');
+                    const main = document.querySelector('main');
+                    if (name === 'status') main.innerHTML = mod.eventsHtml({events:[{t:10, text:'Retry'}]});
+                    else await mod.mount(main);
+                }""", name)
+                if name == "settings":
+                    page.wait_for_selector("[data-bkdel]", state="attached")
+                    for field in ("bk", "eg", "egf", "xf", "rc", "rp"):
+                        inputs = page.locator(f"[data-{field}]")
+                        self.assertGreaterEqual(inputs.count(), 2, field)
+                        self.assertEqual(inputs.evaluate_all("""items => items.filter(el =>
+                            !el.labels?.length || !el.labels[0].textContent.trim() ||
+                            (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length !== 1)
+                        ).map(el => el.outerHTML)"""), [], field)
+                    for selector in ("[data-bkdel]", "[data-egp]"):
+                        labels = page.locator(selector).evaluate_all("els => els.map(e=>e.ariaLabel)")
+                        self.assertEqual(len(set(labels)), 2)
+                        self.assertTrue(all(labels))
+                for key in {"dvr": ["dvrDev"], "logs": ["lLevel", "lSource"]}.get(name, []):
+                    self.assertTrue(page.locator("#" + key).get_attribute("aria-label"))
+                for selector in {"dvr": ["#dvrTable"], "logs": ["#log", "#audit"], "status": ["ol"]}.get(name, []):
+                    self.assertEqual(page.locator(selector).get_attribute("tabindex"), "0")
+                    self.assertTrue(page.locator(selector).get_attribute("aria-label"))
 
     @unittest.skipUnless(shutil.which("node"), "needs Node")
     def test_poll_restores_open_event_list_focus(self):
