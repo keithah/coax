@@ -834,6 +834,32 @@ class RefreshTests(XmltvTestBase):
         self.assertIsNone(root.find("channel[@id='coax-4']"))
         self.assertEqual(self.leftovers(), [])
 
+    def test_skipped_event_and_game_elements_keep_other_entries_and_hide_xml(self):
+        for kind, add, entries in (("event", xmltv._add_events, "app.guide.events.entries"),
+                                   ("game", xmltv._add_games, "app.guide.xmltv.game_entries")):
+            with self.subTest(kind=kind):
+                writer = xmltv._LineupWriter(self.tmp.name, "main")
+                self.addCleanup(writer.discard)
+                channels = [ET.Element("channel", id=key) for key in ("bad", "good")]
+                programmes = [ET.Element("programme", channel=key) for key in ("bad", "good")]
+                serialize = ET.tostring
+
+                def fail(elem, **kwargs):
+                    if elem.get("id") == "bad":
+                        raise ValueError("private guide text")
+                    return serialize(elem, **kwargs)
+
+                with (mock.patch(entries, return_value=(channels, programmes)),
+                      mock.patch.object(ET, "tostring", fail), self.assertLogs(xmltv.log, "ERROR") as logs):
+                    add(make_config(), "main", writer)
+                self.assertIn(f"Skipped {kind} guide element for lineup main: ValueError", logs.output[0])
+                self.assertIn("app.guide.xmltv._add_", logs.output[0])
+                self.assertNotIn("private guide text", str(logs.output))
+                writer.finish(xmltv.guide_path("main"))
+                root = ET.parse(xmltv.guide_path("main"))
+                self.assertEqual([c.get("id") for c in root.findall("channel")], ["good"])
+                self.assertEqual([p.get("channel") for p in root.findall("programme")], ["good"])
+
     def test_full_refresh_omits_private_details_when_optional_entries_fail(self):
         with (mock.patch("app.guide.events.entries", side_effect=ValueError("private path")),
               mock.patch.object(xmltv, "game_entries", side_effect=KeyError("private path")),

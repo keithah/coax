@@ -1077,6 +1077,11 @@ def _fill_empty_stations(config, writers):
         log.warning("DVR listings not added: %s", type(exc).__name__)
 
 
+def _log_skipped(kind, lineup_id, exc):
+    """A failed optional entry must not expose the guide text or an address."""
+    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, _write_error(exc), _error_trace(exc))
+
+
 def _add_events(config, lineup_id, writer, event_guide=None):
     """Airings read from event channels' stream names (app.guide.events): channels outside an event group with
     no guide of their own or whose XMLTV id got no programs (slot and team channels are left out). A failure
@@ -1086,8 +1091,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
                                             guide=event_guide, tv_excluded=writer.tv_excluded)
     except Exception as exc:  # noqa: BLE001
-        log.error("event guide entries for lineup %s failed: %s (%s)",
-                  lineup_id, _write_error(exc), _error_trace(exc))
+        _log_skipped("event guide entries", lineup_id, exc)
         return
     # A slot or team channel is in no output (output.source_only): no <channel> and no programs for it.
     hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
@@ -1103,8 +1107,7 @@ def _add_events(config, lineup_id, writer, event_guide=None):
         try:
             text = ET.tostring(elem, encoding="unicode")
         except Exception as exc:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
-            log.error("event guide element for lineup %s could not be written; skipped: %s (%s)",
-                      lineup_id, _write_error(exc), _error_trace(exc))
+            _log_skipped("event guide element", lineup_id, exc)
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue
@@ -1235,8 +1238,7 @@ def _add_games(config, lineup_id, writer, strict=False):
     except Exception as exc:  # noqa: BLE001
         if strict:
             raise
-        log.error("game channel guide entries for lineup %s failed: %s (%s)",
-                  lineup_id, _write_error(exc), _error_trace(exc))
+        _log_skipped("game channel guide entries", lineup_id, exc)
         return
     _written_ch = _written_pr = 0
     _failed_ch = set()
@@ -1249,8 +1251,7 @@ def _add_games(config, lineup_id, writer, strict=False):
         except Exception as exc:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
             if strict:
                 raise
-            log.error("game guide element for lineup %s could not be written; skipped: %s (%s)",
-                      lineup_id, _write_error(exc), _error_trace(exc))
+            _log_skipped("game guide element", lineup_id, exc)
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue
