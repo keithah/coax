@@ -2875,29 +2875,42 @@ function renderCatalogFilters() {
 }
 // Some local affiliates have a broken image on one feed and a working one on another.
 // Only borrow artwork when the same provider identifies the exact station in its US guide.
-const catalogLogoLookups = new WeakMap();
-async function alternateCatalogLogo(stream, call) {
-  const page = normalizePage(await api.streams({ provider: stream.provider, q: call, all_groups: 1, limit: 100 }));
-  if (page.total > page.items.length) return;
-  const logos = new Set();
-  for (const item of page.items) {
-    if (item.provider !== stream.provider || item.stream_id === stream.stream_id || item.logo === stream.logo) continue;
-    const station = /^\d*([KW][A-Z]{3})\.us$/i.exec(item.tvg_id || "");
-    if (station?.[1].toUpperCase() === call && /^https?:\/\//i.test(item.logo)) logos.add(item.logo);
-  }
-  if (logos.size === 1) return [...logos][0];
+let catalogLogoQueue = Promise.resolve();
+const localCall = (stream) => !stream.tvg_id && /-([KW][A-Z]{3})$/.exec(stream.name)?.[1];
+function stationLogos(st, provider, call) {
+  const cache = st.cat.stationLogos ??= new Map();
+  const key = provider + ":" + call;
+  if (cache.has(key)) return cache.get(key);
+  // A provider's image host can go down for a whole page. Search one station at a time,
+  // and only if the current page still has a feed that needs the result.
+  const lookup = catalogLogoQueue.then(async () => {
+    if (S !== st || !st.cat.open || st.cat.loading ||
+        !st.cat.items.some(s => s.provider === provider && localCall(s) === call)) {
+      cache.delete(key);
+      return [];
+    }
+    const page = normalizePage(await api.streams({ provider, q: call, all_groups: 1, limit: 100 }));
+    if (page.total > page.items.length) return [];
+    return page.items.filter(item => item.provider === provider && /^https?:\/\//i.test(item.logo) &&
+      /^\d*([KW][A-Z]{3})\.us$/i.exec(item.tvg_id || "")?.[1].toUpperCase() === call);
+  }).catch(() => []);
+  cache.set(key, lookup);
+  catalogLogoQueue = lookup;
+  return lookup;
 }
 async function recoverCatalogLogo(st, span, img) {
   if (S !== st || img.dataset.retried) return;
   const row = span.closest("[data-k]");
   const stream = row && st.cat.items[row.dataset.idx];
-  if (!stream || row.dataset.k !== refKey(stream) || stream.tvg_id) return;
-  const call = /-([KW][A-Z]{3})$/.exec(stream.name)?.[1];
+  if (!stream || row.dataset.k !== refKey(stream)) return;
+  const call = localCall(stream);
   if (!call) return;
-  // Selection redraws the list. Share one lookup across redraws of the same result.
-  if (!catalogLogoLookups.has(stream)) catalogLogoLookups.set(stream, alternateCatalogLogo(stream, call).catch(() => null));
-  const src = await catalogLogoLookups.get(stream);
-  if (!src || S !== st || !span.isConnected || st.cat.items[row.dataset.idx] !== stream) return;
+  const matches = await stationLogos(st, stream.provider, call);
+  if (S !== st || !span.isConnected || st.cat.items[row.dataset.idx] !== stream) return;
+  const logos = new Set(matches.filter(item => item.stream_id !== stream.stream_id && item.logo !== stream.logo)
+    .map(item => item.logo));
+  if (logos.size !== 1) return;
+  const [src] = logos;
   img.dataset.retried = "1";
   img.src = src;
   span.replaceChildren(img);

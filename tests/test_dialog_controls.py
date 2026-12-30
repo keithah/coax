@@ -28,6 +28,7 @@ const row = {dataset: {idx: "0", k: refKey(stream)}};
 const span = {closest: () => row, isConnected: true, replaceChildren(img) { this.image = img; }};
 const img = {dataset: {}};
 S = freshState();
+S.cat.open = true;
 S.cat.items = [stream];
 items = [stream, other, {...other, provider: "unrelated"}, {...other, tvg_id: "KXYZ2.us"}];
 await recoverCatalogLogo(S, span, img);
@@ -39,16 +40,55 @@ await recoverCatalogLogo(S, span, img);
 assert.equal(span.image, null);
 assert.equal(requests, 1);
 items = [other, {...other, stream_id: "9", logo: "https://ambiguous.example/icon"}];
+S = freshState();
+S.cat.open = true;
 S.cat.items = [{...stream}];
 await recoverCatalogLogo(S, span, {dataset: {}});
 assert.equal(span.image, null);
 items = [other];
+S = freshState();
+S.cat.open = true;
 S.cat.items = [{...stream}];
 const pending = recoverCatalogLogo(S, span, {dataset: {}});
+await Promise.resolve();
 S = freshState();
 await pending;
 assert.equal(span.image, null);
 assert.equal(requests, 3);
+""")
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_catalog_station_lookups_share_a_queue_and_drop_old_rows(self):
+        run_page(self, "channels", """
+const normalizePage = page => page;
+const requests = [];
+let release;
+const api = {streams: async ({provider, q}) => {
+    requests.push([provider, q]);
+    if (requests.length === 1) await new Promise(resolve => {release = resolve});
+    return {items: [{provider, stream_id: "9", tvg_id: q+".us", logo: "https://img.example/"+provider}], total: 1};
+}};
+S = freshState();
+S.cat.open = true;
+function fail(i, provider, call) {
+    const stream = {provider, stream_id: String(i), name: "IND-"+call, logo: "https://broken.example/"+i};
+    S.cat.items[i] = stream;
+    const row = {dataset: {idx: i, k: refKey(stream)}};
+    const span = {closest: () => row, isConnected: true, replaceChildren(img) { this.image = img; }};
+    return recoverCatalogLogo(S, span, {dataset: {}}).then(() => span.image?.src);
+}
+const first = fail(0, "a", "KXYZ"), same = fail(1, "a", "KXYZ");
+const dropped = fail(2, "a", "WXYZ"), other = fail(3, "b", "KXYZ");
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(requests, [["a", "KXYZ"]]);
+delete S.cat.items[2];
+release();
+assert.deepEqual(await Promise.all([first, same, dropped, other]),
+    ["https://img.example/a", "https://img.example/a", undefined, "https://img.example/b"]);
+assert.equal(await fail(0, "a", "KXYZ"), "https://img.example/a");
+assert.deepEqual(requests, [["a", "KXYZ"], ["b", "KXYZ"]]);
+assert.equal(await fail(2, "a", "WXYZ"), "https://img.example/a");
+assert.equal(requests.length, 3);
 """)
 
     def test_provider_line_labels(self):

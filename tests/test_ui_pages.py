@@ -123,17 +123,18 @@ class UiPageTests(unittest.TestCase):
         listener = re.search(r'^document.addEventListener\("error".*?^}, true\);', source("../ui.js"), re.S | re.M).group(0)
         got = run("""
 const location = {origin: 'https://coax.local'};
-let onError;
+let onError, event;
+class CustomEvent { constructor(type, options) { this.type = type; Object.assign(this, options); } }
 const document = {addEventListener: (_, fn) => onError = fn};
 """ + listener + """
 const img = {tagName: "IMG", src: location.origin + "/logo?u=" + encodeURIComponent("https://host/icon?a=1&b=2"),
-             dataset: {fb: "CH"}, parentElement: {}, remove() { this.removed = true; }};
+             dataset: {fb: "CH"}, parentElement: {dispatchEvent(e) { event = e; }}, remove() { this.removed = true; }};
 onError({target: img});
-const first = [img.src, !!img.removed];
+const first = [img.src, !!img.removed, !!event];
 onError({target: img});
-console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent]));
+console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent, event.type, event.bubbles, event.detail === img]));
 """)
-        self.assertEqual(got, ["https://host/icon?a=1&b=2", False, True, "CH"])
+        self.assertEqual(got, ["https://host/icon?a=1&b=2", False, False, True, "CH", "logoerror", True, True])
 
     def test_busy_restores_focus_dropped_by_disabling(self):
         # Round 42: disabling the focused button drops focus to <body> (and a panel's
