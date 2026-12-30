@@ -676,16 +676,23 @@ def _refresh(config, sinks):
         # Fill gaps only in lineups being written. The local DVR index is the last resort.
         _add_zap2it(config, written)
         _add_plex(config, written)
-        _fill_empty_stations(config, written)
-        for lineup_id, writer in written.items():
-            try:
-                writer.finish(guide_path(lineup_id))
-                summary["lineups"][lineup_id] = {
-                    "ok": True, "error": "", "channels": writer.channel_count,
-                    "programmes": writer.programme_count}
-            except Exception as e:
-                log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
-                summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+        from app.guide import dvrguide
+        with dvrguide.xmltv_publication(config, lineup_providers) as waiting:
+            gaps = _fill_empty_stations(config, written)
+            for lineup_id, writer in written.items():
+                try:
+                    writer.finish(guide_path(lineup_id))
+                    if gaps is not None:
+                        if lineup_id in gaps:
+                            waiting[lineup_id] = gaps[lineup_id]
+                        else:
+                            waiting.pop(lineup_id, None)
+                    summary["lineups"][lineup_id] = {
+                        "ok": True, "error": "", "channels": writer.channel_count,
+                        "programmes": writer.programme_count}
+                except Exception as e:
+                    log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
+                    summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
     finally:
         for writer in writers.values():
             writer.discard()
@@ -885,9 +892,10 @@ def index_programme(p, coax_id, *, dvr_fill=False):
 def _fill_empty_stations(config, writers):
     """A guide may declare a station without giving any programs. Only fill those declarations.
     The DVR index keeps episode and movie ids only for Gracenote airings, so an XMLTV program
-    sent to the DVR can never feed back into this file."""
+    sent to the DVR can never feed back into this file. Return missing stations by lineup,
+    or None if the lookup failed and the previous gaps should be kept."""
     if not (config.get("channels_dvr") or {}).get("url"):
-        return
+        return {}
     from app.guide import dvrguide
     try:
         channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
@@ -901,7 +909,12 @@ def _fill_empty_stations(config, writers):
                 station = str(g.get("station_id") or "").strip()
                 if station and g.get("mode") == "gracenote" and not _is_event_channel(config, ch):
                     wants.setdefault(station, []).append((cid, writer))
-        for station, programs in dvrguide.schedules_for_xmltv(config, wants).items():
+        schedules = dvrguide.schedules_for_xmltv(config, wants)
+        gaps = {}
+        for station in wants.keys() - schedules.keys():
+            for _, writer in wants[station]:
+                gaps.setdefault(writer.lineup_id, set()).add(station)
+        for station, programs in schedules.items():
             for cid, writer in wants[station]:
                 mark = writer.checkpoint()
                 try:
@@ -913,6 +926,7 @@ def _fill_empty_stations(config, writers):
                     writer.rollback(mark, cid, True)
                     raise
                 writer.covered.add(cid)
+        return gaps
     except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup
         log.warning("DVR listings not added: %s", type(exc).__name__)
 

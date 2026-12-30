@@ -140,6 +140,7 @@ app/
                      from the same DVR index and only from airings with a unique EP or MV id.
                      dvrguide tracks missing stations by DVR origin. When a later index read supplies
                      identified airings for any of them, Timer requests a full provider XMLTV refresh.
+                     A failed lineup keeps its previous gaps until its new guide reaches disk.
                      An unrelated index update does not trigger another download.
     events.py        airings read from event channel names ("NHL 01: A vs. B @ 30 Oct 06:00 PM ET"), from epg3r
     output.py        M3U per lineup

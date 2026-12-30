@@ -6,6 +6,7 @@ rebuilds the "events" index (app.guide.eventindex) every hour and after a provid
 new index it has the rows of an opened Guide page built (Browser.prepare). When an empty XMLTV station gains identified airings,
 Timer requests a full provider guide refresh once for the newly available schedules."""
 
+from contextlib import contextmanager
 import functools
 import hashlib
 import logging
@@ -239,30 +240,41 @@ def _station_schedules(origin, stations):
         return schedules
 
 
-def schedules_for_xmltv(config, stations):
-    """Remember missing stations even if another device already supplied some listings."""
+@contextmanager
+def xmltv_publication(config, lineups):
+    """Keep each lineup's last published gaps until its replacement reaches disk.
+
+    Hold the lock from the index snapshot to publication so the timer cannot miss a new gap.
+    Provider downloads have already finished. A failed lineup retries on the next DVR read.
+    """
     global _fill_pending
     origin = _origin(config)
-    # Serialize the index snapshot with the timer so a concurrent publication cannot be missed.
     with _fill_lock:
-        schedules = _station_schedules(origin, stations) if stations else {}
-        missing = set(stations).difference(schedules)
-        _fill_pending = (origin, missing) if missing else None
-        return schedules
+        waiting = {}
+        if _fill_pending and _fill_pending[0] == origin:
+            waiting = {key: stations for key, stations in _fill_pending[1].items() if key in lineups}
+        try:
+            yield waiting
+        finally:
+            _fill_pending = (origin, waiting, set()) if waiting else None
+
+
+def schedules_for_xmltv(config, stations):
+    return _station_schedules(_origin(config), stations) if stations else {}
 
 
 def _resume_xmltv(config):
-    global _fill_pending
     with _fill_lock:
         if not _fill_pending or _fill_pending[0] != _origin(config):
             return
-        origin, missing = _fill_pending
+        origin, waiting, requested = _fill_pending
+        missing = set().union(*waiting.values()) - requested
+        if not missing:
+            return
         ready = _station_schedules(origin, missing)
         if not ready:
             return
-        missing.difference_update(ready)
-        if not missing:
-            _fill_pending = None
+        requested.update(ready)
     from app.providers import scheduler
     log.info("DVR guide now covers %d waiting stations, refreshing XMLTV", len(ready))
     scheduler.request_guide()
