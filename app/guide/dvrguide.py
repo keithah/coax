@@ -148,6 +148,18 @@ def _programs(config, call, now, device_id, channels, writer, between=None):
             between()
 
 
+def _episode(airing):
+    """Channels DVR gives one-based numbers. Zero and missing parts are unknown."""
+    def part(key):
+        value = airing.get(key)
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 4:
+            value = int(value)
+        return str(value) if type(value) is int and 0 < value <= 9999 else ""
+
+    season, episode = part("SeasonNumber"), part("EpisodeNumber")
+    return f"{season}.{episode}" if season or episode else ""
+
+
 def _day(rows, device_id, channels, newest, writer):
     for row in rows:
         about = row.get("Channel") or {}
@@ -174,6 +186,7 @@ def _day(rows, device_id, channels, newest, writer):
                 _key(data), start, start + length if isinstance(length, int) else None, title, subtitle,
                 _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
                 _text(a.get("ProgramID")) if gracenote else "",     # the writer keeps the ids of one program
+                episode=_episode(a) if gracenote else "",
                 genres=[g for key in ("Categories", "Genres") if isinstance(a.get(key), list) for g in a[key]])
 
 

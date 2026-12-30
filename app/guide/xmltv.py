@@ -328,6 +328,7 @@ class _LineupWriter:
 
     def __init__(self, folder, lineup_id, tv_excluded=frozenset()):
         self.lineup_id = lineup_id
+        self.damaged = False
         self.tv_excluded = tv_excluded
         fd, self.channels_path = tempfile.mkstemp(dir=folder, prefix=".tmp-ch-", suffix=".xml")
         self.channels = os.fdopen(fd, "w", encoding="utf-8")
@@ -345,6 +346,8 @@ class _LineupWriter:
         guide to every mtime-keyed consumer — the livetv programmes cache key, the live syncer's
         snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
         """
+        if self.damaged:
+            raise OSError("could not recover the partial DVR guide write")
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -409,7 +412,10 @@ class _LineupWriter:
     def discard(self):
         for f in (self.channels, self.programmes):
             if not f.closed:
-                f.close()
+                try:
+                    f.close()
+                except OSError as exc:
+                    log.warning("Could not close discarded guide fragment: %s", type(exc).__name__)
         _unlink(self.channels_path)
         _unlink(self.programmes_path)
 
@@ -914,14 +920,25 @@ def _fill_empty_stations(config, writers):
                 gaps.setdefault(writer.lineup_id, set()).add(station)
         for station, programs in schedules.items():
             for cid, writer in wants[station]:
-                mark = writer.checkpoint()
+                if writer.damaged:
+                    continue
+                mark = None
                 try:
+                    mark = writer.checkpoint()
                     for program in programs:
                         elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
                         writer.programmes.write(_serialize(elem, cid, "channel"))
                         writer.programme_count += 1
                 except Exception as exc:
-                    writer.rollback(mark, cid, True)
+                    # Both tell and seek can flush buffered output on a full disk.
+                    # Never publish a fragment unless we know the previous contents survived.
+                    if mark is None:
+                        writer.damaged = True
+                    else:
+                        try:
+                            writer.rollback(mark, cid, True)
+                        except (OSError, ValueError):
+                            writer.damaged = True
                     gaps.setdefault(writer.lineup_id, set()).add(station)
                     log.warning("DVR listings not added for channel %s: %s", cid, type(exc).__name__)
                     continue

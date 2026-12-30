@@ -134,7 +134,7 @@ class ReadTest(GuideCase):
         self.assertEqual(programs[0], index.Program(
             MAIN + "/coax-1", NOW - 1800, NOW + 1800, "Raccoon Rescue", "The Attic",
             "A family of raccoons is found in the attic.", "http://images.example/rescue.jpg", "EP990000010003",
-            genres="Episode\nSeries\nReality"))
+            episode="1.3", genres="Episode\nSeries\nReality"))
         self.assertEqual([p.title for p in programs],
                          ["Raccoon Rescue", "Raccoon Network", "Paid Programming", "The Great Trash Heist",
                           "Critter Football", "Raccoon Midnight"])
@@ -162,6 +162,12 @@ class ReadTest(GuideCase):
         self.assertEqual([self.channels()[MAIN + "/coax-1"][k] for k in ("name", "logo", "call_sign")], ["", "", ""])
         with open(index.path("dvr"), "rb") as f:
             self.assertNotIn(b"somepass", f.read())
+
+    def test_episode_parts_are_one_based_and_optional(self):
+        for season, number, expected in [(0, 1, ".1"), ("02", "003", "2.3"), (4, None, "4."),
+                                         (False, True, ""), (-1, "0", ""), ("x", 10000, "")]:
+            with self.subTest(season=season, number=number):
+                self.assertEqual(dvrguide._episode({"SeasonNumber": season, "EpisodeNumber": number}), expected)
 
     def test_subtitle_is_the_event_then_the_episode(self):
         self.read()
