@@ -273,7 +273,8 @@ class RefreshTests(XmltvTestBase):
             for key, station in (("a", "50000"), ("b", "50000"), ("c", "50001")):
                 out.channel(key, {"station": station, "enabled": True, "name": "BBC One"})
                 out.program(key, now - 100, now + 900, "A & B" if key != "c" else "Other", program_id="EP123",
-                            subtitle="Part <1>", desc="This & that", genres=["Drama", "News"])
+                            subtitle="Part <1>", desc="This & that", genres=["Drama", "News"],
+                            image="https://example.test/poster.png", episode="3.7")
                 out.program(key, now + 900, now + 1800, "From XMLTV")
             out.commit()
         mapping = self.default_mapping()
@@ -290,6 +291,9 @@ class RefreshTests(XmltvTestBase):
         programme = ET.parse(xmltv.guide_path("main")).find("programme[@channel='coax-4']")
         self.assertEqual(programme.get("start"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now - 100)))
         self.assertEqual(programme.get("stop"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now + 900)))
+        self.assertEqual(programme.find("icon").get("src"), "https://example.test/poster.png")
+        self.assertEqual(programme.findtext("episode-num[@system='dd_progid']"), "EP123")
+        self.assertEqual(programme.findtext("episode-num[@system='xmltv_ns']"), "2.6.")
         self.assertEqual(programme.findtext("sub-title"), "Part <1>")
         self.assertEqual(programme.findtext("desc"), "This & that")
         self.assertEqual([e.text for e in programme.findall("category")], ["Drama", "News"])

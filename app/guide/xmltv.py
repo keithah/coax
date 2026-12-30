@@ -818,16 +818,67 @@ def _add_plex(config, writers):
         log.warning("Plex guide not added: %s", type(e).__name__)
 
 
-def _dvr_programme(program):
-    def stamp(seconds):
-        return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(seconds))
+def _stamp(ts):
+    """XMLTV timestamp: YYYYMMDDHHMMSS +0000."""
+    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
-    elem = ET.Element("programme", start=stamp(program.start), stop=stamp(program.stop))
-    for tag, value in (("title", program.title), ("sub-title", program.subtitle), ("desc", program.desc)):
-        if value:
-            ET.SubElement(elem, tag).text = _xml_text(value)
-    for genre in program.genres.splitlines():
-        ET.SubElement(elem, "category").text = _xml_text(genre)
+
+def index_programme(p, coax_id, *, dvr_fill=False):
+    """Serialize one indexed programme. A DVR fill has Gracenote ids even without season numbers."""
+    from app.guide import index
+
+    attrs = {
+        "start": _stamp(p.start),
+        "stop": _stamp(p.stop),
+        "channel": coax_id,
+    }
+    elem = ET.Element("programme", attrs)
+
+    ET.SubElement(elem, "title").text = _xml_text(p.title)
+
+    if p.subtitle:
+        ET.SubElement(elem, "sub-title").text = _xml_text(p.subtitle)
+
+    if p.desc:
+        ET.SubElement(elem, "desc").text = _xml_text(p.desc)
+
+    if dvr_fill:
+        for genre in p.genres.splitlines():
+            ET.SubElement(elem, "category").text = _xml_text(genre)
+
+    if _icon_url(p.image):
+        ET.SubElement(elem, "icon", {"src": _xml_text(_icon_url(p.image))})
+
+    # Episode numbers.
+    # episode format: "season.episode" (1-based, either part may be absent → "").
+    if p.episode:
+        parts = p.episode.split(".", 1)
+        raw_season = parts[0] if parts else ""
+        raw_ep = parts[1] if len(parts) > 1 else ""
+
+        has_season = raw_season.isascii() and raw_season.isdecimal() and len(raw_season) <= 9 \
+            and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
+        has_episode = raw_ep.isascii() and raw_ep.isdecimal() and len(raw_ep) <= 9 \
+            and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
+
+        if has_season or has_episode:
+            # xmltv_ns: 0-based, "season.episode." with blanks for unknowns.
+            ns_season = str(int(raw_season) - 1) if has_season else ""
+            ns_ep = str(int(raw_ep) - 1) if has_episode else ""
+            ET.SubElement(elem, "episode-num", {"system": "xmltv_ns"}).text = f"{ns_season}.{ns_ep}."
+
+            # onscreen: S02E05 or E05.
+            if has_season and has_episode:
+                onscreen = "S%02dE%02d" % (int(raw_season), int(raw_ep))
+            elif has_episode:
+                onscreen = "E%02d" % int(raw_ep)
+            else:
+                onscreen = None
+            if onscreen:
+                ET.SubElement(elem, "episode-num", {"system": "onscreen"}).text = onscreen
+
+    if (p.episode or dvr_fill) and index.one_program_id(p.program_id):
+        ET.SubElement(elem, "episode-num", {"system": "dd_progid"}).text = _xml_text(p.program_id)
     return elem
 
 
@@ -874,7 +925,8 @@ def _fill_empty_stations(config, writers):
                     mark = writer.checkpoint()
                     try:
                         for program in programs:
-                            writer.programmes.write(_serialize(_dvr_programme(program), cid, "channel"))
+                            elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
+                            writer.programmes.write(_serialize(elem, cid, "channel"))
                             writer.programme_count += 1
                     except Exception:
                         writer.rollback(mark, cid, True)
