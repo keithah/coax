@@ -324,6 +324,13 @@ def _is_event_channel(config, ch):
 # Streaming parse
 # ----------------------------------------------------------------------
 
+def _write_error(exc):
+    """Describe local I/O failures without including filenames or upstream data."""
+    if isinstance(exc, OSError) and exc.errno:
+        return os.strerror(exc.errno)
+    return type(exc).__name__
+
+
 class _LineupWriter:
     """Collects <channel> and <programme> fragments for one lineup in temp files."""
 
@@ -386,7 +393,7 @@ class _LineupWriter:
         except OSError as exc:
             self.damaged = True
             log.warning("Could not stage guide for lineup %s: %s", self.lineup_id,
-                        os.strerror(exc.errno) if exc.errno else type(exc).__name__)
+                        _write_error(exc))
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -451,7 +458,7 @@ class _LineupWriter:
                     self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
             log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
-                        source, coax_id, ch.get("name"), self.lineup_id, type(exc).__name__)
+                        source, coax_id, ch.get("name"), self.lineup_id, _write_error(exc))
             return False
         self.covered.add(coax_id)
         return True
@@ -680,7 +687,7 @@ def _refresh(config, sinks):
                             writer.absorb(stage)
                         except Exception as exc:
                             log.warning("Could not copy provider %s into lineup %s: %s", pid, lineup_id,
-                                        type(exc).__name__)
+                                        _write_error(exc))
                             if writer.damaged or pid in lineup_providers[lineup_id]:
                                 copy_failures[lineup_id] = pid
                 finally:

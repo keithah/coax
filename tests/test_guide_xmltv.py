@@ -1,5 +1,6 @@
 """Tests for app.guide.xmltv and app.guide.output (fixture files, no network)."""
 
+import errno
 import gzip
 import json
 import os
@@ -600,12 +601,14 @@ class RefreshTests(XmltvTestBase):
             with self.subTest(channel=channel_id):
                 def copy(writer, stage):
                     if writer.lineup_id == "main" and channel_id in stage.listed:
-                        with mock.patch.object(writer.channels, "write", side_effect=OSError("disk full")):
+                        with mock.patch.object(writer.channels, "write", side_effect=OSError(errno.ENOSPC, "private path")):
                             return absorb(writer, stage)
                     return absorb(writer, stage)
 
-                with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log, level="WARNING"):
+                with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log, level="WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
+                self.assertTrue(any(os.strerror(errno.ENOSPC) in line for line in logs.output))
+                self.assertNotIn("private path", str(logs.output))
                 self.assertEqual(summary["lineups"]["main"]["ok"], optional)
                 self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
