@@ -723,6 +723,29 @@ for (const [kind, view] of [["league", "browse"], ["team", "schedule"]]) {
 return checks;""")
         self.assertEqual(got, [True] * 4)
 
+    def test_retry_announcement_changes_only_when_visible_errors_change(self):
+        got = self.run_js(r"""
+await pickDay();
+const changes = [];
+let current = "";
+const live = { get textContent() { return current; }, set textContent(text) { current = text; changes.push(text); } };
+const body = { querySelectorAll(q) {
+  if (q !== "[data-retry-message]") return [];
+  return Array.from(this.innerHTML.matchAll(/<span data-retry-message>([^<]+)<\/span>/g), m => ({textContent: m[1]}));
+} };
+root = { querySelector: q => q === "#spBody" ? body : q === "#spErrors" ? live : null };
+st.error = {message:"Offline"};
+draw(); draw();
+const insertedAlert = body.innerHTML.includes('role="alert"');
+st.error.pending = true;
+draw(); draw();
+st.error.pending = false;
+draw();
+st.error = null;
+draw();
+return [insertedAlert, changes];""")
+        self.assertEqual(got, [False, ["Offline", "", "Offline", ""]])
+
     def test_focus_retry_refresh_and_late_answers(self):
         got = self.run_js("""
 await pickDay();
@@ -736,7 +759,9 @@ fail(); await first;
 const failed = () => bodyHtml().includes("&lt;lost&gt;");
 const checks = [failed()];
 const again = click();
-checks.push(!failed() && pending[0]?.key === "t:lee");
+await click();
+checks.push(failed() && pending.length === 1 && pending[0]?.key === "t:lee" &&
+  bodyHtml().includes('data-retryfocus="1" aria-disabled="true">Retrying...'));
 fail(); await again;
 checks.push(failed());
 const last = click();

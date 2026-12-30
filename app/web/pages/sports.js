@@ -28,6 +28,7 @@ export async function mount(el) {
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Schedules</div><h1>Sports</h1></div></div>
   <div class="sp-filters"><label class="search sp-search"><span class="sr-only">Search teams and leagues</span>${icon("search")}<input class="input" id="spQ" type="search" placeholder="Search teams, leagues, countries" autocomplete="off"></label><button type="button" class="btn sp-fbtn" data-filter-toggle aria-expanded="false" aria-controls="spFilter">${icon("filter")}Filters<span class="sp-fcount"></span></button></div>
   <div id="spFilter" class="card sp-fpanel" hidden></div>
+  <div id="spErrors" class="sr-only" role="alert"></div>
   <div id="spBody"></div>`;
   const box = $("#spQ", root);
   box.addEventListener("input", () => search(box.value.trim()));
@@ -150,6 +151,13 @@ function draw() {
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
   const body = $("#spBody", root);
   keepFocus(body, () => { body.innerHTML = bodyHtml(); });
+  // Keep one live region outside the replaced rows. A pending retry clears its error
+  // here so another failure is announced even if the server gives the same reason.
+  const live = $("#spErrors", root);
+  if (live) {
+    const errors = Array.from(body.querySelectorAll("[data-retry-message]"), el => el.textContent).join(" ");
+    if (live.textContent !== errors) live.textContent = errors;
+  }
   // Search opens matching leagues. Only an explicit reopen or Retry retries a failed read.
   for (const row of body.querySelectorAll(".sp-node[data-open]")) loadNode(row, false);
   [".sp-days", ".sp-sports"].forEach((s, i) => { const el = $(s, root); if (el) el.scrollLeft = kept[i]; });
@@ -159,7 +167,7 @@ function draw() {
 
 function retryHtml(which, message, pending = false) {
   // Keep the button focusable through the redraw. onClick ignores repeated attempts.
-  return `<p class="sp-err small" role="alert">${esc(message)} <button type="button" class="btn btn-sm" data-retry${which}="1"${pending ? ' aria-disabled="true"' : ""}>${pending ? "Retrying..." : "Retry"}</button></p>`;
+  return `<p class="sp-err small"><span${pending ? "" : " data-retry-message"}>${esc(message)}</span> <button type="button" class="btn btn-sm" data-retry${which}="1"${pending ? ' aria-disabled="true"' : ""}>${pending ? "Retrying..." : "Retry"}</button></p>`;
 }
 
 const refreshError = (what, reason) => `Could not refresh ${what}. Saved settings may be out of date. ${reason || ""}`.trim();
@@ -255,7 +263,7 @@ export async function openFocus(kind, key) {
 
 // Each retry or refresh supersedes the previous read. Keep any games already shown during a refresh.
 async function loadFocus({ kind, key, data: previous = null, error: failed }) {
-  const visit = visitSeq, focus = { kind, key, data: previous, refreshing: !!failed, error: previous && failed };
+  const visit = visitSeq, focus = { kind, key, data: previous, refreshing: !!failed, error: failed };
   st.focus = focus;
   if (!previous || failed) draw();
   let data = null, error = null;
@@ -984,10 +992,9 @@ function teamRowHtml(t, where = "", attrs = lockAttr()) {
 
 // One league or club alone: Browse (back to its sport's tree), its name, the switch, its games and a league's clubs.
 export function focusHtml(f) {
-  const notice = f?.refreshing ? '<p class="faint small sp-pad" tabindex="-1" data-retryfocus="1">Refreshing...</p>'
-    : f?.error ? retryHtml("focus", f.error) : "";
+  const notice = f?.error ? retryHtml("focus", f.error, f.refreshing) : "";
   const x = f?.data?.league || f?.data?.team;
-  if (!x) return notice || '<p class="faint small sp-pad" tabindex="-1" data-retryfocus="1">Loading...</p>';
+  if (!x) return notice || '<p class="faint small sp-pad">Loading...</p>';
   const league = f.kind === "league", d = f.data;
   const where = [x.sport, x.country || "International"].filter(Boolean).join(" · ");
   const head = `<div class="sp-row sp-thead"><button type="button" class="btn btn-sm btn-ghost" data-tab="browse">${icon("chevron", 'style="transform:rotate(90deg)"')}Browse</button>${logo(x.logo, x.name, "logo-sm")}<span class="sp-name"><b>${esc(x.name)}</b> ${league ? kindMark(x.kind) : ""} <span class="faint small">${esc(where)}</span></span>${(d.games || []).length ? "" : count(0)}${favHtml(f.kind, { ...x, pinned: d.pinned })}${guideSwitch(f.kind, x.key, d.in_guide)}${league ? sessionsHtml(x.key, d.sessions) : ""}</div>`;
