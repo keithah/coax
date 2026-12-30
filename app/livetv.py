@@ -125,8 +125,8 @@ def _summary_entry(summary, lineup_id):
 def _xmltv_summary_failed(summary, lineup_id):
     """True when an xmltv.refresh summary says this lineup's guide was not rebuilt.
 
-    xmltv.refresh never raises for a provider failure: it keeps the previous guide
-    file and reports the lineup as {"ok": False} in the summary's "lineups". A
+    xmltv.refresh never raises for a provider failure: it leaves any existing guide
+    unchanged and reports the lineup as {"ok": False} in the summary's "lineups". A
     summary that is absent or silent about the lineup is not a failure (older
     refresh callables return None, and a lineup the refresh did not write about
     kept whatever it had)."""
@@ -709,9 +709,10 @@ class LiveSyncer:
                     try:
                         refreshed["summary"] = self.xmltv_refresh(cfg)
                     except Exception as exc:  # noqa: BLE001 - a failed rebuild must not block provisioning
-                        refreshed["error"] = str(exc)
-                        log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
-                                    self.dest, lineup_id, exc)
+                        from app.guide import xmltv
+                        refreshed["error"] = xmltv.safe_error(exc)
+                        log.warning("%s live: XMLTV refresh before provisioning %s failed: %s (%s)",
+                                    self.dest, lineup_id, refreshed["error"], xmltv.error_trace(exc))
                 # This lineup's own verdict: a raised refresh rebuilt nobody, so it fails
                 # every lineup provisioned this pass (the next pass retries whole); a summary
                 # fails only the lineup it reports not ok.
@@ -720,8 +721,7 @@ class LiveSyncer:
                 elif _xmltv_summary_failed(refreshed.get("summary"), lineup_id):
                     refresh_failed = True
                     entry = _summary_entry(refreshed.get("summary"), lineup_id) or {}
-                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
-                                "previous guide: %s", self.dest, lineup_id,
+                    log.warning("%s live: XMLTV refresh before provisioning %s failed: %s", self.dest, lineup_id,
                                 entry.get("error") or "not rebuilt")
                 else:
                     refresh_failed = False
@@ -889,19 +889,19 @@ class LiveSyncer:
                 # so the next pass took the lineup for synced and never retried. Log it, keep
                 # the lineup owed (the guide may be stale) and still provision below; the next
                 # pass retries whole and clears the debt when the refresh succeeds.
+                from app.guide import xmltv
                 refresh_failed = True
-                log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
-                            self.dest, lineup_id, exc)
+                log.warning("%s live: XMLTV refresh before provisioning %s failed: %s (%s)",
+                            self.dest, lineup_id, xmltv.safe_error(exc), xmltv.error_trace(exc))
                 self._owed.add(lineup_id)
             else:
-                # xmltv.refresh never raises for a provider failure: it keeps the previous
-                # guide file and reports the lineup as not ok in its summary. Same handling
+                # xmltv.refresh never raises for a provider failure: it leaves any existing
+                # guide unchanged and reports the lineup as not ok in its summary. Same handling
                 # as the exception path: log it, keep the lineup owed, still provision below.
                 if _xmltv_summary_failed(summary, lineup_id):
                     refresh_failed = True
                     entry = _summary_entry(summary, lineup_id) or {}
-                    log.warning("%s live: XMLTV refresh before provisioning %s kept the "
-                                "previous guide: %s", self.dest, lineup_id,
+                    log.warning("%s live: XMLTV refresh before provisioning %s failed: %s", self.dest, lineup_id,
                                 entry.get("error") or "not rebuilt")
                     self._owed.add(lineup_id)
             # Capture the inputs the connector is about to apply, not the config after the

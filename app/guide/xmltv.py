@@ -20,6 +20,7 @@ id cache, and any lineup that needs that provider keeps its old guide file.
 
 from contextlib import contextmanager
 import datetime
+import errno
 import gzip
 import json
 import logging
@@ -28,8 +29,11 @@ import re
 import shutil
 import tempfile
 import threading
+import traceback
 import time
 import xml.etree.ElementTree as ET
+from xml.parsers import expat
+import zlib
 
 from app import guide
 
@@ -324,17 +328,77 @@ def _is_event_channel(config, ch):
 # Streaming parse
 # ----------------------------------------------------------------------
 
+class _GameRewriteError(Exception):
+    """A game entry could not be built or written during the strict events rewrite."""
+
+
+class _NotXmltv(ValueError):
+    """The guide root is missing or has the wrong element name."""
+
+
+class _DamagedFragment(OSError):
+    """A previous write failed. Never copy the partial guide."""
+
+
+def safe_error(exc):
+    """Describe guide failures without exposing filenames, addresses or source text."""
+    if isinstance(exc, _GameRewriteError):
+        return "could not add games: " + safe_error(exc.__cause__)
+    if isinstance(exc, (_DamagedFragment, _NotXmltv)):
+        return str(exc)  # Our own messages, with no text from the file.
+    if isinstance(exc, ET.ParseError):
+        code = getattr(exc, "code", None)
+        reason = expat.errors.messages.get(code) if isinstance(code, int) else None
+        match getattr(exc, "position", None):
+            case (int(line), int(column)):
+                return f"{reason or 'invalid XML'} at line {line}, column {column}"
+        return reason or "invalid XML"
+    if isinstance(exc, OSError) and isinstance(exc.errno, int) and exc.errno in errno.errorcode:
+        return os.strerror(exc.errno)
+    return type(exc).__name__
+
+
+def error_trace(exc):
+    """Location only. Exception text, source lines and file paths can include private data."""
+    frames = traceback.walk_tb(exc.__traceback__)
+    return " > ".join(f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_name}:{line}"
+                      for frame, line in frames)
+
+
+@contextmanager
+def _source_file(action):
+    """Describe local file errors without changing network or decompression errors."""
+    from app.guide import index
+    try:
+        yield
+    except OSError as exc:
+        if (index.is_http_error(exc) or isinstance(exc, gzip.BadGzipFile)
+                or (exc.errno is None and exc.filename is None and exc.filename2 is None)):
+            raise
+        raise OSError(f"could not {action}: {safe_error(exc)}") from exc
+
+
 class _LineupWriter:
     """Collects <channel> and <programme> fragments for one lineup in temp files."""
 
     def __init__(self, folder, lineup_id, tv_excluded=frozenset()):
         self.lineup_id = lineup_id
         self.damaged = False
+        self.damage_reason = ""
         self.tv_excluded = tv_excluded
-        fd, self.channels_path = tempfile.mkstemp(dir=folder, prefix=".tmp-ch-", suffix=".xml")
-        self.channels = os.fdopen(fd, "w", encoding="utf-8")
-        fd, self.programmes_path = tempfile.mkstemp(dir=folder, prefix=".tmp-pr-", suffix=".xml")
-        self.programmes = os.fdopen(fd, "w", encoding="utf-8")
+        self.channels = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                                    prefix=".tmp-ch-", suffix=".xml", delete=False)
+        self.channels_path = self.channels.name
+        try:
+            self.programmes = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
+                                                          prefix=".tmp-pr-", suffix=".xml", delete=False)
+        except BaseException:
+            try:
+                self.channels.close()
+            finally:
+                _unlink(self.channels_path)
+            raise
+        self.programmes_path = self.programmes.name
         self.channel_count = 0
         self.programme_count = 0
         self.listed = set()        # coax channel ids with a <channel> element
@@ -348,7 +412,7 @@ class _LineupWriter:
         snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
         """
         if self.damaged:
-            raise OSError("could not recover the partial guide write")
+            raise _DamagedFragment(self.damage_reason or "could not recover the partial lineup guide write")
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -385,8 +449,7 @@ class _LineupWriter:
                 self.listed.add(coax_id)
         except OSError as exc:
             self.damaged = True
-            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id,
-                        os.strerror(exc.errno) if exc.errno else type(exc).__name__)
+            self.damage_reason = safe_error(exc)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -394,9 +457,13 @@ class _LineupWriter:
         positions before re-raising: a partial fragment must never reach finish()."""
         try:
             if stage.damaged:
-                raise OSError("incomplete guide fragment")
-            stage.channels.close()
-            stage.programmes.close()
+                raise _DamagedFragment(stage.damage_reason or "incomplete guide fragment")
+            try:
+                stage.channels.close()
+                stage.programmes.close()
+            except OSError:
+                stage.damaged = True
+                raise
             with self._append():
                 for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
                     with open(part, encoding="utf-8") as f:
@@ -420,7 +487,7 @@ class _LineupWriter:
         A staged source updates its channel sets only after the copy succeeds.
         """
         if self.damaged:
-            raise OSError("guide fragment is damaged")
+            raise _DamagedFragment("lineup guide fragment is damaged")
         unlist = coax_id is not None and coax_id not in self.listed
         self.damaged = True
         mark = self.checkpoint()
@@ -450,8 +517,11 @@ class _LineupWriter:
                     self.programmes.write(line)
                     self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
+            reason = safe_error(exc)
+            if self.damaged:
+                self.damage_reason = "could not recover the partial lineup fill: " + reason
             log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
-                        source, coax_id, ch.get("name"), self.lineup_id, type(exc).__name__)
+                        source, coax_id, ch.get("name"), self.lineup_id, reason)
             return False
         self.covered.add(coax_id)
         return True
@@ -462,7 +532,7 @@ class _LineupWriter:
                 try:
                     f.close()
                 except OSError as exc:
-                    log.warning("Could not close discarded guide fragment: %s", type(exc).__name__)
+                    log.warning("Could not close discarded guide fragment: %s", safe_error(exc))
         _unlink(self.channels_path)
         _unlink(self.programmes_path)
 
@@ -541,7 +611,7 @@ def parse_source(stream, wanted, route, sink=None):
         if root is not None:
             root.clear()
     if root is None or root.tag != "tv":
-        raise ValueError("not an XMLTV document (root element is not <tv>)")
+        raise _NotXmltv("not an XMLTV document (root element is not <tv>)")
     return available, found
 
 
@@ -616,16 +686,26 @@ def _refresh(config, sinks):
     summary = {"providers": {}, "lineups": {}, "finished_at": ""}
 
     writers = {}
+    fragment_failures = {}   # lineup id -> safe reason a required fragment could not be created or copied
+
+    def fragment_failed(lineup_id, pid, action, reason):
+        if writers[lineup_id].damaged or pid in lineup_providers[lineup_id]:
+            fragment_failures[lineup_id] = f"could not {action} {pid}: {reason}"
+        else:
+            log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
+
     for lineup_id in lineup_providers:
         try:
             guide.check_id(lineup_id, "lineup id")
         except ValueError as e:
             summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
             continue
-        writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
+        try:
+            writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
+        except OSError as exc:
+            fragment_failures[lineup_id] = "could not create guide fragments: " + safe_error(exc)
 
     failed = set()
-    copy_failures = {}   # lineup id -> source whose parsed fragments could not be copied
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -662,16 +742,31 @@ def _refresh(config, sinks):
                 # Each source writes into its own staging files, added to the lineups only once it is read to its end:
                 # a parse that fails partway leaves nothing behind, so a bonus source (FastChannels' programs for a
                 # station) never holds back a lineup, and one the lineup depends on keeps its old file (failed below).
-                stages = {}
-                route = {}
+                by_lineup = {}
                 for xid, coax_ids in wanted.items():
                     for coax_id in coax_ids:
-                        route[(xid, coax_id)] = [
-                            stages.get(lineup_id) or stages.setdefault(lineup_id, _LineupWriter(folder, lineup_id))
-                            for lineup_id in routes.get((pid, xid, coax_id), ())
-                            if lineup_id in writers and lineup_id not in copy_failures]
+                        for lineup_id in routes.get((pid, xid, coax_id), ()):
+                            if lineup_id in writers and lineup_id not in fragment_failures:
+                                by_lineup.setdefault(lineup_id, []).append((xid, coax_id))
+                stages = {}
+                route = {}
                 try:
-                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                    for lineup_id, keys in by_lineup.items():
+                        try:
+                            stage = stages[lineup_id] = _LineupWriter(folder, lineup_id)
+                        except OSError as exc:
+                            fragment_failed(lineup_id, pid, "stage", safe_error(exc))
+                            continue
+                        for key in keys:
+                            route.setdefault(key, []).append(stage)
+                    try:
+                        available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                    except Exception:
+                        # No absorb below. Keep any disk failures alongside the source failure.
+                        for lineup_id, stage in stages.items():
+                            if stage.damage_reason:
+                                fragment_failed(lineup_id, pid, "stage", stage.damage_reason)
+                        raise
                     for lineup_id, stage in stages.items():
                         # The source was read successfully. A local copy failure belongs to
                         # one lineup, and a rolled-back bonus source can simply be omitted.
@@ -679,18 +774,17 @@ def _refresh(config, sinks):
                         try:
                             writer.absorb(stage)
                         except Exception as exc:
-                            log.warning("Could not copy provider %s into lineup %s: %s", pid, lineup_id,
-                                        type(exc).__name__)
-                            if writer.damaged or pid in lineup_providers[lineup_id]:
-                                copy_failures[lineup_id] = pid
+                            action = "stage" if stage.damaged else "copy"
+                            fragment_failed(lineup_id, pid, action, safe_error(exc))
                 finally:
                     for stage in stages.values():
                         stage.discard()
-                _write_json_atomic(ids_path(pid), {
-                    "provider": pid,
-                    "fetched_at": _now(),
-                    "channels": sorted(available, key=lambda c: c["id"].lower()),
-                })
+                with _source_file("save the XMLTV channel list"):
+                    _write_json_atomic(ids_path(pid), {
+                        "provider": pid,
+                        "fetched_at": _now(),
+                        "channels": sorted(available, key=lambda c: c["id"].lower()),
+                    })
                 # A station's FastChannels programs are a bonus: one FastChannels has none for is not missing.
                 result.update(ok=True, channels=len(available),
                               missing=sorted(set(wanted) - found - bonus.get(pid, set())))
@@ -699,7 +793,12 @@ def _refresh(config, sinks):
                                 len(result["missing"]), ", ".join(result["missing"][:10]))
             except Exception as e:   # one provider never stops the others
                 from app.guide import index
-                result["error"] = index.error_text(e)
+                if isinstance(e, (gzip.BadGzipFile, EOFError, zlib.error)):
+                    result["error"] = "invalid or truncated compressed XMLTV guide"
+                elif isinstance(e, ET.ParseError):
+                    result["error"] = safe_error(e)
+                else:
+                    result["error"] = index.error_text(e)
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
                 index.note(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
@@ -715,27 +814,31 @@ def _refresh(config, sinks):
         event_guide = events.Guide(config, espn=events.Espn(fresh=events.RESOLVE_RETRY))
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         written = {}
-        for lineup_id, writer in writers.items():
-            if lineup_id in copy_failures:
-                writer.discard()
-                summary["lineups"][lineup_id] = {
-                    "ok": False, "error": "kept the previous guide; could not copy " + copy_failures[lineup_id]}
+        for lineup_id in lineup_providers:
+            if lineup_id in summary["lineups"]:  # invalid id
                 continue
-            bad = sorted(lineup_providers[lineup_id] & failed)
-            if bad:
-                log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
-                            lineup_id, ", ".join(bad))
-                writer.discard()
-                summary["lineups"][lineup_id] = {
-                    "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
+            errors = [fragment_failures[lineup_id]] if lineup_id in fragment_failures else []
+            for pid in sorted(lineup_providers[lineup_id] & failed):
+                reason = summary["providers"].get(pid, {}).get("error") or "not configured"
+                errors.append(f"{pid}: {reason}")
+            if errors:
+                reason = "guide not updated: " + "; ".join(errors)
+                log.warning("XMLTV for lineup %s: %s", lineup_id, reason)
+                if lineup_id in writers:
+                    writers[lineup_id].discard()
+                summary["lineups"][lineup_id] = {"ok": False, "error": reason}
                 continue
+            writer = writers[lineup_id]
             try:
+                action = "add events"
                 _add_events(config, lineup_id, writer, event_guide)
+                action = "add games"
                 _add_games(config, lineup_id, writer)
             except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
-                log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (%s)", lineup_id, e)
+                reason = f"guide not updated: could not {action}: {safe_error(e)}"
+                log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, error_trace(e))
                 writer.discard()
-                summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+                summary["lineups"][lineup_id] = {"ok": False, "error": reason}
                 continue
             written[lineup_id] = writer
         # Fill gaps only in lineups being written. The local DVR index is the last resort.
@@ -756,8 +859,9 @@ def _refresh(config, sinks):
                         "ok": True, "error": "", "channels": writer.channel_count,
                         "programmes": writer.programme_count}
                 except Exception as e:
-                    log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
-                    summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+                    reason = "guide not updated: could not publish XMLTV: " + safe_error(e)
+                    log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, error_trace(e))
+                    summary["lineups"][lineup_id] = {"ok": False, "error": reason}
     finally:
         for writer in writers.values():
             writer.discard()
@@ -973,6 +1077,11 @@ def _fill_empty_stations(config, writers):
         log.warning("DVR listings not added: %s", type(exc).__name__)
 
 
+def _log_skipped(kind, lineup_id, exc):
+    """A failed optional entry must not expose the guide text or an address."""
+    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, safe_error(exc), error_trace(exc))
+
+
 def _add_events(config, lineup_id, writer, event_guide=None):
     """Airings read from event channels' stream names (app.guide.events): channels outside an event group with
     no guide of their own or whose XMLTV id got no programs (slot and team channels are left out). A failure
@@ -981,8 +1090,8 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     try:
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
                                             guide=event_guide, tv_excluded=writer.tv_excluded)
-    except Exception:  # noqa: BLE001
-        log.exception("event guide entries for lineup %s failed", lineup_id)
+    except Exception as exc:  # noqa: BLE001
+        _log_skipped("event guide entries", lineup_id, exc)
         return
     # A slot or team channel is in no output (output.source_only): no <channel> and no programs for it.
     hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
@@ -997,8 +1106,8 @@ def _add_events(config, lineup_id, writer, event_guide=None):
             continue   # its <channel> never landed: an orphan programme would reference nothing
         try:
             text = ET.tostring(elem, encoding="unicode")
-        except Exception:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
-            log.exception("event guide element for lineup %s could not be written; skipped", lineup_id)
+        except Exception as exc:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
+            _log_skipped("event guide element", lineup_id, exc)
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue
@@ -1126,10 +1235,10 @@ def _add_games(config, lineup_id, writer, strict=False):
     rest of the guide, or with strict raises (the caller then keeps the old file)."""
     try:
         chans, programs = game_entries(config, lineup_id)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         if strict:
             raise
-        log.exception("game channel guide entries for lineup %s failed", lineup_id)
+        _log_skipped("game channel guide entries", lineup_id, exc)
         return
     _written_ch = _written_pr = 0
     _failed_ch = set()
@@ -1139,10 +1248,10 @@ def _add_games(config, lineup_id, writer, strict=False):
             continue   # its <channel> never landed: skip the orphan programme too
         try:
             text = ET.tostring(elem, encoding="unicode")
-        except Exception:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
+        except Exception as exc:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
             if strict:
                 raise
-            log.exception("game guide element for lineup %s could not be written; skipped", lineup_id)
+            _log_skipped("game guide element", lineup_id, exc)
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue
@@ -1177,8 +1286,10 @@ def refresh_events(config):
             try:
                 summary["lineups"][lineup_id] = {"ok": True, "programmes": _rewrite_events(config, lineup_id, path)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
-                log.warning("XMLTV events for lineup %s not rebuilt; kept the previous guide: %s", lineup_id, e)
-                summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": str(e)}
+                reason = "guide not updated: could not rewrite events: " + safe_error(e)
+                cause = e.__cause__ if isinstance(e, _GameRewriteError) else e
+                log.warning("XMLTV events for lineup %s: %s (%s)", lineup_id, reason, error_trace(cause))
+                summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": reason}
         return summary
 
 
@@ -1219,8 +1330,11 @@ def _rewrite_events(config, lineup_id, path):
                 elem.clear()
                 root.clear()
         if root is None or root.tag != "tv":
-            raise ValueError("not an XMLTV document (root element is not <tv>)")
-        _add_games(config, lineup_id, writer, strict=True)
+            raise _NotXmltv("not an XMLTV document (root element is not <tv>)")
+        try:
+            _add_games(config, lineup_id, writer, strict=True)
+        except Exception as exc:
+            raise _GameRewriteError() from exc
         writer.finish(path)
         return writer.programme_count
     finally:
@@ -1240,28 +1354,38 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
     guide.
     """
     from app.guide import index
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
-    os.close(fd)
+    with _source_file("create the XMLTV download file"):
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix=".tmp-dl-", suffix=".xml")
     try:
+        with _source_file("close the XMLTV temporary file"):
+            os.close(fd)
         if provider.get("plex"):
             from app.guide import plexguide
-            if plexguide.build(tmp, provider, wanted, token=provider.get("plex_token") or ""):
-                # days beyond today are still to read: in the background, and the guide is rebuilt when they are in
-                plexguide.fill_later(provider, list(wanted), _plex_filled)
+            with _source_file("build the Plex guide"):
+                if plexguide.build(tmp, provider, wanted, token=provider.get("plex_token") or ""):
+                    # days beyond today are still to read: in the background, and the guide is rebuilt when they are in
+                    plexguide.fill_later(provider, list(wanted), _plex_filled)
         else:
             try:
-                download(url, tmp, __import__("app").USER_AGENT, provider)
+                with _source_file("write the XMLTV download"):
+                    download(url, tmp, __import__("app").USER_AGENT, provider)
             except Exception as exc:
                 plain = _fastchannels_plain(provider, url, exc)
                 if not plain:
                     raise
-                download(plain, tmp, __import__("app").USER_AGENT, provider)
+                with _source_file("write the plain XMLTV download"):
+                    download(plain, tmp, __import__("app").USER_AGENT, provider)
                 from app.providers import fastchannels
-                fastchannels.set_plain_guide(provider, True)
+                # Remembering which URL to try next time is optional. We already have the guide.
+                try:
+                    fastchannels.set_plain_guide(provider, True)
+                except OSError as save_error:
+                    log.warning("Could not save the FastChannels guide preference for %s: %s",
+                                provider.get("id"), safe_error(save_error))
                 url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
-            with open_source(tmp) as stream:
+            with _source_file("read the XMLTV download"), open_source(tmp) as stream:
                 result = parse_source(stream, wanted, route, sink)
         except BaseException:
             if sink is not None:

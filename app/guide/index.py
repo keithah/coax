@@ -99,10 +99,15 @@ def _redact(text):
     return redact(str(text))
 
 
+def is_http_error(exc):
+    """HTTP libraries can raise OSError subclasses containing a private URL."""
+    return type(exc).__module__.split(".")[0] in ("requests", "urllib3", "http")
+
+
 def error_text(exc):
     """Why something failed, without any address: that of a guide can have a login or token in any part of it."""
     name = type(exc).__name__
-    if type(exc).__module__.split(".")[0] in ("requests", "urllib3", "http"):
+    if is_http_error(exc):
         status = getattr(getattr(exc, "response", None), "status_code", None)
         if status:
             return "HTTP %s" % status

@@ -1893,13 +1893,13 @@ console.log(JSON.stringify(out));""" % (before, after))
                       + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
         names = ["redrawDvrEditor", "resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
-                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
+                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrBackupListHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
                  "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
                  "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "dvrActionKey", "syncDvrActions", "focusDvrRefresh", "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
@@ -1908,9 +1908,9 @@ console.log(JSON.stringify(out));""" % (before, after))
         stubs = """
 const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
-let root = {}; const els = {};
+let root = { querySelector: () => null }; const els = {};
 let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
-const $ = (sel) => (els[sel] ??= { innerHTML: "" });
+const $ = (sel) => (els[sel] ??= { innerHTML: "", ownerDocument: {}, querySelector: () => null });
 const $$ = (sel) => els[sel] || [];
 let admin = false, confirmAnswer = true; const asked = [], toasts = [];
 const can = () => admin;
@@ -1926,7 +1926,7 @@ let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvr
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
-const dvrClientWrites = new Set(); let dvrSubmission = 0;
+const dvrPending = new Set(), dvrClientWrites = new Set(); let dvrSubmission = 0;
 const calls = []; let failTrash = false;
 const CLIENTS = { total: 3, clients: [
   { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },
@@ -1979,9 +1979,9 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   dvrAdminClients = CLIENTS;
   let details;
   els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : null,
+    ownerDocument: {}, querySelector: (sel) => sel === "details" ? details : null,
     set innerHTML(html) {
-      details = { open: html.includes("<details open"), editor: html.includes("data-dvrclienteditor") };
+      details = { querySelector: () => null, open: html.includes("<details open"), editor: html.includes("data-dvrclienteditor") };
     }
   };
   drawDvrAdminClientList();
@@ -2002,8 +2002,8 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
 (async () => {
   let details;
   els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : null,
-    set innerHTML(html) { details = html.includes("<details") ? { open: false } : null; }
+    ownerDocument: {}, querySelector: (sel) => sel === "details" ? details : null,
+    set innerHTML(html) { details = html.includes("<details") ? { open: false, querySelector: () => null } : null; }
   };
   await loadDvrAdminClients();
   details.open = true;
@@ -2032,22 +2032,38 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
 })();""")
         self.assertEqual(got, [True, True, False, False])
 
+    def test_pending_dvr_action_is_scoped_to_the_server_client_and_target(self):
+        got = run(self._dvr_admin_page() + """
+const key = (cid, name, action) => dvrActionKey({
+  dataset: {dvract: "rename", name, action},
+  closest: () => ({dataset: {dvrclienteditor: cid}})
+});
+dvrPending.add(key("a"));
+const pending = (...args) => dvrPending.has(key(...args));
+const states = [pending("a"), pending("b"), pending("a", "backup.zip"), pending("a", "", "scan")];
+cfg.channels_dvr.url = "http://dvr-b:8089";
+states.push(pending("a"));
+console.log(JSON.stringify(states));""")
+        self.assertEqual(got, [True, False, False, False, False])
+
     def test_disconnected_editor_returns_when_client_list_changes(self):
         got = run(self._dvr_admin_page() + """
 (async () => {
   dvrAdminClients = CLIENTS;
   let details, focused, rows;
   els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : focused,
+    ownerDocument: { get activeElement() { return focused; } },
+    contains: row => rows.includes(row),
+    querySelector: (sel) => sel === "details" ? details : null,
     querySelectorAll: () => rows,
     set innerHTML(html) {
       focused = null;
       const away = html.split("<details")[1];
       const cid = away?.match(/data-dvrclienteditor="([^"]+)"/)?.[1];
-      details = away && { open: away.startsWith(" open"),
+      details = away && { open: away.startsWith(" open"), contains: row => away.includes(row.dataset.dvrclient),
         querySelector: () => cid && { dataset: { dvrclienteditor: cid } } };
       rows = Array.from(html.matchAll(/data-dvrclient="([^"]+)"/g), ([_, dvrclient]) => ({
-        dataset: { dvrclient }, focus() { focused = this; }
+        dataset: { dvrclient }, closest() { return this; }, focus() { focused = this; }
       }));
     }
   };

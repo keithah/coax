@@ -190,11 +190,36 @@ CATALOG = {"fetched_at": "2026-01-01T00:00:00Z", "groups": ["US| NEWS", "US| SPO
 ]}
 
 
+class ApiSetupCleanupTests(unittest.TestCase):
+    def test_subclass_setup_timeout_restores_real_modules_and_stops_server(self):
+        class Interrupted(ApiTestCase):
+            def setUp(self):
+                super().setUp()
+                raise TimeoutError("provider setup timed out")
+
+            def runTest(self):
+                self.fail("setup should have failed")
+
+        before = {name: sys.modules.get(name) for name in STUB_NAMES}
+        case = Interrupted()
+        result = case.run()
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("provider setup timed out", result.errors[0][1])
+        for name, module in before.items():
+            self.assertIs(sys.modules.get(name), module, name)
+        self.assertFalse(case.thread.is_alive())
+        self.assertEqual(case.httpd.fileno(), -1)
+        self.assertFalse(os.path.exists(case.dir))
+
+
 class ApiTestCase(unittest.TestCase):
     def setUp(self):
+        # A subclass can time out in setUp after installing the stubs. tearDown never runs then.
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(self._remove_api_dir)
         self.saved_modules = {n: sys.modules.get(n) for n in STUB_NAMES}
         self.stubs = make_stubs(self.dir)
+        self.addCleanup(self._restore_api_modules)
         sys.modules.update(self.stubs)
         self.stubs["app.providers.catalog"].next_catalog = CATALOG
         self.store = configmod.ConfigStore(os.path.join(self.dir, "config.json"))
@@ -203,18 +228,21 @@ class ApiTestCase(unittest.TestCase):
         self.app = servermod.App(self.store, self.hub, servermod.RingLogHandler(50))
         self.app.recorders.store.root = os.path.join(self.dir, "recordings")   # not there, and never the machine's own
         self.httpd = servermod.make_server(self.app, "127.0.0.1", 0)
+        self.addCleanup(self.httpd.server_close)
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()
+        self.addCleanup(self.thread.join)
+        self.addCleanup(self.httpd.shutdown)
 
-    def tearDown(self):
-        self.httpd.shutdown()
-        self.httpd.server_close()
+    def _restore_api_modules(self):
         for name, module in self.saved_modules.items():
             if module is None:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = module
+
+    def _remove_api_dir(self):
         # A change is audited after its answer is sent, and daemon handler threads are not joined: a handler can
         # still be writing its audit line here, so retry until it is done.
         for attempt in range(50):
