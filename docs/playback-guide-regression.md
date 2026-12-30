@@ -1,6 +1,6 @@
 # Playback, guide sync and web regression checks
 
-This branch carries independent fixes for production regressions. Review or backport each area separately. Keep its tests with the change.
+Use these checks when changing stream clocks, guide output or browser navigation. Run the focused checks for each area first, then verify the complete release.
 
 ## Playback and ad timing
 
