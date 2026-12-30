@@ -35,8 +35,6 @@ def fixture(route):
         return route.fulfill(content_type="text/javascript", body="export const refreshNetwork = () => {}, placeName = String;")
     if path.endswith(".js"):
         source = (WEB / path[1:]).read_text()
-        if path == "/pages/settings.js":
-            source += "\nexport { replaceDvrClients, dvrAdminClientsListHtml };"
         if path == "/pages/status.js":
             source += "\nexport { eventsHtml };"
         if path == "/pages/providers.js":

@@ -123,28 +123,35 @@ assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
 assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 """)
 
-    def test_disconnected_dvr_client_keeps_keyboard_focus_after_redraw(self):
+    def test_dvr_settings_keep_client_focus_and_selected_backup_after_redraw(self):
         with chromium() as browser:
             for width in (390, 1440):
                 with self.subTest(width=width):
                     page = browser.new_page(viewport={"width": width, "height": 844})
+                    page.set_default_timeout(6000)
                     page.route("**/*", fixture)
+                    page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={
+                        "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": "Two"}]}))
+                    backups = iter(["first", "second"])
+                    page.route("**/api/dvr/backups?*", lambda route: route.fulfill(
+                        json={"backups": [{"name": next(backups)}]}))
                     page.goto("http://coax.test/")
-                    page.evaluate("""async () => {
-                        const settings = await import('/pages/settings.js');
-                        const clients = [{id: "a", hostname: "One"}, {id: "b", hostname: "Two"}];
-                        window.draw = () => settings.replaceDvrClients(document.querySelector("main"),
-                            settings.dvrAdminClientsListHtml({clients}, "", "", () => ""));
-                        draw();
-                    }""")
-                    page.locator("summary").click(timeout=5000)
+                    page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
+                    page.click("#sTab-outputs")
+                    page.click("#dvrAdminClients summary")
                     page.keyboard.press("Tab")
                     page.keyboard.press("Tab")
                     second = page.locator('[data-dvrclient="b"]')
                     self.assertTrue(second.evaluate("row => row === document.activeElement"))
-                    page.evaluate("draw()")
+                    page.keyboard.press("Enter")
+                    page.locator('[data-dvrclienteditor="b"] [data-dvrf="key"]').wait_for()
                     self.assertTrue(second.is_visible())
                     self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    picker = page.locator('#dvrAdminBackups input[type=file]')
+                    picker.set_input_files({"name": "chosen.db", "mimeType": "application/octet-stream", "buffer": b"qa"})
+                    page.click('[data-dvradmin-refresh="backups"]')
+                    page.locator("#dvrAdminBackups").get_by_text("second", exact=True).wait_for()
+                    self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
                     page.close()
 
     def test_catalog_image_error_reaches_the_station_lookup(self):
