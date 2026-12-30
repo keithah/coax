@@ -468,6 +468,35 @@ class RefreshTests(XmltvTestBase):
                 read.assert_not_called()
                 self.assertEqual(writer.programme_count, 0)
 
+    def test_failed_checkpoint_stops_further_writes_only_for_the_damaged_lineup(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        cfg["channels"][4]["guide"] = {"mode": "gracenote", "station_id": "50001"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            for key in ("50000", "50001"):
+                out.channel(key, {"station": key, "enabled": True})
+                out.program(key, now, now + 900, "Show", program_id="EP" + key)
+            out.commit()
+        writers = {}
+        for name in ("main", "uk"):
+            writer = writers[name] = xmltv._LineupWriter(self.tmp.name, name)
+            self.addCleanup(writer.discard)
+            for cid in (4, 5):
+                xmltv._add_channel(writer, cid, cfg["channels"][cid - 1])
+        main = writers["main"]
+        with mock.patch.object(main.programmes, "tell", side_effect=OSError("flush failed")) as tell, \
+                mock.patch.object(main.programmes, "write") as write, self.assertLogs(xmltv.log, level="WARNING"):
+            xmltv._fill_empty_stations(cfg, writers)
+            tell.assert_called_once_with()
+            write.assert_not_called()
+        with self.assertRaises(OSError):
+            main.finish(xmltv.guide_path("main"))
+        self.assertFalse(os.path.exists(xmltv.guide_path("main")))
+        writers["uk"].finish(xmltv.guide_path("uk"))
+        self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
+
     def test_rollback_failure_preserves_old_guide_and_fills_other_lineup(self):
         from app.guide import dvrguide, index
         cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])

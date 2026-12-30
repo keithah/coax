@@ -441,6 +441,7 @@ class Session:
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.engine_was = None      # (channel id, instance) its engine keeps, once another channel took the session over
         self.share = share.Share(self)
+        self.hls_snapshot = None  # cached while spawn time, engine file identity and shared ad timeline match
         self.proc = None
         self.screen = None          # the message shown in place of the video (app/screen.py)
         self.retune = False         # the message says to tune again (Hub._explain)
