@@ -187,8 +187,8 @@ class GameChannelRoutesTest(Pool):
         super().setUp()
         from tests import test_server_api as api
         harness = api.ApiTestCase("run")
+        self.addCleanup(harness.doCleanups)
         harness.setUp()
-        self.addCleanup(harness.tearDown)
         self.api = harness
         calls = self.calls = []
 
