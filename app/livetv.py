@@ -711,8 +711,8 @@ class LiveSyncer:
                     except Exception as exc:  # noqa: BLE001 - a failed rebuild must not block provisioning
                         from app.guide import xmltv
                         refreshed["error"] = xmltv.safe_error(exc)
-                        log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
-                                    self.dest, lineup_id, refreshed["error"])
+                        log.warning("%s live: XMLTV refresh before provisioning %s failed: %s (%s)",
+                                    self.dest, lineup_id, refreshed["error"], xmltv.error_trace(exc))
                 # This lineup's own verdict: a raised refresh rebuilt nobody, so it fails
                 # every lineup provisioned this pass (the next pass retries whole); a summary
                 # fails only the lineup it reports not ok.
@@ -891,8 +891,8 @@ class LiveSyncer:
                 # pass retries whole and clears the debt when the refresh succeeds.
                 from app.guide import xmltv
                 refresh_failed = True
-                log.warning("%s live: XMLTV refresh before provisioning %s failed: %s",
-                            self.dest, lineup_id, xmltv.safe_error(exc))
+                log.warning("%s live: XMLTV refresh before provisioning %s failed: %s (%s)",
+                            self.dest, lineup_id, xmltv.safe_error(exc), xmltv.error_trace(exc))
                 self._owed.add(lineup_id)
             else:
                 # xmltv.refresh never raises for a provider failure: it leaves any existing

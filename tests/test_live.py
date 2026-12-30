@@ -1,6 +1,7 @@
 """app.livetv.LiveSyncer: the generic push syncer for Jellyfin/Emby live TV (plan Task 3)."""
 
 import copy
+import errno
 import json
 import os
 import shutil
@@ -267,12 +268,15 @@ class LiveSyncerTest(unittest.TestCase):
 
     def test_failed_refresh_keeps_every_affected_lineup_owed(self):
         def boom(cfg):
-            raise RuntimeError("refresh boom")
+            raise OSError(errno.ENOSPC, "private detail", "/private/path")
         self.syncer.xmltv_refresh = boom
         self.cfg["channels"][0]["name"] = "One HD"
         self.cfg["channels"][1]["name"] = "Two HD"
-        with self.assertLogs("coax.livetv", level="WARNING"):
+        with self.assertLogs("coax.livetv", level="WARNING") as logs:
             self.syncer.sync_all()
+        self.assertIn(os.strerror(errno.ENOSPC), str(logs.output))
+        self.assertIn("app.livetv._sync:", str(logs.output))
+        self.assertNotIn("private", str(logs.output))
         self.assertEqual(self.fake.provisions(), [("provision", "main"), ("provision", "kids")])
         self.assertEqual(self.syncer._owed, {"main", "kids"})   # provisioned, guide still stale
         self.syncer.xmltv_refresh = lambda cfg: self.refreshes.append(cfg)
@@ -427,6 +431,7 @@ class LiveSyncerTest(unittest.TestCase):
             answer = self.syncer.add("main")
         self.assertIn("RuntimeError", str(logs.output))
         self.assertNotIn("refresh boom", str(logs.output))
+        self.assertIn("app.livetv._add_locked:", str(logs.output))
         self.assertTrue(answer["created"])
         self.assertEqual(self.fake.provisions(), [("provision", "main")])
         self.assertIn("main", self.syncer._owed)

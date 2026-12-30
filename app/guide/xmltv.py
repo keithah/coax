@@ -358,7 +358,7 @@ def safe_error(exc):
     return type(exc).__name__
 
 
-def _error_trace(exc):
+def error_trace(exc):
     """Location only. Exception text, source lines and file paths can include private data."""
     frames = traceback.walk_tb(exc.__traceback__)
     return " > ".join(f"{frame.f_globals.get('__name__', '?')}.{frame.f_code.co_name}:{line}"
@@ -836,7 +836,7 @@ def _refresh(config, sinks):
                 _add_games(config, lineup_id, writer)
             except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
                 reason = f"guide not updated: could not {action}: {safe_error(e)}"
-                log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
+                log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, error_trace(e))
                 writer.discard()
                 summary["lineups"][lineup_id] = {"ok": False, "error": reason}
                 continue
@@ -860,7 +860,7 @@ def _refresh(config, sinks):
                         "programmes": writer.programme_count}
                 except Exception as e:
                     reason = "guide not updated: could not publish XMLTV: " + safe_error(e)
-                    log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
+                    log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, error_trace(e))
                     summary["lineups"][lineup_id] = {"ok": False, "error": reason}
     finally:
         for writer in writers.values():
@@ -1079,7 +1079,7 @@ def _fill_empty_stations(config, writers):
 
 def _log_skipped(kind, lineup_id, exc):
     """A failed optional entry must not expose the guide text or an address."""
-    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, safe_error(exc), _error_trace(exc))
+    log.error("Skipped %s for lineup %s: %s (%s)", kind, lineup_id, safe_error(exc), error_trace(exc))
 
 
 def _add_events(config, lineup_id, writer, event_guide=None):
@@ -1288,7 +1288,7 @@ def refresh_events(config):
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
                 reason = "guide not updated: could not rewrite events: " + safe_error(e)
                 cause = e.__cause__ if isinstance(e, _GameRewriteError) else e
-                log.warning("XMLTV events for lineup %s: %s (%s)", lineup_id, reason, _error_trace(cause))
+                log.warning("XMLTV events for lineup %s: %s (%s)", lineup_id, reason, error_trace(cause))
                 summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": reason}
         return summary
 

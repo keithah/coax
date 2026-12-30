@@ -1292,7 +1292,7 @@ class Syncer:
                         except Exception as exc:  # noqa: BLE001
                             from app.guide import xmltv
                             reason = f"XMLTV {kind} refresh failed: {xmltv.safe_error(exc)}"
-                            log.warning("%s before the DVR guide download", reason)
+                            log.warning("%s before the DVR guide download (%s)", reason, xmltv.error_trace(exc))
                             rebuilt[kind] = False
                             rebuilt[kind + "_error"] = reason
                     summary = rebuilt[kind]

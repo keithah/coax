@@ -3871,6 +3871,28 @@ class SyncerTests(DvrTestCase):
             self.assertFalse(self.syncer.last_result(key)["ok"])
             self.assertIs(self.syncer.baseline[key], before[key])
 
+    def test_shared_events_exception_preserves_both_retries_and_the_safe_reason(self):
+        self.stop_background_sync()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        before = self.syncer.baseline.copy()
+        for key in ("cable", "sports"):
+            before[key]["games"] = [(5001, 1)]
+        self.syncer.events_refresh = mock.Mock(side_effect=OSError(errno.ENOSPC, "private detail", "/private/path"))
+        with self.assertLogs("coax.dvr", "WARNING") as logs:
+            self.syncer.sync_all()
+        self.syncer.events_refresh.assert_called_once()
+        self.assertIn("app.channels_dvr.publication_error:", str(logs.output))
+        self.assertNotIn("private", str(logs.output))
+        for key in ("cable", "sports"):
+            result = self.syncer.last_result(key)
+            self.assertFalse(result["ok"])
+            self.assertIn("XMLTV events refresh failed: " + os.strerror(errno.ENOSPC), result["error"])
+            self.assertNotIn("private", result["error"])
+            self.assertNotIn("publication_error", result["error"])
+            self.assertIs(self.syncer.baseline[key], before[key])
+
     def test_game_change_can_use_local_rewrite_after_failed_shared_refresh(self):
         self.stop_background_sync()
         self.store.update(lambda cfg: cfg["lineups"].append(
