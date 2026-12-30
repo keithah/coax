@@ -553,14 +553,19 @@ class RefreshTests(XmltvTestBase):
             stages = [w for writers in route.values() for w in writers if w.lineup_id == "main"]
             if not stages:
                 return parse(stream, wanted, route, sink)
-            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError(errno.ENOSPC, "private path")):
+            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError(number, "private path")):
                 return parse(stream, wanted, route, sink)
 
-        for part in ("channels", "programmes"):
-            with self.subTest(part=part), mock.patch.object(xmltv, "parse_source", break_stage):
+        for part, number in (("channels", errno.ENOSPC), ("programmes", errno.ENOSPC), ("channels", 2**64)):
+            with self.subTest(part=part, number=number), mock.patch.object(xmltv, "parse_source", break_stage):
                 with self.assertLogs(xmltv.log, "WARNING") as logs:
                     summary, _ = self.run_refresh(self.default_mapping(), cfg)
-                self.assert_disk_full_warning(logs, "Could not stage guide")
+                if number == errno.ENOSPC:
+                    self.assert_disk_full_warning(logs, "Could not stage guide")
+                else:
+                    self.assertIn("Could not stage guide for lineup main: OSError", "\n".join(logs.output))
+                    self.assertNotIn("private path", str(logs.output))
+                self.assertIn("incomplete guide fragment", "\n".join(logs.output))
                 self.assertTrue(summary["providers"]["p1"]["ok"])
                 self.assertFalse(summary["lineups"]["main"]["ok"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])

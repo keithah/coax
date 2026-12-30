@@ -474,7 +474,7 @@ function dvrAdminEditorCurrent(c) {
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
   if (!el) return;
-  const selected = el.querySelector?.('[data-dvrf="file"]');
+  const selected = el.querySelector('[data-dvrf="file"]');
   el.innerHTML = dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError);
   if (selected?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(selected);
 }
@@ -536,7 +536,7 @@ async function loadDvrAdminMaintenance() {
 }
 // A write refreshes one section. Restore edits and focus only in the same client's editor.
 function redrawDvrEditor(draw) {
-  const editor = () => root?.querySelector?.("[data-dvrclienteditor]");
+  const editor = () => root?.querySelector("[data-dvrclienteditor]");
   const before = editor();
   // Search and failed list reads can hide the editor for several redraws.
   if (!before && !dvrAdminDraft) return draw();

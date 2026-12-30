@@ -3976,19 +3976,22 @@ class SyncerTests(DvrTestCase):
 
     def test_failed_config_reload_stops_the_pass(self):
         self.stop_background_sync()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        self.fake.requests.clear()
         cfg = self.store.get()
-
-        def read():
-            self.store.get.side_effect = OSError("unavailable")
-            return cfg
-
-        with (mock.patch.object(self.store, "get", side_effect=read),
-              mock.patch.object(self.syncer, "_sync") as sync,
-              self.assertLogs(dvr.log, "ERROR") as logs):
-            self.syncer.sync_all()
-        self.assertIn("could not reload the config", logs.output[0])
-        sync.assert_not_called()
-        self.assertEqual(self.fake.calls(), [])
+        for completed in ([], ["cable"]):
+            reads = [cfg] * (1 + len(completed)) + [OSError("unavailable"), cfg]
+            with self.subTest(completed=completed):
+                with (mock.patch.object(self.store, "get", side_effect=reads) as read,
+                      mock.patch.object(self.syncer, "_sync", return_value={}) as sync,
+                      self.assertLogs(dvr.log, "ERROR") as logs):
+                    self.syncer.sync_all()
+                self.assertEqual(read.call_count, len(completed) + 2)
+                self.assertIn("could not reload the config", logs.output[0])
+                self.assertEqual([call.args[1] for call in sync.call_args_list], completed)
+                self.assertEqual(self.fake.calls(), [])
 
     def test_new_event_on_a_slot_downloads_guide(self):
         def second_lineup(cfg):

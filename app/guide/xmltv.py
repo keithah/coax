@@ -325,8 +325,14 @@ def _is_event_channel(config, ch):
 # Streaming parse
 # ----------------------------------------------------------------------
 
+class _DamagedFragment(OSError):
+    """A previous write failed. Never copy the partial guide."""
+
+
 def _write_error(exc):
     """Describe local I/O failures without including filenames or upstream data."""
+    if isinstance(exc, _DamagedFragment):
+        return "incomplete guide fragment after a previous write failure"
     if isinstance(exc, OSError) and isinstance(exc.errno, int) and exc.errno in errno.errorcode:
         return os.strerror(exc.errno)
     return type(exc).__name__
@@ -402,7 +408,7 @@ class _LineupWriter:
         positions before re-raising: a partial fragment must never reach finish()."""
         try:
             if stage.damaged:
-                raise OSError("incomplete guide fragment")
+                raise _DamagedFragment("incomplete guide fragment")
             stage.channels.close()
             stage.programmes.close()
             with self._append():
@@ -428,7 +434,7 @@ class _LineupWriter:
         A staged source updates its channel sets only after the copy succeeds.
         """
         if self.damaged:
-            raise OSError("guide fragment is damaged")
+            raise _DamagedFragment("guide fragment is damaged")
         unlist = coax_id is not None and coax_id not in self.listed
         self.damaged = True
         mark = self.checkpoint()

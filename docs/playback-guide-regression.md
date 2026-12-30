@@ -24,7 +24,7 @@ Delayed responses could overwrite a newer view, drop keyboard focus or leave fai
 
 Use the pinned dependencies from `.github/browser-requirements.txt` with Playwright’s cached Chromium or set `COAX_TEST_CHROME` to an installed Chromium executable. Without an explicit browser path, rendered tests skip if Playwright or cached Chromium is missing. With `COAX_TEST_CHROME` set, a missing dependency or invalid path fails the run.
 
-Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
+Run `python3 -m unittest tests.test_ui_pages tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In Settings, expand the disconnected DVR clients and use Tab to focus a row. Open its settings and check that focus stays on the same client through the redraw. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
 
 ## Full regression
 

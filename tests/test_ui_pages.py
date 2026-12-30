@@ -1908,7 +1908,7 @@ console.log(JSON.stringify(out));""" % (before, after))
         stubs = """
 const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
-let root = {}; const els = {};
+let root = { querySelector: () => null }; const els = {};
 let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
 const $ = (sel) => (els[sel] ??= { innerHTML: "", querySelector: () => null });
 const $$ = (sel) => els[sel] || [];

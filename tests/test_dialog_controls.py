@@ -1,4 +1,4 @@
-"""Accessible names and focus targets in the provider and channel dialogs."""
+"""Accessible names and focus targets in settings and dialogs."""
 
 import unittest
 
@@ -122,6 +122,30 @@ assert.deepEqual(await lookup("KABC"), []);
 assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
 assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 """)
+
+    def test_disconnected_dvr_client_keeps_keyboard_focus_after_redraw(self):
+        with chromium() as browser:
+            for width in (390, 1440):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={"width": width, "height": 844})
+                    page.route("**/*", fixture)
+                    page.goto("http://coax.test/")
+                    page.evaluate("""async () => {
+                        const settings = await import('/pages/settings.js');
+                        const clients = [{id: "a", hostname: "One"}, {id: "b", hostname: "Two"}];
+                        window.draw = () => settings.replaceDvrClients(document.querySelector("main"),
+                            settings.dvrAdminClientsListHtml({clients}, "", "", () => ""));
+                        draw();
+                    }""")
+                    page.locator("summary").click(timeout=5000)
+                    page.keyboard.press("Tab")
+                    page.keyboard.press("Tab")
+                    second = page.locator('[data-dvrclient="b"]')
+                    self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    page.evaluate("draw()")
+                    self.assertTrue(second.is_visible())
+                    self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    page.close()
 
     def test_catalog_image_error_reaches_the_station_lookup(self):
         with chromium() as browser:
