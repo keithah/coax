@@ -1899,7 +1899,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "focusDvrRefresh", "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "dvrActionKey", "syncDvrActions", "focusDvrRefresh", "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
@@ -1926,7 +1926,7 @@ let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvr
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
-const dvrClientWrites = new Set(); let dvrSubmission = 0;
+const dvrPending = new Set(), dvrClientWrites = new Set(); let dvrSubmission = 0;
 const calls = []; let failTrash = false;
 const CLIENTS = { total: 3, clients: [
   { id: "cid-live", hostname: "Living Room", alias: "Den TV", device: "AppleTV14,1", platform: "tvOS 27", connected: true, seen_at: 1797114000 },

@@ -56,6 +56,7 @@ let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvr
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
 const dvrClientWrites = new Set();
+const dvrPending = new Set();
 let dvrSubmission = 0;
 let dvrAdminTurns = { backups: 0, maintenance: 0, clients: 0, trash: 0, settings: 0 };
 
@@ -474,6 +475,40 @@ function dvrAdminEditorCurrent(c) {
   if (!cid || cid !== dvrAdminOpenCid) return "";
   return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
 }
+// A read can replace the opener while a confirmation or POST is pending. Native disabled
+// loses keyboard focus and busy() only guards the original DOM node.
+function dvrActionKey(button) {
+  const { dvract, action, name } = button.dataset;
+  const cid = button.closest("[data-dvrclienteditor]")?.dataset.dvrclienteditor;
+  return JSON.stringify([cfg?.channels_dvr?.url, cid, dvract, action, name]);
+}
+function syncDvrActions(section) {
+  for (const button of section.querySelectorAll("[data-dvract]")) {
+    const pending = dvrPending.has(dvrActionKey(button));
+    button.classList.toggle("loading", pending);
+    if (pending) button.setAttribute("aria-disabled", "true");
+    else button.removeAttribute("aria-disabled");
+  }
+}
+async function runDvrAction(button) {
+  const key = dvrActionKey(button);
+  if (dvrPending.has(key)) return;
+  const section = button.closest("[data-dvradmin]");
+  const focused = document.activeElement === button;
+  dvrPending.add(key);
+  syncDvrActions(section);
+  try {
+    await dvrAdminAct(button);
+  } finally {
+    dvrPending.delete(key);
+    if (root) syncDvrActions(root);
+    if (focused && section.isConnected && document.activeElement === document.body) {
+      const next = [...section.querySelectorAll("[data-dvract]")].find((el) => dvrActionKey(el) === key);
+      next?.focus({ preventScroll: true });
+      if (document.activeElement === document.body) focusDvrRefresh(section);
+    }
+  }
+}
 function focusDvrRefresh(section) {
   section?.querySelector("[data-dvradmin-refresh]")?.focus({ preventScroll: true });
 }
@@ -482,6 +517,11 @@ function replaceDvrSection(el, html, section = el) {
   const current = el.ownerDocument.activeElement;
   const active = current && el.contains(current) ? current : null;
   el.innerHTML = html;
+  if (dvrPending.size) syncDvrActions(el);
+  if (!dvrAdminOpenCid && active?.closest("[data-dvrclienteditor]")?.dataset?.dvrclienteditor) {
+    focusDvrRefresh(section);
+    return;
+  }
   // Client rows and editor fields have their own restoration after the disclosure opens.
   if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
   let next;
@@ -489,8 +529,8 @@ function replaceDvrSection(el, html, section = el) {
     next = el.querySelector("[data-dvrclientq]");
     if (next) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
   } else if (active.matches("[data-dvract]")) {
-    next = [...el.querySelectorAll("[data-dvract]")].find((button) =>
-      ["dvract", "action", "name"].every((key) => button.dataset[key] === active.dataset[key]));
+    const key = dvrActionKey(active);
+    next = [...el.querySelectorAll("[data-dvract]")].find((button) => dvrActionKey(button) === key);
   } else if (active.matches("a[download]")) {
     next = [...el.querySelectorAll("a[download]")].find((link) => link.href === active.href);
   } else if (active.matches("summary")) {
@@ -1839,14 +1879,7 @@ function wire() {
     }
     const dact = e.target.closest("[data-dvract]");
     if (dact) {
-      // Native disabled drops focus before a redraw can identify the action or a dialog can return to it.
-      if (dact.hasAttribute("aria-disabled")) return;
-      dact.setAttribute("aria-disabled", "true");
-      dact.classList.add("loading");
-      dvrAdminAct(dact).finally(() => {
-        dact.classList.remove("loading");
-        dact.removeAttribute("aria-disabled");
-      });
+      runDvrAction(dact);
       return;
     }
     const dcl = e.target.closest("[data-dvrclient]");

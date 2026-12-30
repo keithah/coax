@@ -144,6 +144,70 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
     def assert_focused(self, target):
         self.assertTrue(target.evaluate("el => el === document.activeElement"))
 
+    def test_dvr_pending_confirmation_and_write_survive_refresh(self):
+        with chromium() as browser:
+            backup = {"backups": [{"name": "one.zip"}]}
+            page, refresh = self.dvr_outputs(browser, backups=lambda: backup)
+            delete = page.locator('[data-dvract="backup-delete"]')
+            delete.press("Enter")
+            dialog = page.locator("#modalRoot [role=dialog]")
+            dialog.wait_for()
+            refresh("backups", "backups", {**backup, "last_backup": "While confirming"})
+            page.get_by_text("While confirming", exact=True).wait_for()
+            self.assertEqual(delete.get_attribute("aria-disabled"), "true")
+            dialog.get_by_text("Cancel", exact=True).press("Enter")
+            dialog.wait_for(state="detached")
+            self.assert_focused(delete)
+            self.assertIsNone(delete.get_attribute("aria-disabled"))
+
+            pending = []
+            page.route("**/api/dvr/maintenance/scan?*", lambda route: pending.append(route))
+            scan = page.locator('[data-action="scan"]')
+            with page.expect_request("**/api/dvr/maintenance/scan?*"):
+                scan.press("Enter")
+            refresh("maintenance", "frames", {"count": 37})
+            page.get_by_text("37 frames detected").first.wait_for()
+            self.assert_focused(scan)
+            self.assertEqual(scan.get_attribute("aria-disabled"), "true")
+            scan.press("Enter")
+            delete.focus()
+            pending[0].fulfill(json={})
+            page.locator('[data-action="scan"]:not([aria-disabled])').wait_for()
+            self.assertEqual(len(pending), 1)
+            self.assert_focused(delete)
+
+    def test_dvr_restore_closes_the_editor_and_focuses_client_refresh(self):
+        with chromium() as browser:
+            names = iter(["Before", "After"])
+            page, _ = self.dvr_outputs(
+                browser, backups=lambda: {"backups": [{"name": "one.zip"}]},
+                clients=lambda: {"clients": [{"id": "a", "hostname": next(names), "connected": True}]})
+            pending = []
+            page.route("**/api/dvr/backups/restore?*", lambda route: pending.append(route))
+            page.locator('[data-dvract="backup-restore"]').press("Enter")
+            with page.expect_request("**/api/dvr/backups/restore?*"):
+                page.locator("#modalRoot [data-ok]").press("Enter")
+            page.locator('[data-dvrclient="a"]').press("Enter")
+            page.locator('[data-dvrf="key"]').wait_for()
+            page.locator('[data-dvrf="alias"]').focus()
+            pending[0].fulfill(json={"ok": True})
+            page.locator('[data-dvrclient="a"]').get_by_text("After", exact=True).wait_for()
+            self.assertEqual(page.locator("[data-dvrclienteditor]").count(), 0)
+            self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
+
+    def test_closed_and_covered_dialogs_do_not_reclaim_focus(self):
+        with chromium() as browser:
+            page, _ = self.dvr_outputs(browser)
+            page.evaluate("""async () => {
+                const {confirmDialog, openModal} = await import('/ui.js');
+                confirmDialog({title: 'First', message: 'Confirm?'});
+                document.querySelector('[data-ok]').click();
+                confirmDialog({title: 'Second', message: 'Confirm?'});
+                openModal({title: 'Third', body: '<input id="top">'});
+                await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 60)));
+            }""")
+            self.assert_focused(page.locator("#top"))
+
     def test_dvr_keyboard_actions_restore_focus(self):
         with chromium() as browser:
             clients = iter([[{"id": "a", "hostname": name, "connected": True}] for name in ("One", "Renamed")] + [[]])
