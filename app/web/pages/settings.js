@@ -55,6 +55,8 @@ let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
+// Serialize different writes to the same client. dvrPending tracks each button separately
+// so a redraw can mark exactly which action is waiting, including confirmations.
 const dvrClientWrites = new Set();
 const dvrPending = new Set();
 let dvrSubmission = 0;
