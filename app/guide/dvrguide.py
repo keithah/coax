@@ -3,7 +3,8 @@
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
 never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a read that failed or gave no program, and
 rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh, also during a read. After a
-new index it has the rows of an opened Guide page built (Browser.prepare)."""
+new index it has the rows of an opened Guide page built (Browser.prepare). When an empty XMLTV station gains identified airings,
+Timer requests a full provider guide refresh once for the newly available schedules."""
 
 import functools
 import hashlib
@@ -215,32 +216,55 @@ _fill_lock = threading.Lock()
 _fill_pending = None
 
 
-def open_for_xmltv(config):
-    """Remember an empty lineup's need for a guide until this server publishes programs."""
+def _station_schedules(origin, stations):
+    """Take the fullest identified schedule per station, never the union of multiple tuners."""
+    reader = index.open_reader(SOURCE)
+    if reader is None:
+        return {}
+    with reader:
+        if reader.origin != origin or not reader.meta["programs"]:
+            return {}
+        sources = {}
+        for key, data in reader.channels().items():
+            station = data.get("station")
+            if station in stations and data.get("enabled"):
+                sources.setdefault(station, []).append(key)
+        now = int(time.time())
+        schedules = {}
+        for station, keys in sources.items():
+            rows = reader.programs(keys, now, now + index.KEEP_AHEAD)
+            programs = max(([p for p in group if p.program_id] for group in rows.values()), key=len, default=[])
+            if programs:
+                schedules[station] = programs
+        return schedules
+
+
+def schedules_for_xmltv(config, stations):
+    """Remember missing stations even if another device already supplied some listings."""
     global _fill_pending
     origin = _origin(config)
-    # A successful read must not miss a request made while the index was being replaced.
+    # Serialize the index snapshot with the timer so a concurrent publication cannot be missed.
     with _fill_lock:
-        reader = index.open_reader(SOURCE)
-        if reader is not None:
-            if reader.origin == origin and reader.meta["programs"]:
-                _fill_pending = None
-                return reader
-            with reader:
-                pass
-        if _fill_pending != origin:
-            log.info("XMLTV station fill waiting for the Channels DVR guide")
-        _fill_pending = origin
-        return None
+        schedules = _station_schedules(origin, stations) if stations else {}
+        missing = set(stations).difference(schedules)
+        _fill_pending = (origin, missing) if missing else None
+        return schedules
 
 
 def _resume_xmltv(config):
     global _fill_pending
     with _fill_lock:
-        if _fill_pending != _origin(config):
+        if not _fill_pending or _fill_pending[0] != _origin(config):
             return
-        _fill_pending = None
+        origin, missing = _fill_pending
+        ready = _station_schedules(origin, missing)
+        if not ready:
+            return
+        missing.difference_update(ready)
+        if not missing:
+            _fill_pending = None
     from app.providers import scheduler
+    log.info("DVR guide now covers %d waiting stations, refreshing XMLTV", len(ready))
     scheduler.request_guide()
 
 

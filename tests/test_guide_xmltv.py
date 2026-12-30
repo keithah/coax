@@ -276,6 +276,8 @@ class RefreshTests(XmltvTestBase):
                             subtitle="Part <1>", desc="This & that", genres=["Drama", "News"],
                             image="https://example.test/poster.png", episode="3.7")
                 out.program(key, now + 900, now + 1800, "From XMLTV")
+                if key == "b":
+                    out.program(key, now + 1800, now + 2700, "Movie", program_id="MV456")
             out.commit()
         mapping = self.default_mapping()
 
@@ -287,7 +289,7 @@ class RefreshTests(XmltvTestBase):
             return [p.findtext("title") for p in root.findall("programme[@channel='coax-4']")]
 
         empty = b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
-        self.assertEqual(titles(empty), ["A & B"])
+        self.assertEqual(titles(empty), ["A & B", "Movie"])
         programme = ET.parse(xmltv.guide_path("main")).find("programme[@channel='coax-4']")
         self.assertEqual(programme.get("start"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now - 100)))
         self.assertEqual(programme.get("stop"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now + 900)))
@@ -311,20 +313,55 @@ class RefreshTests(XmltvTestBase):
         xmltv._add_channel(writer, 4, cfg["channels"][3])
         store = mock.Mock()
         store.get.return_value = cfg
-        timer = dvrguide.Timer(store, read=mock.Mock(side_effect=[0, 10, 10]))
-        with mock.patch.object(dvrguide, "_fill_pending", None), mock.patch("app.providers.scheduler.request_guide") as ask:
+        timer = dvrguide.Timer(store, read=mock.Mock(side_effect=[0, 10, 10, 10, 10]))
+        now = int(time.time())
+
+        def publish(origin, station):
+            with index.Writer("dvr", origin=origin) as out:
+                out.channel("a", {"station": station, "enabled": True})
+                out.program("a", now, now + 900, "Show", program_id="EP123")
+                out.commit()
+
+        with mock.patch.object(dvrguide, "_fill_pending", None), mock.patch.object(timer, "_due", return_value=True), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
             xmltv._fill_empty_stations(cfg, {"main": writer})
             timer._guide()
-            ask.assert_not_called()
-            with index.Writer("dvr", origin="wrong") as out:
-                out.channel("a", {"station": "50000", "enabled": True})
-                out.program("a", 100, 200, "Other", program_id="EP123")
-                out.commit()
+            publish("wrong", "50000")
             xmltv._fill_empty_stations(cfg, {"main": writer})
+            timer._guide()
+            publish(dvrguide._origin(cfg), "50001")
+            xmltv._fill_empty_stations(cfg, {"main": writer})
+            timer._guide()
             self.assertEqual(writer.programme_count, 0)
+            ask.assert_not_called()
+            publish(dvrguide._origin(cfg), "50000")
             timer._guide()
             timer._guide()
             ask.assert_called_once_with()
+            xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assertEqual(writer.programme_count, 1)
+
+    def test_waiting_stations_trigger_only_when_their_own_airings_arrive(self):
+        from app.guide import dvrguide
+        cfg = {"channels_dvr": {"url": "http://dvr.test"}}
+        available = {"a"}
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch.object(dvrguide, "_station_schedules",
+                                  side_effect=lambda origin, wanted: {k: [1] for k in available & wanted}), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            self.assertEqual(dvrguide.schedules_for_xmltv(cfg, {"a", "b", "c"}), {"a": [1]})
+            available.add("other")
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_not_called()
+            available.add("b")
+            dvrguide._resume_xmltv({"channels_dvr": {"url": "http://other.test"}})
+            ask.assert_not_called()
+            dvrguide._resume_xmltv(cfg)
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_called_once_with()
+            available.add("c")
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 2)
 
     def test_dvr_fill_respects_exclusions_before_reading_the_index(self):
         from app.guide import index

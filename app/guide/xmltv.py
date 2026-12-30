@@ -888,7 +888,7 @@ def _fill_empty_stations(config, writers):
     sent to the DVR can never feed back into this file."""
     if not (config.get("channels_dvr") or {}).get("url"):
         return
-    from app.guide import dvrguide, index
+    from app.guide import dvrguide
     try:
         channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
         wants = {}
@@ -901,35 +901,18 @@ def _fill_empty_stations(config, writers):
                 station = str(g.get("station_id") or "").strip()
                 if station and g.get("mode") == "gracenote" and not _is_event_channel(config, ch):
                     wants.setdefault(station, []).append((cid, writer))
-        if not wants:
-            return
-        reader = dvrguide.open_for_xmltv(config)
-        if reader is None:
-            return
-        with reader:
-            sources = {}
-            for key, data in reader.channels().items():
-                station = data.get("station")
-                if station in wants and data.get("enabled"):
-                    sources.setdefault(station, []).append(key)
-            now = int(time.time())
-            for station, keys in sources.items():
-                # The same station can be on several tuners. Use one schedule, never their union.
-                rows = reader.programs(keys, now, now + index.KEEP_AHEAD)
-                programs = max(([p for p in group if p.program_id] for group in rows.values()), key=len, default=[])
-                if not programs:
-                    continue
-                for cid, writer in wants[station]:
-                    mark = writer.checkpoint()
-                    try:
-                        for program in programs:
-                            elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
-                            writer.programmes.write(_serialize(elem, cid, "channel"))
-                            writer.programme_count += 1
-                    except Exception:
-                        writer.rollback(mark, cid, True)
-                        raise
-                    writer.covered.add(cid)
+        for station, programs in dvrguide.schedules_for_xmltv(config, wants).items():
+            for cid, writer in wants[station]:
+                mark = writer.checkpoint()
+                try:
+                    for program in programs:
+                        elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
+                        writer.programmes.write(_serialize(elem, cid, "channel"))
+                        writer.programme_count += 1
+                except Exception:
+                    writer.rollback(mark, cid, True)
+                    raise
+                writer.covered.add(cid)
     except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup
         log.warning("DVR listings not added: %s", type(exc).__name__)
 
