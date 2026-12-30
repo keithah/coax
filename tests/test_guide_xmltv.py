@@ -574,7 +574,13 @@ class RefreshTests(XmltvTestBase):
                 with mock.patch.object(xmltv, "_LineupWriter", start), self.assertLogs(xmltv.log, "WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
                 self.assert_disk_full_warning(logs, "Could not start" if fail == "destination" else "Could not stage")
-                self.assertEqual(summary["lineups"]["main"]["ok"], fail == "bonus")
+                result = summary["lineups"]["main"]
+                self.assertEqual(result["ok"], fail == "bonus")
+                if fail != "bonus":
+                    self.assertIn(os.strerror(errno.ENOSPC), result["error"])
+                if fail == "required":
+                    self.assertIn("stage p1", result["error"])
+                    self.assertNotIn("copy", result["error"])
                 self.assertNotIn("private path", str(summary))
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
@@ -652,6 +658,9 @@ class RefreshTests(XmltvTestBase):
                     self.assertIn("Could not stage guide for lineup main: OSError", "\n".join(logs.output))
                     self.assertNotIn("private path", str(logs.output))
                 self.assertIn("incomplete guide fragment", "\n".join(logs.output))
+                self.assertIn("stage p1", summary["lineups"]["main"]["error"])
+                if number == errno.ENOSPC:
+                    self.assertIn(os.strerror(number), summary["lineups"]["main"]["error"])
                 self.assertTrue(summary["providers"]["p1"]["ok"])
                 self.assertFalse(summary["lineups"]["main"]["ok"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
@@ -713,6 +722,9 @@ class RefreshTests(XmltvTestBase):
                     summary, _ = self.run_refresh(mapping, cfg)
                 self.assert_disk_full_warning(logs, "Could not copy provider")
                 self.assertEqual(summary["lineups"]["main"]["ok"], optional)
+                if not optional:
+                    self.assertIn("copy p1", summary["lineups"]["main"]["error"])
+                    self.assertIn(os.strerror(errno.ENOSPC), summary["lineups"]["main"]["error"])
                 self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 guide = ET.parse(xmltv.guide_path("main"))
@@ -1226,6 +1238,24 @@ class EventChannelTests(XmltvTestBase):
         self.assertEqual(summary["lineups"]["main"], {"ok": True, "programmes": len(root.findall("programme"))})
         self.assertEqual(summary["lineups"]["uk"], {"ok": True, "programmes": 1})   # no event channels: kept as is
         self.assertEqual(self.leftovers(), [])
+
+    def test_event_rewrite_reports_invalid_xml_without_file_contents(self):
+        cfg = self.config()
+        self.run_refresh(self.default_mapping(), cfg)
+        for document, reason in (("<private/>", "not an XMLTV document"),
+                                 ("<tv>\n<private></tv>", "mismatched tag at line 2")):
+            with self.subTest(reason=reason):
+                with open(xmltv.guide_path("main"), "w", encoding="utf-8") as handle:
+                    handle.write(document)
+                with self.assertLogs(xmltv.log, "WARNING") as logs:
+                    results = xmltv.refresh_events(cfg)["lineups"]
+                self.assertFalse(results["main"]["ok"])
+                self.assertTrue(results["uk"]["ok"])
+                self.assertIn(reason, results["main"]["error"])
+                self.assertIn(reason, str(logs.output))
+                self.assertNotIn("private", str((results, logs.output)))
+                self.assertEqual(self.read(), document)
+                self.assertEqual(self.leftovers(), [])
 
     def test_refresh_events_failure_keeps_old_file(self):
         config = self.config()
