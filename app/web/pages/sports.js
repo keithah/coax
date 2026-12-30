@@ -109,14 +109,17 @@ function onClick(e) {
 // A redraw replaces the control the keyboard is on: put focus back on its twin, found by its data attributes.
 function keepFocus(el, redraw) {
   const a = document.activeElement;
-  const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-")).map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
+  const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-") && x.name !== "data-on").map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
   const id = twin && a.closest?.(".sp-node")?.dataset.id;
-  const inResults = twin && a.closest?.(".sp-results");
+  const inResults = !id && twin && a.closest?.(".sp-results");
   redraw();
   if (!twin) return;
   // Failed searches replace the results card. A matching control elsewhere belongs to another list.
-  const retrySearch = inResults && el.querySelector("[data-retrysearch]");
-  if (retrySearch) return retrySearch.focus({ preventScroll: true });
+  if (inResults) {
+    const target = el.querySelector("[data-retrysearch]") || el.querySelector(".sp-results")?.querySelector(twin)
+      || root?.querySelector("#spQ");
+    return target?.focus({ preventScroll: true });
+  }
   // Favorites and other leagues can contain the same controls. Prefer the original path.
   const row = id && el.querySelector(`.sp-node[data-id="${CSS.escape(id)}"]`);
   const scope = row || el;
@@ -754,27 +757,38 @@ export function openGame(key) {
     if (!html || shown === html || m.closed) return;
     shown = html;
     keepFocus(m.body, () => { m.body.innerHTML = html; });
+    if (m.recording) {
+      const button = m.body.querySelector("[data-record]");
+      if (button) button.ariaDisabled = "true";
+    }
   };
   m.el.addEventListener("change", onChange);
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-record]");
-    if (b) await setRecord(b.dataset.record, b.dataset.on === "1", b);
+    if (!b || m.recording) return;
+    // Native disabled drops keyboard focus. Guard the whole request even if a redraw replaces the button.
+    m.recording = true;
+    b.ariaDisabled = "true";
+    try {
+      await setRecord(b.dataset.record, b.dataset.on === "1", b);
+    } finally {
+      m.recording = false;
+      const button = b.isConnected ? b : m.body.querySelector("[data-record]");
+      if (button) button.ariaDisabled = null;
+    }
   });
 }
 
 // Record or cancel one game. A refusal (the game channel limit, Channels DVR out of reach) pops up beside the button. True when saved.
 export async function setRecord(key, on, btn) {
-  if (btn) btn.disabled = true;
   try {
     const r = await api.sportsRecord(key, on);
     if (r?.counter) st.counter = r.counter;
     // the answer first, so a refresh that fails cannot show the old state
     for (const games of gameLists()) (games || []).forEach((g) => { if (g.key === key) g.record = r?.record ?? null; });
     await reload();
-    if (btn?.isConnected) btn.disabled = false;   // not drawn again (its game left every list): never left dead
     return true;
   } catch (e) {
-    if (btn) btn.disabled = false;
     showRefused(btn, e.message);
     return false;
   }

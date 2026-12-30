@@ -384,6 +384,57 @@ on.click(); return { shown, same: after === before, checked, open, left: added.l
         self.assertTrue(got["open"])                               # and stays open
         self.assertEqual(got["left"], 0)                           # the next click closes the message
 
+    def test_search_refresh_keeps_the_result_or_returns_to_search(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+root = { querySelector: q => q === "#spQ" && target("search") };
+for (const attrs of [{ team: "club" }, { fav: "team", key: "club" }, { guide: "league", key: "cup" }]) {
+  const attributes = Object.entries(attrs).map(([key, value]) => ({ name: "data-" + key, value }));
+  const selector = attributes.map(x => `[${x.name}="${x.value}"]`).join("");
+  for (const state of ["present", "removed", "empty"]) {
+    document.activeElement = { attributes, closest: q => q === ".sp-results" ? {} : null };
+    const results = { querySelector: q => q === selector && state === "present" && target("results") };
+    keepFocus({ contains: () => true, querySelector: q =>
+      q === ".sp-results" ? (state === "empty" ? null : results) : q === selector && target("schedule")
+    }, () => {});
+  }
+}
+return focused;""")
+        self.assertEqual(got, ["results", "search", "search"] * 3)
+
+    def test_record_focus_survives_refusal_and_action_changes_without_stealing_focus(self):
+        got = self.run_js(self.PANEL + """
+globalThis.CSS = { escape: String };
+let button;
+const other = {};
+const body = modal.body;
+Object.defineProperty(body, "innerHTML", { set(html) {
+  if (button) button.isConnected = false;
+  const action = html.match(/data-record="g2" data-on="([01])"/)[1];
+  button = { ...sw, dataset: { record: "g2", on: action },
+    attributes: [{ name: "data-record", value: "g2" }, { name: "data-on", value: action }],
+    focus() { document.activeElement = this; },
+    set disabled(value) { if (value) document.activeElement = null; } };
+}});
+body.contains = a => a === button;
+body.querySelector = q => ['[data-record="g2"]', '[data-record]'].includes(q) ? button : null;
+body.innerHTML = panelHtml(findGame("g2"));
+const checks = [];
+for (const step of ["refused", "record", "cancel", "move"]) {
+  globalThis.full = step === "refused";
+  button.focus();
+  const pending = modal.click(button);
+  checks.push(document.activeElement === button && button.ariaDisabled === "true");
+  await modal.click(button);
+  if (step === "move") document.activeElement = other;
+  await pending;
+  checks.push(document.activeElement === (step === "move" ? other : button) && !button.ariaDisabled, button.dataset.on);
+}
+return [checks, asked.filter(a => a.startsWith("POST")).length];""")
+        self.assertEqual(got, [[True, True, "1", True, True, "0", True, True, "1", True, True, "0"], 4])
+
     def test_record_then_cancel_in_the_panel(self):
         got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
 const btn = (on) => ({ dataset: { record: "g2", on: on ? "1" : "0" }, ...sw });
