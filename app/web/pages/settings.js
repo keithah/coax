@@ -51,6 +51,7 @@ let dvrAdminFor = "";   // the saved DVR destination (url|enabled) the admin rea
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
@@ -75,6 +76,7 @@ export async function mount(el) {
   guideStatus = null; guideFailed = false; guideTurn++; zapTurn++;
   dvrAdminStarted = false; dvrAdminFor = ""; dvrAdminBackups = null; dvrAdminBackupsError = "";
   dvrAdminFrames = null; dvrAdminFramesError = ""; dvrAdminMissing = null; dvrAdminMissingError = "";
+  dvrAdminAwayOpen = false;
   dvrAdminClients = null; dvrAdminClientsError = ""; dvrAdminClientQ = ""; dvrAdminOpenCid = ""; dvrAdminDraft = null;
   dvrAdminSettingsFor = ""; dvrAdminSettings = null; dvrAdminGlobal = null; dvrAdminSettingsError = ""; dvrAdminGlobalError = ""; dvrAdminSettingsLoading = false;
   dvrAdminTrash = null; dvrAdminTrashError = "";
@@ -130,6 +132,7 @@ export async function mount(el) {
   render();
 }
 export function unmount() {
+  dvrAdminAwayOpen = false;
   clearTimeout(homeTimer);
   clearTimeout(tunnelTimer);
   stopConnect(); connect = null;
@@ -211,6 +214,7 @@ function resetDvrAdmin() {
   dvrAdminTurns = { ...dvrAdminTurns };  // a new owner for writes still in flight
   for (const k in dvrAdminTurns) dvrAdminTurns[k]++;   // an in-flight read for the old server is dropped
   drawDvrAdminBackups(); drawDvrAdminMaintenance(); drawDvrAdminClients(); drawDvrAdminTrash();
+  dvrAdminAwayOpen = false;   // discard the old DVR’s disclosure captured by the draw
 }
 function reloadDvrAdminIfDestChanged() {
   if (!dvrAdminStarted || dvrAdminFor === dvrAdminDest()) return;
@@ -478,13 +482,31 @@ function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
   if (el) el.innerHTML = dvrAdminMaintenanceHtml(dvrAdminFrames, dvrAdminFramesError, dvrAdminMissing, dvrAdminMissingError);
 }
+function replaceDvrClients(el, html) {
+  // Both the loading and settings draws replace the disclosure and the focused row.
+  const previous = el.querySelector?.("details");
+  const editorId = (group) => group?.querySelector?.("[data-dvrclienteditor]")?.dataset.dvrclienteditor;
+  const oldEditor = editorId(previous);
+  // Search results and read errors temporarily remove the disclosure.
+  if (previous) dvrAdminAwayOpen = previous.open;
+  const focused = el.querySelector?.("[data-dvrclient]:focus")?.dataset.dvrclient;
+  el.innerHTML = html;
+  const away = el.querySelector?.("details");
+  // Reveal an editor entering this group, but respect a collapse around the same editor.
+  const editor = editorId(away);
+  if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
+  if (focused) {
+    const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
+    row?.focus({ preventScroll: true });
+  }
+}
 function drawDvrAdminClients() {
   const el = $("#dvrAdminClients", root);
-  if (el) el.innerHTML = dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+  if (el) replaceDvrClients(el, dvrAdminClientsHtml(dvrAdminClients, dvrAdminClientsError, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c)));
 }
 function drawDvrAdminClientList() {
   const el = $("#dvrAdminClientList", root);
-  if (el) el.innerHTML = dvrAdminClientsListHtml(dvrAdminClients, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c));
+  if (el) replaceDvrClients(el, dvrAdminClientsListHtml(dvrAdminClients, dvrAdminClientQ, dvrAdminOpenCid, (c) => dvrAdminEditorCurrent(c)));
 }
 function drawDvrAdminTrash() {
   const el = $("#dvrAdminTrash", root);
@@ -1009,8 +1031,8 @@ function render() {
       <div class="card-body stack" style="gap:12px">
         <div class="row row-wrap" style="gap:16px;align-items:end">
           <label class="switch"><input type="checkbox" data-bk="enabled" ${d.backups.enabled ? "checked" : ""}><span class="track"></span><span>Daily backup</span></label>
-          <div class="field"><label>At</label><input class="input input-sm mono" type="time" data-bk="time" value="${esc(d.backups.time)}"></div>
-          <div class="field"><label>Keep</label><input class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
+          <div class="field"><label for="bk-time">At</label><input id="bk-time" class="input input-sm mono" type="time" data-bk="time" value="${esc(d.backups.time)}"></div>
+          <div class="field"><label for="bk-keep">Keep</label><input id="bk-keep" class="input input-sm mono" type="number" min="1" max="365" data-bk="keep" value="${esc(d.backups.keep)}"></div>
           <span class="faint small" id="bkTz"></span></div>
         <div class="stack" id="bkList" style="gap:8px"><span class="skel" style="height:40px"></span></div></div></section>
 
@@ -1042,9 +1064,9 @@ function render() {
       <div class="card-body stack" style="gap:14px">
         <div class="row row-wrap" style="gap:16px;align-items:center">
           <label class="switch"><input type="checkbox" data-eg="enabled" ${d.egress.enabled ? "checked" : ""}><span class="track"></span><span>Use a VPN or WARP for provider traffic</span></label>
-          <div class="field"><label>Choosing</label><select class="input input-sm" data-eg="mode"><option value="auto" ${d.egress.mode === "auto" ? "selected" : ""}>Automatic (measure and pick)</option><option value="fixed" ${d.egress.mode === "fixed" ? "selected" : ""}>Fixed (I choose per provider)</option></select></div>
-          <div class="field"><label>Measure every (minutes)</label><input class="input input-sm mono" type="number" min="5" max="1440" data-eg="interval_minutes" value="${esc(d.egress.interval_minutes)}"></div>
-          <div class="field"><label>Send every provider through</label><select class="input input-sm" data-eg="default_endpoint">
+          <div class="field"><label for="eg-mode">Choosing</label><select id="eg-mode" class="input input-sm" data-eg="mode"><option value="auto" ${d.egress.mode === "auto" ? "selected" : ""}>Automatic (measure and pick)</option><option value="fixed" ${d.egress.mode === "fixed" ? "selected" : ""}>Fixed (I choose per provider)</option></select></div>
+          <div class="field"><label for="eg-interval_minutes">Measure every (minutes)</label><input id="eg-interval_minutes" class="input input-sm mono" type="number" min="5" max="1440" data-eg="interval_minutes" value="${esc(d.egress.interval_minutes)}"></div>
+          <div class="field"><label for="eg-default_endpoint">Send every provider through</label><select id="eg-default_endpoint" class="input input-sm" data-eg="default_endpoint">
             <option value="" ${!d.egress.default_endpoint ? "selected" : ""}>My own choice per provider (or automatic)</option>
             <option value="direct" ${d.egress.default_endpoint === "direct" ? "selected" : ""}>Direct, no VPN</option>
             ${(d.egress.endpoints || []).map((e) => `<option value="${esc(e.id)}" ${d.egress.default_endpoint === e.id ? "selected" : ""}>${esc(e.name || e.id)}</option>`).join("")}
@@ -1357,10 +1379,10 @@ async function syncLiveServer(dest) {
 function xsHtml() {
   if (!draft.xmltv_sources.length) return `<p class="faint small">None. Provider XMLTV feeds are always available.</p>`;
   return draft.xmltv_sources.map((s, i) => `<div class="line-row xs-row" data-xi="${i}">
-    <div class="field"><label>Name</label><input class="input input-sm" data-xf="name" value="${esc(s.name || "")}"></div>
+    <div class="field"><label for="xf-name-${i}">Name</label><input id="xf-name-${i}" class="input input-sm" data-xf="name" value="${esc(s.name || "")}"></div>
     ${s.plex ? `<div class="field"><label>Plex lineup</label><div class="small mono" style="overflow-wrap:anywhere">${esc(s.plex.lineup || "")}</div></div>`
-      : `<div class="field"><label>URL (gzip or plain)</label><input class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
-    <div class="field"><label>Refresh (h)</label><input class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
+      : `<div class="field"><label for="xf-url-${i}">URL (gzip or plain)</label><input id="xf-url-${i}" class="input input-sm mono" data-xf="url" value="${esc(s.url || "")}" placeholder="https://example.com/guide.xml.gz"></div>`}
+    <div class="field"><label for="xf-refresh_hours-${i}">Refresh (h)</label><input id="xf-refresh_hours-${i}" class="input input-sm mono" type="number" min="1" data-xf="refresh_hours" value="${esc(s.refresh_hours ?? 24)}"></div>
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" ${s.id ? `data-need="admin"` : ""} aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
 const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
@@ -1388,28 +1410,28 @@ function egHtml() {
   return list.map((e, i) => `
     <div class="stack" style="gap:6px;padding:10px 0;border-top:1px solid var(--line)" data-egi="${i}">
       <div class="row row-wrap" style="gap:8px;align-items:end">
-        <div class="field"><label>Kind</label><select class="input input-sm" data-egf="kind">
+        <div class="field"><label for="egf-kind-${i}">Kind</label><select id="egf-kind-${i}" class="input input-sm" data-egf="kind">
           <option value="gluetun" ${e.kind === "gluetun" ? "selected" : ""}>Gluetun</option>
           <option value="warp" ${e.kind === "warp" ? "selected" : ""}>WARP</option>
           <option value="direct" ${e.kind === "direct" ? "selected" : ""}>Other SOCKS</option></select></div>
-        <div class="field" style="flex:1;min-width:150px"><label>Name</label><input class="input input-sm" data-egf="name" value="${esc(e.name || "")}" placeholder="${e.kind === "warp" ? "WARP" : "Mullvad NL"}"></div>
-        <div class="field" style="flex:1;min-width:150px"><label>SOCKS address</label><input class="input input-sm mono" data-egf="socks" value="${esc(e.socks || "")}" placeholder="127.0.0.1:1080"></div>
+        <div class="field" style="flex:1;min-width:150px"><label for="egf-name-${i}">Name</label><input id="egf-name-${i}" class="input input-sm" data-egf="name" value="${esc(e.name || "")}" placeholder="${e.kind === "warp" ? "WARP" : "Mullvad NL"}"></div>
+        <div class="field" style="flex:1;min-width:150px"><label for="egf-socks-${i}">SOCKS address</label><input id="egf-socks-${i}" class="input input-sm mono" data-egf="socks" value="${esc(e.socks || "")}" placeholder="127.0.0.1:1080"></div>
         <label class="switch"><input type="checkbox" data-egf="enabled" ${e.enabled !== false ? "checked" : ""}><span class="track"></span><span>On</span></label>
       </div>
       <div class="row row-wrap" style="gap:8px;align-items:end">
-        <div class="field" style="flex:1;min-width:170px"><label>Control server (optional)</label><input class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://gluetun-a:8000"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
-        <div class="field" style="flex:1;min-width:130px"><label>API key</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
-        <div class="field"><label>Country</label><input class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:130px"><span class="hint">ISO or name, comma-separated. Auto leaves it to Gluetun.</span></div>
-        <div class="field"><label>City</label><input class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:120px"></div>
-        <div class="field"><label>One server</label><input class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:140px"></div>
+        <div class="field" style="flex:1;min-width:170px"><label for="egf-control_url-${i}">Control server (optional)</label><input id="egf-control_url-${i}" class="input input-sm mono" data-egf="control_url" value="${esc(e.control_url || "")}" placeholder="http://gluetun-a:8000"><span class="hint">Gluetun's control server: proves the tunnel is up and shows its exit IP.</span></div>
+        <div class="field" style="flex:1;min-width:130px"><label for="egf-api_key-${i}">API key</label><input id="egf-api_key-${i}" class="input input-sm mono" type="password" autocomplete="off" data-egf="api_key" value="${esc(e.api_key || "")}" placeholder="X-API-Key"></div>
+        <div class="field"><label for="egf-country-${i}">Country</label><input id="egf-country-${i}" class="input input-sm mono" data-egf="country" value="${esc(e.country || "")}" placeholder="auto" style="width:130px"><span class="hint">ISO or name, comma-separated. Auto leaves it to Gluetun.</span></div>
+        <div class="field"><label for="egf-city-${i}">City</label><input id="egf-city-${i}" class="input input-sm mono" data-egf="city" value="${esc(e.city || "")}" placeholder="auto" style="width:120px"></div>
+        <div class="field"><label for="egf-servers-${i}">One server</label><input id="egf-servers-${i}" class="input input-sm mono" data-egf="servers" value="${esc(e.servers || "")}" placeholder="auto" style="width:140px"></div>
       </div>
       ${e.kind === "gluetun" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
-        <div class="field" style="flex:1;min-width:150px"><label>VPN provider in that container</label><input class="input input-sm mono" data-egf="vpn_provider" value="${esc(e.vpn_provider || "")}" placeholder="mullvad"><span class="hint">Only checked against the container, never sent: the provider cannot be changed from coax.</span></div>
+        <div class="field" style="flex:1;min-width:150px"><label for="egf-vpn_provider-${i}">VPN provider in that container</label><input id="egf-vpn_provider-${i}" class="input input-sm mono" data-egf="vpn_provider" value="${esc(e.vpn_provider || "")}" placeholder="mullvad"><span class="hint">Only checked against the container, never sent: the provider cannot be changed from coax.</span></div>
         <button class="btn btn-sm" data-egapply="${i}">${icon("refresh")}Apply location now</button>
         <span class="faint small" id="ega${i}" aria-live="polite">${esc((egOne[e.id + ":apply"] && egOne[e.id + ":apply"].text) || "")}</span>
       </div>` : ""}
       ${e.kind === "warp" ? `<div class="row row-wrap" style="gap:8px;align-items:end">
-        <div class="field" style="flex:1;min-width:200px"><label>WARP+ license key (optional)</label><input class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
+        <div class="field" style="flex:1;min-width:200px"><label for="egf-license_key-${i}">WARP+ license key (optional)</label><input id="egf-license_key-${i}" class="input input-sm mono" type="password" autocomplete="off" data-egf="license_key" value="${esc(e.license_key || "")}" placeholder="leave empty for the free WARP pool"><span class="hint">Set as WARP_LICENSE_KEY on the WARP container; delete its data folder to re-register.</span></div>
       </div>` : ""}
       <div class="row row-wrap" style="gap:8px;align-items:center">
         <button class="btn btn-sm" data-egtest1="${i}">${icon("refresh")}Test this endpoint</button>
@@ -1486,7 +1508,7 @@ function egAssignHtml() {
     <div class="faint small">Path per provider (overrides the choice above; Automatic follows the measurement).</div>
     ${providers.map((p) => `<div class="row row-wrap" style="gap:8px;align-items:center">
       <span style="min-width:140px">${esc(p.name || p.id)}</span>
-      <select class="input input-sm" data-egp="${esc(p.id)}">${options((draft.egress.assignments || {})[p.id])}</select>
+      <select class="input input-sm" data-egp="${esc(p.id)}" aria-label="Path for ${esc(p.name || p.id)}">${options((draft.egress.assignments || {})[p.id])}</select>
     </div>`).join("")}
   </div>`;
 }
@@ -1527,7 +1549,7 @@ function egReportHtml() {
     const at = place(exitOf(p.chosen || "direct"), true);
     return `<tr><td>${esc(p.name || p.id)}</td><td>${videoFromHtml(egPanels[p.id])}</td>${cells}<td style="white-space:nowrap">${esc(pick)}${at ? `<div class="faint small">${esc(at)}</div>` : ""}</td></tr>`;
   }).join("");
-  return `<div class="table-wrap"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
+  return `<div class="table-wrap" tabindex="0" role="region" aria-label="VPN measurements"><table class="table"><thead>${head}</thead><tbody>${body}</tbody></table></div>
     <p class="faint small">Lower is better. Hover a score for the numbers behind it.</p>`;
 }
 
@@ -1988,8 +2010,8 @@ const COUNTRIES = [
 function regionsHtml() {
   if (!draft.regions.length) return `<p class="faint small">No region set: guide matching searches all of Gracenote, so stations from other countries can show up. Add your country and postal code.</p>`;
   return draft.regions.map((r, i) => `<div class="line-row region-row">
-    <div class="field"><label>Country</label><select class="input input-sm" data-rc="${i}">${COUNTRIES.map(([c, n]) => `<option value="${c}" ${r.country === c ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
-    <div class="field"><label>Postal code</label><input class="input input-sm mono" data-rp="${i}" data-private value="${esc(r.postal || "")}" placeholder="e.g. 10001"></div>
+    <div class="field"><label for="rc-${i}">Country</label><select id="rc-${i}" class="input input-sm" data-rc="${i}">${COUNTRIES.map(([c, n]) => `<option value="${c}" ${r.country === c ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>
+    <div class="field"><label for="rp-${i}">Postal code</label><input id="rp-${i}" class="input input-sm mono" data-rp="${i}" data-private value="${esc(r.postal || "")}" placeholder="e.g. 10001"></div>
     <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rrm="${i}" aria-label="Remove region">${icon("trash")}</button></div>`).join("");
 }
 async function loadBackups() {
@@ -2002,7 +2024,7 @@ async function loadBackups() {
       <div><div class="mono small">${esc(b.created)}</div><div class="faint small">${esc(b.kind)}${b.channels != null ? ` · ${b.channels} channels · ${b.providers} providers` : ""}</div></div>
       <button class="btn btn-sm" data-bkrestore="${esc(b.name)}" data-need="admin">Restore</button>
       <a class="btn btn-sm btn-ghost" data-need="admin" href="/api/backups/${encodeURIComponent(b.name)}">${icon("download")}Download</a>
-      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}" data-need="admin">${icon("trash")}</button></div>`).join("")
+      <button class="btn btn-sm btn-ghost btn-danger" data-bkdel="${esc(b.name)}" aria-label="Delete backup ${esc(b.name)}" data-need="admin">${icon("trash")}</button></div>`).join("")
       : `<p class="faint small">No backups yet. Press Back up now, or wait for the daily one.</p>`;
   } catch (e) { el.innerHTML = `<p class="faint small">${esc(e.message)}</p>`; }
 }

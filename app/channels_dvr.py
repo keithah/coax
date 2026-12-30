@@ -733,6 +733,19 @@ def _default_m3u(cfg, lineup_id, part=None):
     return output.m3u(cfg, lineup_id, part)
 
 
+def _guide_config(cfg):
+    """Ignore the two source bookkeeping fields a sync can save between lineup downloads."""
+    lineups = []
+    for lineup in cfg.get("lineups") or []:
+        if lineup.get("dvr"):
+            settings = lineup["dvr"].copy()
+            settings.pop("limit", None)
+            settings.pop("hls_key", None)
+            lineup = dict(lineup, dvr=settings)
+        lineups.append(lineup)
+    return dict(cfg, lineups=lineups)
+
+
 def _default_xmltv_refresh(cfg):
     from app.guide import xmltv
     return xmltv.refresh(cfg, wait=False)       # the DVR is asked to download the guide next
@@ -899,15 +912,15 @@ class Syncer:
                 self._running -= 1
 
     def _sync_all(self, tick=False):
-        try:
-            cfg = self.store.get()
-            lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
-        except Exception:  # noqa: BLE001
-            log.exception("Channels DVR sync could not read the config")
-            return
-        if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
-            return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
         with self.lock:
+            try:
+                cfg = self.store.get()
+                lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
+            except Exception:  # noqa: BLE001
+                log.exception("Channels DVR sync could not read the config")
+                return
+            if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
+                return   # switched off is a pause: baselines are kept, so switching on pushes what changed meanwhile
             state_changed = False
             for lineup_id in list(self.baseline):
                 if lineup_id not in lineups:
@@ -927,14 +940,29 @@ class Syncer:
                 state_changed = True
             if state_changed:
                 self._save_guide_state()   # once for the whole prune, not per lineup
-        rebuilt = []    # the XMLTV is rebuilt once per pass, not once per lineup (a full rebuild downloads every source)
-        renumbered = []
+        rebuilt = {}    # share each XMLTV rebuild across lineups using the same config
+        refreshed_ids = None
         for lineup_id in lineups:
-            # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
-            came = self._guide_check.pop(lineup_id, None) if tick else None
-            result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
-            if result.get("renumbered"):
-                renumbered.append(lineup_id)
+            with self.lock:
+                # A rebuild writes every lineup. Even an intervening sync of a lineup
+                # already processed must not have its guide replaced using stale settings.
+                try:
+                    current = self.store.get()
+                except Exception:  # noqa: BLE001
+                    log.exception("Channels DVR sync could not reload the config")
+                    return
+                if current is not cfg:
+                    if (current.get("channels_dvr") or {}).get("enabled", True) is False:
+                        return
+                    if rebuilt and _guide_config(current) != _guide_config(cfg):
+                        rebuilt.clear()
+                    refreshed_ids = {l["id"] for l in current.get("lineups") or [] if l.get("dvr")}
+                    cfg = current
+                if refreshed_ids is not None and lineup_id not in refreshed_ids:
+                    continue
+                # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.
+                came = self._guide_check.pop(lineup_id, None) if tick else None
+                result = self._sync(cfg, lineup_id, force=False, rebuilt=rebuilt, tick=tick) or {}
             if self._did_push(result):
                 # Drop the lineup view's cached answer as each lineup's push lands, not once at
                 # pass end: a long pass (several lineups, a guide rebuild) must not leave the
@@ -942,7 +970,9 @@ class Syncer:
                 self._fire_pushed()
             if came and not result.get("guide_started"):
                 self._check_games(cfg, lineup_id, came)
-        self._force_guide(cfg, renumbered)
+        # _sync already recorded each move in _owed. An intervening Add or Sync now
+        # may have paid it, so never put those same lineups back on the list.
+        self._force_guide()
         self._record(cfg)
         # Slot names change only with a provider refresh (which starts a pass like this one) or a config change, so
         # those passes look up new names (cached, the next 48 h only), after pushing, so a lookup that waits on
@@ -952,14 +982,20 @@ class Syncer:
         if not tick:
             self.resolve(cfg)
 
-    def _force_guide(self, cfg, renumbered):
-        """After every source of the pass is reloaded, one full DVR guide refresh when a channel number moved or one
-        is owed. A failure is tried again at the next pass (the tick at the latest); it never fails the sync."""
+    def _force_guide(self):
+        """After the reloads, send one full DVR guide refresh for all lineups still in _owed.
+        A failure leaves them there for the next pass without failing the sync."""
         with self.lock:                      # decided under the lock: Sync now and a pass never both send it
-            self._owed.update(renumbered)
             owed = sorted(self._owed)
             if owed:
                 try:
+                    # A newer Sync now may have left work for a different DVR
+                    # since this pass released the lock after its last lineup.
+                    try:
+                        cfg = self.store.get()
+                    except Exception as exc:  # noqa: BLE001
+                        raise DvrError("Could not reload Channels DVR settings.") from exc
+                    require_on(cfg)
                     force_guide(cfg)
                     self._owed.clear()
                     self._freed.clear()      # the DVR guide is rewritten for the channels it has now
@@ -1144,15 +1180,16 @@ class Syncer:
     def sync_now(self, lineup_id):
         """Refresh the DVR source and download its guide right away, plus the whole DVR guide refresh when a channel
         number moved or one is owed. Returns the result dict."""
-        cfg = self.store.get()
-        _find_lineup(cfg, lineup_id)
         with self._state_lock:
             self._running += 1
         try:
-            result = self._sync(cfg, lineup_id, force=True)
+            with self.lock:
+                cfg = self.store.get()
+                _find_lineup(cfg, lineup_id)
+                result = self._sync(cfg, lineup_id, force=True)
             if self._did_push(result):
                 self._fire_pushed()   # right after the sync, before the slow guide/collections work
-            self._force_guide(cfg, [lineup_id] if (result or {}).get("renumbered") else [])
+            self._force_guide()
             self._collections([l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")])
         finally:
             with self._state_lock:
@@ -1245,27 +1282,42 @@ class Syncer:
                             self.baseline[lineup_id] = new
                             return None
                 if rebuilt is None:
-                    rebuilt = []
+                    rebuilt = {}
 
-                def rebuild():
-                    if lineup.get("guide") != "gracenote" and "full" not in rebuilt and (
-                            full_guide or "events" not in rebuilt):
-                        # Rebuild the lineup's XMLTV file so the DVR downloads the new guide. A full rebuild also
-                        # rewrites the event entries, so it satisfies an events-only lineup in the same pass.
-                        rebuilt.append("full" if full_guide else "events")
+                def publication_error(kind):
+                    if kind not in rebuilt:
+                        refresh = self.xmltv_refresh if kind == "full" else self.events_refresh
                         try:
-                            summary = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                            rebuilt[kind] = refresh(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
-                            return
-                        # The refreshes report a kept old file as ok=False instead of raising: fail
-                        # the pass whole (baseline unchanged, retried) instead of downloading the
-                        # stale guide as success and never retrying the update.
-                        lineups = summary.get("lineups") if isinstance(summary, dict) else None
-                        entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
-                        if isinstance(entry, dict) and entry.get("ok") is False:
-                            raise DvrError("guide rebuild for lineup %s failed: %s"
-                                           % (lineup_id, entry.get("error") or "kept the previous guide"))
+                            rebuilt[kind] = False
+                    summary = rebuilt[kind]
+                    if summary is False:
+                        return "XMLTV refresh failed"
+                    lineups = summary.get("lineups") if isinstance(summary, dict) else None
+                    if isinstance(lineups, dict):
+                        entry = lineups.get(lineup_id)
+                        if not entry:
+                            # A local rewrite skips a lineup without a file until its first full refresh.
+                            return None if kind == "events" else "no guide published"
+                        if entry.get("ok") is False:
+                            return entry.get("error") or "kept the previous guide"
+                    return None
+
+                def rebuild():
+                    if lineup.get("guide") == "gracenote":
+                        return
+                    # Share the work, but check each lineup's publication before downloading
+                    # its file. A local game rewrite can still succeed during a provider outage.
+                    if full_guide:
+                        error = publication_error("full")
+                    elif "full" not in rebuilt or publication_error("full"):
+                        error = publication_error("events")
+                    else:
+                        return
+                    if error:
+                        raise DvrError("guide rebuild for lineup %s failed: %s" % (lineup_id, error))
                 # The game channels that came: Channels DVR must know them before it downloads their programs.
                 was = _game_ids(old.get("games"))
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
@@ -1560,7 +1612,7 @@ class Syncer:
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
-            self._force_guide(self.store.get(), [lineup_id] if moved else [])
+            self._force_guide()
             self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result
 

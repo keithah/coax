@@ -17,6 +17,8 @@ against its picture; feeds that are out of sync are disabled by hand.
 Stack: Python 3.13, stdlib HTTP server, `requests`, `cryptography` (AES HLS), Jellyfin ffmpeg 8.1.3, vanilla JS
 web UI with no build step. All state is one folder, `/data`. Runs as uid 1000. Images for amd64 and arm64.
 
+See the [playback, guide and web regression checks](docs/playback-guide-regression.md) for focused verification.
+
 ## Layout
 
 ```
@@ -133,7 +135,14 @@ app/
                      channel and Network last. `name_callsign`: an explicit call sign is sure, a bare K/W word
                      beside a network name (and a tvg-id's) only a hint that a station takes when `fits` (the name names
                      no network, or the station's `AFFILIATE` is the named one) and no station has the exact name; searched first
-    xmltv.py         download, parse and merge XMLTV sources; picker ids (every display name kept)
+    xmltv.py         download, parse and merge XMLTV sources; picker ids (every display name kept).
+                     After zap2it and Plex, _fill_empty_stations fills only declared empty Gracenote stations
+                     from the same DVR index and only from airings with a unique EP or MV id.
+                     dvrguide tracks missing stations by lineup, including before DVR setup and across
+                     server changes. Only the current DVR index can fill them. When a later index read supplies
+                     identified airings for any of them, Timer requests a full provider XMLTV refresh.
+                     A failed lineup keeps its previous gaps until its new guide reaches disk.
+                     An unrelated index update does not trigger another download.
     events.py        airings read from event channel names ("NHL 01: A vs. B @ 30 Oct 06:00 PM ET"), from epg3r
     output.py        M3U per lineup
     index.py         Guide page: one SQLite file per guide source (Writer, Reader), and the Sink the XMLTV parse feeds
@@ -1363,7 +1372,8 @@ Stream ids, URLs and credentials never reach the browser.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
   picture timestamps. A repeated or earlier keyframe starts a new clock. Other pictures may reorder by up to
-  one second. Keep up to four earlier clocks for 60 seconds for buffered viewers. The newest matching clock wins.
+  one second. Keep up to four earlier clocks for 60 seconds for buffered MPEG-TS viewers.
+  A finite HLS segment keeps every run. A jump longer than the segment or ten seconds starts another run. The newest matching clock wins.
   Direct and cut HLS use program dates only when requested with `ads=1`, signed or unsigned
   to align each player's clock. A channel with audio tracks of its own gets `ads=marks` instead: no dates, the marks are still read.
   A player that knows the video's timestamps on HLS asks for `ads=marks` itself and sends `pts` (`Clear._near`). Cut HLS keeps its timeline in `Cut.ads`.

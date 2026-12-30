@@ -178,6 +178,14 @@ class PictureClockTests(unittest.TestCase):
             reader.feed(tables() + picture(200) + picture(200 + step, key=False))
             self.assertEqual(bool(reader.previous), reset, step)
 
+    def test_hls_forward_jump_thresholds(self):
+        for seconds, limit in ((6, 6), (15, 10)):
+            for step, reset in ((limit, False), (limit + 0.01, True)):
+                with self.subTest(seconds=seconds, step=step):
+                    reader = adbreaks.Pictures(segment_seconds=seconds)
+                    reader.feed(tables() + picture(200) + picture(200 + step, key=False))
+                    self.assertEqual(bool(reader.previous), reset)
+
     def test_replayed_program_replaces_old_ad_even_after_plain_keyframes(self):
         stream = share.Share(mock.Mock())
         stream._keep(tables() + picture(100, more=adbreaks.admarks._sei("old", 6)) + picture(106) + picture(110))
@@ -195,6 +203,26 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(100)[0]["end"], 107)
         clear.pictures.feed(picture(2100))
         self.assertFalse(clear.during(100))
+
+    def test_final_picture_ends_at_the_next_frame_across_wrap(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(-0.06, more=adbreaks.admarks._sei("old", 4))
+                            + picture(-0.02, key=False) + picture(500))
+        self.assertTrue(clear.during(0.01))
+        self.assertFalse(clear.during(0.02))
+
+    def test_active_final_picture_takes_precedence_until_it_ends(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(100, more=adbreaks.admarks._sei("old", 4))
+                            + picture(102, key=False) + picture(100) + picture(100.04, key=False))
+        self.assertFalse(clear.during(100.07))
+        self.assertTrue(clear.during(100.08))
+
+    def test_unknown_frame_length_covers_only_the_last_timestamp(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(100, more=adbreaks.admarks._sei("old", 4)) + picture(500))
+        self.assertTrue(clear.during(100))
+        self.assertFalse(clear.during(100.001))
 
     def test_buffered_ad_survives_a_clock_change_until_the_old_clock_expires(self):
         clear = adbreaks.Clear()
@@ -228,6 +256,27 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
                                                {"start": 2.04, "end": 5.04, "by": "source"}])
 
+    def test_forward_jump_inside_hls_dates_the_mark_after_the_last_frame(self):
+        clear = adbreaks.Clear()
+        clear.window([[1, 6]], dated=True)
+        clear.sent(1, tables() + picture(100) + picture(100.04, key=False)
+                   + picture(160.04, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual(clear.during(0, clear.dates[1]), [{"start": 0.08, "end": 3.08, "by": "source"}])
+        self.assertEqual(clear.during(161, pts=True), [{"start": 160.04, "end": 163.04, "by": "source"}])
+
+    def test_all_clocks_of_one_hls_segment_keep_their_marks(self):
+        clear = adbreaks.Clear()
+        clear.dates[1] = NOON
+        clear.window([[1, 9]])
+        data = tables() + picture(60, more=adbreaks.admarks._sei("early", 1)) + picture(61, key=False)
+        for start in (50, 40, 30, 20, 10):
+            data += picture(start) + picture(start + 1, key=False)
+        clear.sent(1, data + picture(0, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual([part[0] for part in clear.segments[1]], list(range(7)))
+        self.assertEqual(clear.during(60, pts=True), [{"start": 60, "end": 61, "by": "source"}])
+        self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
+                                               {"start": 6, "end": 9, "by": "source"}])
+
     def test_reordered_frames_set_the_duration_before_an_hls_restart(self):
         clear = adbreaks.Clear()
         clear.window([[1, 6]], dated=True)
@@ -246,7 +295,7 @@ class PictureClockTests(unittest.TestCase):
             return False
 
         clear.scan(7, short)
-        self.assertFalse(clear.has_segment(7))
+        self.assertNotIn(7, clear.segments)
         clear.sent(7, data + picture(3))
         self.assertEqual(clear.during(0, pts=True), [{"start": 0, "end": 3, "by": "source"}])
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 3, "by": "source"}])
@@ -256,7 +305,7 @@ class PictureClockTests(unittest.TestCase):
         for n in range(1000, 1120):
             clear.sent(n, b"")
         clear.sent(1, tables() + picture(1))
-        self.assertTrue(clear.has_segment(1))
+        self.assertIn(1, clear.segments)
         self.assertEqual(len(clear.segments), 120)
 
     def test_same_timestamp_can_start_a_different_break(self):
@@ -270,6 +319,20 @@ class PictureClockTests(unittest.TestCase):
         clear.pictures.feed(tables() + picture(-2, more=adbreaks.admarks._sei("source", 8))
                             + picture(0.04, key=False) + picture(-0.04, key=False) + picture(2))
         self.assertEqual(clear.during(1), [{"start": -2, "end": 2, "by": "source"}])
+
+    def test_sps_ends_a_break_on_the_open_gop_intra_picture_only(self):
+        def frame(at, first):
+            p = picture(at, key=False, more=b"\0\0\1\x67abc")
+            return p.replace(b"slice", bytes([first]) + b"data")
+
+        for intra in (0xb0, 0x88):  # I slice types 2 and 7
+            clear = adbreaks.Clear()
+            clear.pictures.feed(tables() + picture(10, more=adbreaks.admarks._sei("a", 30))
+                                + frame(11, 0xc0) + frame(10.96, 0xa0))  # P then reordered B
+            p = frame(12, intra)
+            clear.pictures.feed(packet(VIDEO, p[5 + p[4]:-5]))
+            clear.pictures.feed(packet(VIDEO, p[-5:], start=False))
+            self.assertEqual(clear.during(11), [{"start": 10, "end": 12, "by": "source"}])
 
     def test_keyframe_split_before_its_slice_does_not_restart_the_clock(self):
         clear = adbreaks.Clear()

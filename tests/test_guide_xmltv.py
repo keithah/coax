@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
@@ -261,6 +262,519 @@ class RefreshTests(XmltvTestBase):
         config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
                                     "xmltv_url": "http://fc.test/native.xml"})
         return config
+
+    def test_empty_station_uses_only_its_own_dvr_gracenote_airings(self):
+        from app.guide import dvrguide
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+
+        def call(config, method, path, timeout):
+            if path == "/devices":
+                return [{"DeviceID": key, "Channels": [{"ID": "1", "Station": station, "GuideName": "BBC One"}]}
+                        for key, station in (("a", "50000"), ("b", "50000"), ("c", "50001"))]
+            if not path.startswith("/devices/"):
+                return []
+            key = path.split("/")[2]
+            airings = [
+                {"Time": now - 100, "Duration": 1000, "Title": "A & B" if key != "c" else "Other",
+                 "Source": "tms", "ProgramID": "EP123", "EpisodeTitle": "Part <1>", "Summary": "This & that",
+                 "Genres": ["Drama", "News"], "Image": "https://example.test/poster.png",
+                 "SeasonNumber": 3, "EpisodeNumber": 7},
+                {"Time": now + 900, "Duration": 900, "Title": "From XMLTV", "Source": "xmltv"}]
+            if key == "b":
+                airings.append({"Time": now + 1800, "Duration": 900, "Title": "Movie", "ProgramID": "MV456",
+                                "Source": "tms"})
+            return [{"Channel": {"ChannelID": "1"}, "Airings": airings}]
+
+        dvrguide.read(cfg, call=call, now=now)
+        mapping = self.default_mapping()
+
+        def titles(body):
+            mapping["http://fc.test/native.xml"] = b"<tv>" + body + b"</tv>"
+            summary, _ = self.run_refresh(mapping, cfg)
+            self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+            root = ET.parse(xmltv.guide_path("main"))
+            return [p.findtext("title") for p in root.findall("programme[@channel='coax-4']")]
+
+        empty = b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+        self.assertEqual(titles(empty), ["A & B", "Movie"])
+        movie = ET.parse(xmltv.guide_path("main")).find("programme[title='Movie']")
+        self.assertEqual(movie.findtext("episode-num[@system='dd_progid']"), "MV456")
+        programme = ET.parse(xmltv.guide_path("main")).find("programme[@channel='coax-4']")
+        self.assertEqual(programme.get("start"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now - 100)))
+        self.assertEqual(programme.get("stop"), time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(now + 900)))
+        self.assertEqual(programme.find("icon").get("src"), "https://example.test/poster.png")
+        self.assertEqual(programme.findtext("episode-num[@system='dd_progid']"), "EP123")
+        self.assertEqual(programme.findtext("episode-num[@system='xmltv_ns']"), "2.6.")
+        self.assertEqual(programme.findtext("episode-num[@system='onscreen']"), "S03E07")
+        self.assertEqual(programme.findtext("sub-title"), "Part <1>")
+        self.assertEqual(programme.findtext("desc"), "This & that")
+        self.assertEqual([e.text for e in programme.findall("category")], ["Drama", "News"])
+        # A failed bonus feed withdraws the declaration until the feed returns.
+        self.assertEqual(titles(b'<channel id="fubo.7"/> <broken>'), [])
+        self.assertIsNone(ET.parse(xmltv.guide_path("main")).find("channel[@id='coax-4']"))
+        self.assertEqual(titles(empty), ["A & B", "Movie"])
+        self.assertEqual(titles(empty + b'<programme channel="fubo.7"><title>Own</title></programme>'), ["Own"])
+        self.assertEqual(titles(b'<channel id="other"/>'), [])
+        cfg["channels_dvr"]["url"] = "http://other.test"
+        self.assertEqual(titles(empty), [])
+
+    def test_disabled_dvr_channel_cannot_fill_an_empty_station(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            out.channel("a", {"station": "50000", "enabled": False})
+            out.program("a", now, now + 900, "Hidden", program_id="EP123")
+            out.commit()
+        self.assertEqual(dvrguide.schedules_for_xmltv(cfg, {"50000"}), {})
+
+    def test_late_dvr_index_requests_one_full_xmltv_refresh(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        xmltv._add_channel(writer, 4, cfg["channels"][3])
+        store = mock.Mock()
+        store.get.return_value = cfg
+        timer = dvrguide.Timer(store, read=mock.Mock(side_effect=[0, 10, 10, 10, 10]))
+        now = int(time.time())
+
+        def refresh():
+            with dvrguide.xmltv_publication(cfg, {"main"}) as waiting:
+                waiting.update(xmltv._fill_empty_stations(cfg, {"main": writer}))
+
+        def publish(origin, station):
+            with index.Writer("dvr", origin=origin) as out:
+                out.channel("a", {"station": station, "enabled": True})
+                out.program("a", now, now + 900, "Show", program_id="EP123")
+                out.commit()
+
+        with mock.patch.object(dvrguide, "_fill_pending", None), mock.patch.object(timer, "_due", return_value=True), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            refresh()
+            timer._guide()
+            publish("wrong", "50000")
+            refresh()
+            timer._guide()
+            publish(dvrguide._origin(cfg), "50001")
+            refresh()
+            timer._guide()
+            self.assertEqual(writer.programme_count, 0)
+            ask.assert_not_called()
+            publish(dvrguide._origin(cfg), "50000")
+            timer._guide()
+            timer._guide()
+            ask.assert_called_once_with()
+            refresh()
+            self.assertEqual(writer.programme_count, 1)
+
+    def test_removed_lineup_stops_waiting_for_its_station(self):
+        from app.guide import dvrguide
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch.object(dvrguide, "_station_schedules", return_value={"50000": [1]}), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            with dvrguide.xmltv_publication(cfg, {"main", "gone"}) as waiting:
+                waiting["gone"] = {"50000"}
+            with dvrguide.xmltv_publication(cfg, {"main"}):
+                pass
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_not_called()
+
+    def test_waiting_station_before_setup_and_after_dvr_change(self):
+        from app.guide import dvrguide, index
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg.pop("channels_dvr", None)
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        now = int(time.time())
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            with mock.patch.object(index, "open_reader", wraps=index.open_reader) as opened:
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+                self.assertNotIn(mock.call("dvr"), opened.call_args_list)
+            for n, host in enumerate(("first", "second", "third"), 1):
+                cfg["channels_dvr"] = {"url": f"http://{host}.test"}
+                if n == 3:
+                    failed = mapping | {"http://p1.test/xmltv": OSError("offline")}
+                    self.assertFalse(self.run_refresh(failed, cfg)[0]["lineups"]["main"]["ok"])
+                dvrguide._resume_xmltv(cfg)  # no index or only the previous server's copy
+                self.assertEqual(ask.call_count, n - 1)
+                with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+                    out.channel("a", {"station": "50000", "enabled": True})
+                    out.program("a", now, now + 900, "Show", program_id="EP123")
+                    out.commit()
+                dvrguide._resume_xmltv(cfg)
+                self.assertEqual(ask.call_count, n)
+
+    def test_failed_provider_keeps_waiting_station_until_guide_is_published(self):
+        from app.guide import dvrguide, index
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        cfg["lineups"][1]["channels"].append(4)  # same station, independent of p1
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        now = int(time.time())
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            # The first lookup fails before either lineup has ever registered its empty station.
+            with mock.patch.object(dvrguide, "schedules_for_xmltv", side_effect=OSError("lookup failed")):
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+                out.channel("a", {"station": "50000", "enabled": True})
+                out.program("a", now, now + 900, "Show", program_id="EP123")
+                out.commit()
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_called_once_with()
+            failed = mapping | {"http://p1.test/xmltv": OSError("offline")}
+            results = self.run_refresh(failed, cfg)[0]["lineups"]
+            self.assertFalse(results["main"]["ok"])
+            self.assertTrue(results["uk"]["ok"])
+            self.assertEqual(ET.parse(xmltv.guide_path("uk")).findtext("programme[@channel='coax-4']/title"), "Show")
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 2)
+            with mock.patch.object(xmltv._LineupWriter, "finish", side_effect=OSError("disk full")):
+                self.assertFalse(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 3)
+            with mock.patch.object(dvrguide, "schedules_for_xmltv", side_effect=OSError("lookup failed")):
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 4)
+            fill = xmltv._fill_empty_stations
+
+            def fail_during_selection(config, writers):
+                with mock.patch.object(xmltv, "_is_event_channel", side_effect=OSError("selection failed")):
+                    return fill(config, writers)
+
+            with mock.patch.object(xmltv, "_fill_empty_stations", side_effect=fail_during_selection):
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 5)
+            self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            root = ET.parse(xmltv.guide_path("main"))
+            self.assertEqual(root.findtext("programme[@channel='coax-4']/title"), "Show")
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 5)
+
+    def test_waiting_stations_trigger_only_when_their_own_airings_arrive(self):
+        from app.guide import dvrguide
+        cfg = {"channels_dvr": {"url": "http://dvr.test"}}
+        available = {"a"}
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch.object(dvrguide, "_station_schedules",
+                                  side_effect=lambda origin, wanted: {k: [1] for k in available & wanted
+                                                                      if origin == dvrguide._origin(cfg)}), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            with dvrguide.xmltv_publication(cfg, {"main"}) as waiting:
+                waiting["main"] = {"b", "c"}
+            available.add("other")
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_not_called()
+            available.add("b")
+            dvrguide._resume_xmltv({"channels_dvr": {"url": "http://other.test"}})
+            ask.assert_not_called()
+            dvrguide._resume_xmltv(cfg)
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_called_once_with()
+            available.add("c")
+            dvrguide._resume_xmltv(cfg)
+            self.assertEqual(ask.call_count, 2)
+
+    def test_dvr_fill_respects_exclusions_before_reading_the_index(self):
+        from app.guide import index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        ch = cfg["channels"][3]
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        writer.listed.add(ch["id"])
+        for reason in ("disabled", "excluded", "event", "no station", "xmltv", "covered"):
+            with self.subTest(reason=reason), mock.patch.object(index, "open_reader") as read:
+                ch["enabled"] = reason != "disabled"
+                ch["guide"] = {"mode": "xmltv" if reason == "xmltv" else "gracenote",
+                               "station_id": "" if reason == "no station" else "50000"}
+                writer.tv_excluded = {str(ch["id"])} if reason == "excluded" else set()
+                writer.covered = {ch["id"]} if reason == "covered" else set()
+                with mock.patch.object(xmltv, "_is_event_channel", return_value=reason == "event"):
+                    xmltv._fill_empty_stations(cfg, {"main": writer})
+                read.assert_not_called()
+                self.assertEqual(writer.programme_count, 0)
+
+    def test_failed_checkpoint_stops_further_writes_only_for_the_damaged_lineup(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        cfg["channels"][4]["guide"] = {"mode": "gracenote", "station_id": "50001"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            for key in ("50000", "50001"):
+                out.channel(key, {"station": key, "enabled": True})
+                out.program(key, now, now + 900, "Show", program_id="EP" + key)
+            out.commit()
+        writers = {}
+        for name in ("main", "uk"):
+            writer = writers[name] = xmltv._LineupWriter(self.tmp.name, name)
+            self.addCleanup(writer.discard)
+            for cid in (4, 5):
+                xmltv._add_channel(writer, cid, cfg["channels"][cid - 1])
+        main = writers["main"]
+        with mock.patch.object(main.programmes, "tell", side_effect=OSError("flush failed")) as tell, \
+                mock.patch.object(main.programmes, "write") as write, self.assertLogs(xmltv.log, level="WARNING"):
+            xmltv._fill_empty_stations(cfg, writers)
+            tell.assert_called_once_with()
+            write.assert_not_called()
+        with self.assertRaises(OSError):
+            main.finish(xmltv.guide_path("main"))
+        self.assertFalse(os.path.exists(xmltv.guide_path("main")))
+        writers["uk"].finish(xmltv.guide_path("uk"))
+        self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
+
+    def test_stage_write_failure_does_not_fail_a_shared_provider(self):
+        cfg = make_config()
+        cfg["lineups"][1]["channels"].append(1)
+        parse = xmltv.parse_source
+
+        def break_stage(stream, wanted, route, sink):
+            stages = [w for writers in route.values() for w in writers if w.lineup_id == "main"]
+            if not stages:
+                return parse(stream, wanted, route, sink)
+            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError("disk full")):
+                return parse(stream, wanted, route, sink)
+
+        for part in ("channels", "programmes"):
+            with self.subTest(part=part), mock.patch.object(xmltv, "parse_source", break_stage):
+                summary, _ = self.run_refresh(self.default_mapping(), cfg)
+                self.assertTrue(summary["providers"]["p1"]["ok"])
+                self.assertFalse(summary["lineups"]["main"]["ok"])
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                uk = ET.parse(xmltv.guide_path("uk"))
+                self.assertIsNotNone(uk.find("programme[@channel='coax-1']"))
+                self.assertEqual(self.leftovers(), [])
+
+    def test_damaged_lineup_does_not_block_the_next_provider_for_another_lineup(self):
+        cfg = make_config()
+        cfg["lineups"][0]["channels"].append(5)   # both lineups need p2
+        cfg["lineups"][1]["channels"].append(1)   # both lineups need p1 too
+        final = xmltv.guide_path("main")
+        with open(final, "w") as previous:
+            previous.write("<tv/>")
+        absorb = xmltv._LineupWriter.absorb
+        failed = []
+
+        def copy(writer, stage):
+            if writer.lineup_id == "main" and not failed:
+                failed.append(True)
+                with mock.patch.object(writer.programmes, "write", side_effect=OSError("disk full")), \
+                        mock.patch.object(writer.programmes, "seek", side_effect=OSError("flush failed")):
+                    return absorb(writer, stage)
+            return absorb(writer, stage)
+
+        with mock.patch.object(xmltv._LineupWriter, "absorb", copy):
+            summary, _ = self.run_refresh(self.default_mapping(), cfg)
+        self.assertTrue(summary["providers"]["p1"]["ok"])
+        self.assertTrue(summary["providers"]["p2"]["ok"])
+        self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertTrue(summary["lineups"]["uk"]["ok"])
+        self.assertIsNone(ET.parse(final).find("channel"))
+        uk = ET.parse(xmltv.guide_path("uk"))
+        self.assertIsNotNone(uk.find("programme[@channel='coax-1']"))
+        self.assertIsNotNone(uk.find("programme[@channel='coax-5']"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_rolled_back_copy_is_optional_only_for_a_bonus_source(self):
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        absorb = xmltv._LineupWriter.absorb
+        for channel_id, optional in ((4, True), (1, False)):
+            with self.subTest(channel=channel_id):
+                def copy(writer, stage):
+                    if writer.lineup_id == "main" and channel_id in stage.listed:
+                        with mock.patch.object(writer.channels, "write", side_effect=OSError("disk full")):
+                            return absorb(writer, stage)
+                    return absorb(writer, stage)
+
+                with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log, level="WARNING"):
+                    summary, _ = self.run_refresh(mapping, cfg)
+                self.assertEqual(summary["lineups"]["main"]["ok"], optional)
+                self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                guide = ET.parse(xmltv.guide_path("main"))
+                self.assertIsNone(guide.find("channel[@id='coax-4']"))
+                self.assertIsNotNone(guide.find("channel[@id='coax-1']"))
+                self.assertEqual(self.leftovers(), [])
+
+    def test_staged_copy_failure_requires_successful_rollback_before_publication(self):
+        for failure in ("copy", "checkpoint", "rollback"):
+            with self.subTest(failure=failure):
+                writer = xmltv._LineupWriter(self.tmp.name, "main")
+                stage = xmltv._LineupWriter(self.tmp.name, "main")
+                self.addCleanup(writer.discard)
+                self.addCleanup(stage.discard)
+                writer.programmes.write("<programme><title>Earlier</title></programme>")
+                stage.channels.write('<channel id="new"/>')
+                stage.programmes.write("<programme/>")
+                final = xmltv.guide_path("main")
+                with open(final, "w") as previous:
+                    previous.write("<tv/>")
+                stream = writer.programmes
+                write = stream.write
+
+                def partial(text):
+                    write(text[:5])
+                    raise OSError("write failed")
+
+                operation = {"copy": "write", "checkpoint": "tell", "rollback": "truncate"}[failure]
+                with mock.patch.object(stream, operation, side_effect=partial if failure == "copy" else OSError("flush failed")):
+                    if failure == "rollback":
+                        with mock.patch.object(stream, "write", side_effect=partial), self.assertRaises(OSError):
+                            writer.absorb(stage)
+                    else:
+                        with self.assertRaises(OSError):
+                            writer.absorb(stage)
+                if failure == "copy":
+                    writer.finish(final)
+                    self.assertEqual(ET.parse(final).findtext("programme/title"), "Earlier")
+                else:
+                    with self.assertRaises(OSError):
+                        writer.finish(final)
+                    self.assertIsNone(ET.parse(final).find("programme"))
+                self.assertIsNone(ET.parse(final).find("channel"))
+
+    def test_bonus_fill_rollback_failure_is_local_to_its_lineup(self):
+        cfg = make_config()
+        cfg["channels"][3]["guide"]["plex_key"] = "bbc"
+        cfg["plex_guide"] = {"enabled": True}
+        cfg["lineups"][1]["channels"].append(4)
+        with mock.patch("app.guide.zap2it.lineups", return_value=["X1"]), \
+                mock.patch("app.guide.zap2it.listings", return_value={"50000": [{}]}), \
+                mock.patch("app.guide.zap2it.programme_xml", return_value=ET.Element("programme")), \
+                mock.patch("app.guide.plexjob.load", return_value={}), \
+                mock.patch("app.guide.plexguide.listings", return_value=({"bbc": [{}]}, [])), \
+                mock.patch("app.guide.plexguide.programme_xml", return_value=ET.Element("programme")):
+            for fill in (xmltv._add_zap2it, xmltv._add_plex):
+                with self.subTest(fill=fill.__name__):
+                    main = xmltv._LineupWriter(self.tmp.name, "main")
+                    uk = xmltv._LineupWriter(self.tmp.name, "uk")
+                    self.addCleanup(main.discard)
+                    self.addCleanup(uk.discard)
+                    with mock.patch.object(main.programmes, "write", side_effect=OSError("disk full")), \
+                            mock.patch.object(main.programmes, "truncate", side_effect=OSError("flush failed")), \
+                            self.assertLogs(xmltv.log, level="WARNING"):
+                        fill(cfg, {"main": main, "uk": uk})
+                    with self.assertRaises(OSError):
+                        main.finish(xmltv.guide_path("main"))
+                    self.assertEqual(uk.covered, {4})
+                    uk.finish(xmltv.guide_path("uk"))
+
+    def test_failed_close_of_discarded_writer_still_cleans_both_fragments(self):
+        main = xmltv._LineupWriter(self.tmp.name, "main")
+        uk = xmltv._LineupWriter(self.tmp.name, "uk")
+        self.addCleanup(main.discard)
+        self.addCleanup(uk.discard)
+        close = main.channels.close
+
+        def failed_flush():
+            close()
+            raise OSError("flush failed")
+
+        with mock.patch.object(main.channels, "close", side_effect=failed_flush), self.assertLogs(xmltv.log, "WARNING"):
+            main.discard()
+        self.assertTrue(main.programmes.closed)
+        self.assertFalse(os.path.exists(main.channels_path))
+        self.assertFalse(os.path.exists(main.programmes_path))
+        uk.finish(xmltv.guide_path("uk"))
+        self.assertEqual(ET.parse(xmltv.guide_path("uk")).getroot().tag, "tv")
+        self.assertEqual(self.leftovers(), [])
+
+    def test_rollback_failure_preserves_old_guide_and_fills_other_lineup(self):
+        from app.guide import dvrguide, index
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        cfg["lineups"][1]["channels"].append(4)
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        now = int(time.time())
+        with mock.patch.object(dvrguide, "_fill_pending", None):
+            self.run_refresh(mapping, cfg)
+            with open(xmltv.guide_path("main"), "rb") as f:
+                original = f.read()
+            with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+                out.channel("a", {"station": "50000", "enabled": True})
+                out.program("a", now, now + 900, "Show", program_id="EP123")
+                out.commit()
+            fill = xmltv._fill_empty_stations
+
+            def fail(config, writers):
+                stream = writers["main"].programmes
+                write = stream.write
+
+                def partial(text):
+                    write(text[:10])
+                    raise OSError("disk full")
+
+                with mock.patch.object(stream, "write", side_effect=partial), \
+                        mock.patch.object(stream, "seek", side_effect=OSError("flush failed")):
+                    return fill(config, writers)
+
+            with mock.patch.object(xmltv, "_fill_empty_stations", side_effect=fail):
+                results = self.run_refresh(mapping, cfg)[0]["lineups"]
+            self.assertFalse(results["main"]["ok"])
+            self.assertTrue(results["uk"]["ok"])
+            with open(xmltv.guide_path("main"), "rb") as f:
+                self.assertEqual(f.read(), original)
+            self.assertEqual(ET.parse(xmltv.guide_path("uk")).findtext("programme[@channel='coax-4']/title"), "Show")
+            self.assertEqual(self.leftovers(), [])
+
+    def test_dvr_fill_rolls_back_partial_station_without_losing_earlier_programmes(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            out.channel("a", {"station": "50000", "enabled": True})
+            out.program("a", now, now + 900, "First", program_id="EP123")
+            out.program("a", now + 900, now + 1800, "Second", program_id="EP124")
+            out.commit()
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        xmltv._add_channel(writer, 4, cfg["channels"][3])
+        cfg["channels"][4]["guide"] = {"mode": "gracenote", "station_id": "99999"}
+        xmltv._add_channel(writer, 5, cfg["channels"][4])
+        writer.programmes.write('<programme channel="coax-1"><title>Earlier</title></programme>')
+        writer.programme_count = 1
+        mark = writer.checkpoint()
+        write = writer.programmes.write
+
+        def partial(text):
+            if "Second" in text:
+                write(text[:10])
+                raise OSError("disk full")
+            return write(text)
+
+        with mock.patch.object(writer.programmes, "write", side_effect=partial) as output:
+            with self.assertLogs(xmltv.log, level="WARNING"):
+                gaps = xmltv._fill_empty_stations(cfg, {"main": writer})
+            self.assertEqual(gaps, {"main": {"50000", "99999"}})
+            self.assertEqual(output.call_count, 2)
+        self.assertEqual(writer.checkpoint(), mark)
+        self.assertEqual(writer.listed, {4, 5})
+        self.assertNotIn(4, writer.covered)
+        writer.finish(xmltv.guide_path("main"))
+        root = ET.parse(xmltv.guide_path("main"))
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier"])
 
     def test_fastchannels_answer_that_is_not_xml_does_not_hold_lineups_back(self):
         """A FastChannels guide answering 200 with an empty, plain-text or JSON body wrote nothing into any lineup: the

@@ -1387,6 +1387,8 @@ with the same commands; everything coax keeps is in `data`.
 
    **Checked against Channels DVR.** The status line under the tabs says when the page last checked Channels DVR, or that it was not checked, with the reason when Channels DVR did not answer. Nothing is marked different until a check succeeds. If a switched-on lineup is not added to Channels DVR, the header names it. If Channels DVR differs from coax (a channel missing there, or another number, name or station, or an extra channel there), the header counts the differences and offers a **Sync** button for that lineup, the same sync as on the Lineups page. Extras left by a retired part source (a split part the lineup no longer serves) count as differences but offer no Sync on their own — Sync reloads the parts the lineup serves now and cannot remove a retired source; delete that source in Channels DVR to clear it. The page changes nothing in Channels DVR by itself. A row that needs a look carries one badge, in this order: *DVR differs*, *Guide doubt*, *Stream vanished*, *No backup*, *To review*.
 
+   **Catalog logos.** If a logo fails to load, coax looks for a replacement only when the stream has no guide ID and its name ends in a hyphen followed by a four-letter US call sign starting with K or W. The replacement must be a single clear match from the same provider. Otherwise the catalog shows initials. Your saved channel logo stays unchanged.
+
    **Use a provider first.** Select channels and choose *Use <provider> first* for a provider that is switched on. A preview lists every change with the old first stream and the new first stream, with a checkbox each; nothing changes until you press *Apply*. If a channel already has a playable stream from that provider, that stream moves to the top, and the preview lets you pick another when there is more than one. Otherwise, where the provider's catalog gives station ids (FastChannels today) and the channel has no stream from that provider, if its picked groups hold a stream with the channel's Gracenote station, that stream is added at the top, and the preview lets you pick another match when there is more than one. For the other providers today, whose catalogs carry no Gracenote station ids (their tvg-id is not one), *Use <provider> first* only moves streams the channel already has. Names are never used to match here. A channel with neither is left alone and listed as no match among the skipped channels, where you can run Auto-match on them. A disabled stream is never chosen to play first and is never re-enabled.
 
    On wider screens, switch from *List* to *Grid*. The grid has one column per provider that is switched on. A filled cell shows the stream that would play first from that provider, marked when it already plays first; clicking it saves that stream first at once. An empty cell on a channel with no stream from that provider shows **+** only where the provider's catalog gives station ids (FastChannels today) and a station match exists, which adds that stream first. The column header runs *Use <provider> first* on the selection, with the same preview.
@@ -1653,7 +1655,10 @@ and its row says so. *Standalone XMLTV sources* is on the same section.
 **Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U (the `/livetv` address), XMLTV and HDHomeRun
 addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
-FastChannels has programs for its station.
+FastChannels has programs for its station. If the XMLTV file lists a Gracenote channel but still has no programs for
+it after the other guide sources run, coax checks the saved Channels DVR guide for that exact station. It fills the
+empty listing with Gracenote episodes and movies that have individual program IDs. It never copies XMLTV programs
+back from the DVR.
 
 **IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
 server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any
@@ -2315,6 +2320,9 @@ The page has two views and a list of sports on the left (a row of chips on a pho
   come first, after your pinned leagues and clubs. An opened league lists
   its games, then its clubs. Events without teams, such as a WWE show, a UFC card or a golf tournament, are listed
   too. An opened club lists all of its games.
+
+If coax can't refresh your Sports settings, you may still see the previous list of games. Some buttons
+may be temporarily unavailable. Tap *Retry* to get the latest settings and games.
 
 Tap a league's or a club's name, in either view or in the search results, to see it alone in Browse: all of its
 games, in every competition it plays in, so a club's cup game shows up next to its league games. The page's address

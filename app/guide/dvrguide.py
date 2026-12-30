@@ -3,8 +3,10 @@
 read() is the only reader of /devices/<device id>/guide: one device and one day at a time, with GET requests only, and
 never /devices/ANY/guide. Timer runs it every 4 hours, or 15 minutes after a read that failed or gave no program, and
 rebuilds the "events" index (app.guide.eventindex) every hour and after a provider refresh, also during a read. After a
-new index it has the rows of an opened Guide page built (Browser.prepare)."""
+new index it has the rows of an opened Guide page built (Browser.prepare). When an empty XMLTV station gains identified airings,
+Timer requests a full guide refresh. A lineup that fails to publish retries on a later DVR read."""
 
+from contextlib import contextmanager
 import functools
 import hashlib
 import logging
@@ -146,6 +148,18 @@ def _programs(config, call, now, device_id, channels, writer, between=None):
             between()
 
 
+def _episode(airing):
+    """Channels DVR gives one-based numbers. Zero and missing parts are unknown."""
+    def part(key):
+        value = airing.get(key)
+        if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 4:
+            value = int(value)
+        return str(value) if type(value) is int and 0 < value <= 9999 else ""
+
+    season, episode = part("SeasonNumber"), part("EpisodeNumber")
+    return f"{season}.{episode}" if season or episode else ""
+
+
 def _day(rows, device_id, channels, newest, writer):
     for row in rows:
         about = row.get("Channel") or {}
@@ -172,6 +186,7 @@ def _day(rows, device_id, channels, newest, writer):
                 _key(data), start, start + length if isinstance(length, int) else None, title, subtitle,
                 _text(a.get("FullSummary")) or _text(a.get("Summary")), _text(a.get("Image")),
                 _text(a.get("ProgramID")) if gracenote else "",     # the writer keeps the ids of one program
+                episode=_episode(a) if gracenote else "",
                 genres=[g for key in ("Categories", "Genres") if isinstance(a.get(key), list) for g in a[key]])
 
 
@@ -209,6 +224,80 @@ def stamp(config):
 def _drop():
     index._unlink(index.path(SOURCE))
     index.note(SOURCE, "")
+
+
+_fill_lock = threading.Lock()
+_fill_pending = None
+
+
+def _station_schedules(origin, stations):
+    """Take the fullest identified schedule per station, never the union of multiple tuners."""
+    reader = index.open_reader(SOURCE)
+    if reader is None:
+        return {}
+    with reader:
+        if reader.origin != origin or not reader.meta["programs"]:
+            return {}
+        sources = {}
+        for key, data in reader.channels().items():
+            station = data.get("station")
+            if station in stations and data.get("enabled"):
+                sources.setdefault(station, []).append(key)
+        now = int(time.time())
+        schedules = {}
+        for station, keys in sources.items():
+            rows = reader.programs(keys, now, now + index.KEEP_AHEAD)
+            programs = max(([p for p in group if p.program_id] for group in rows.values()), key=len, default=[])
+            if programs:
+                schedules[station] = programs
+        return schedules
+
+
+@contextmanager
+def xmltv_publication(config, lineups):
+    """Keep each lineup's last published gaps until its replacement reaches disk.
+
+    Hold the lock from the index snapshot to publication so the timer cannot miss a new gap.
+    Provider downloads have already finished. A failed lineup retries on the next DVR read.
+    """
+    global _fill_pending
+    origin = _origin(config)
+    with _fill_lock:
+        waiting = {}
+        # Gaps belong to published lineups, even before DVR setup or after a server change.
+        if _fill_pending:
+            waiting = {key: stations for key, stations in _fill_pending[1].items() if key in lineups}
+        try:
+            yield waiting
+        finally:
+            _fill_pending = (origin, waiting, set()) if waiting else None
+
+
+def schedules_for_xmltv(config, stations):
+    return _station_schedules(_origin(config), stations) if stations and _url(config) else {}
+
+
+def _resume_xmltv(config):
+    global _fill_pending
+    with _fill_lock:
+        if not _fill_pending or not _url(config):
+            return
+        origin, waiting, requested = _fill_pending
+        # Only deduplicate requests for this server. The reader checks the actual index origin.
+        if origin != _origin(config):
+            origin = _origin(config)
+            requested.clear()
+            _fill_pending = (origin, waiting, requested)
+        missing = set().union(*waiting.values()) - requested
+        if not missing:
+            return
+        ready = _station_schedules(origin, missing)
+        if not ready:
+            return
+        requested.update(ready)
+    from app.providers import scheduler
+    log.info("DVR guide now covers %d waiting stations, refreshing XMLTV", len(ready))
+    scheduler.request_guide()
 
 
 class Timer:
@@ -315,6 +404,8 @@ class Timer:
             log.warning("Channels DVR guide not read, next try in %d minutes: %s", RETRY_SECONDS // 60, error)
         else:
             log.info("Channels DVR guide read: %s programs", count)
+            if count:
+                _resume_xmltv(config)
 
     def _due(self, url, now):
         failed_url, failed_at = self._failed

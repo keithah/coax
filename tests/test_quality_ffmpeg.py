@@ -75,8 +75,10 @@ class Output:
         self.proc, self.times, self.sound, self.types, self.log = proc, [], [], set(), []
         self.ads = 0            # pictures marked as an ad's, see admarks.py
         self.kbps = None        # what the viewer's connection carries
-        threading.Thread(target=self.read, daemon=True).start()
-        threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+        self.log_reader = threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True)
+        self.log_reader.start()
 
     def read(self):
         while p := self.proc.stdout.read(188):
@@ -139,9 +141,24 @@ class LimitInTheEnginesTest(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("COAX_")}, "COAX_CONFIG": self.config, **env}
         proc = subprocess.Popen([sys.executable, str(ENGINE_DIR / (name + ".py")), url, "test"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        self.addCleanup(proc.communicate)
-        self.addCleanup(proc.terminate)
-        return Output(proc)
+        out = Output(proc)
+
+        def stop():
+            # Output owns both pipes. communicate() would race its readers during shutdown.
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            proc.stdin.close()
+            for thread, pipe in ((out.reader, proc.stdout), (out.log_reader, proc.stderr)):
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "engine pipe reader did not stop")
+                pipe.close()
+
+        self.addCleanup(stop)
+        return out
 
     def play(self, name, path, limit=None):
         Feed.begun = time.monotonic()
@@ -196,10 +213,15 @@ class LimitInTheEnginesTest(unittest.TestCase):
         Feed.begun = time.monotonic()
         state = lambda: [f for f in glob.glob("/tmp/hlsloop-*.json") if self.mine(f)]
         self.addCleanup(lambda: [os.remove(f) for f in state()])
-        part = lambda: next((json.load(open(f))["part"] for f in state()), None)
+
+        def part():
+            for filename in state():
+                with open(filename) as stream:
+                    return json.load(stream)["part"]
+
         size = os.path.getsize(glob.glob(os.path.join(self.dir, os.path.dirname(path), "live5.*"))[0])
         old = self.engine("hlsloop", self.base + path)
-        old.wait(lambda: len(old.times) > 60 and part() and 0.4 < part()[1] / size < 0.7)
+        old.wait(lambda: len(old.times) > 60 and (current := part()) and 0.4 < current[1] / size < 0.7)
         old.proc.terminate()
         old.proc.wait(10)
         self.assertTrue(0.3 < part()[1] / size < 0.9)
@@ -245,8 +267,11 @@ class LimitInTheEnginesTest(unittest.TestCase):
         self.assertLess(max(b - a for a, b in zip(played.times, played.times[1:])), 0.1)
         self.assertFalse([x for x in played.log if "could not mark" in x])
 
-    def test_passthrough_cut_inside_a_segment(self):
+    def test_passthrough_cut_inside_a_segment_fmp4(self):
         self.assertLess(max(self.cut("fmp4/live.m3u8")), 2.5)       # from the next segment, of 2 s; sound comes in lumps of 0.3 s
+
+    def test_passthrough_cut_inside_a_segment(self):
+        # A separate test so cleanup stops the fMP4 engine and removes its state before cut() looks for ours.
         with open(os.path.join(self.dir, "ts", "live0.ts"), "rb") as f, open(os.path.join(self.dir, "ts", "tables.ts"), "wb") as out:
             out.write(f.read(188 * 3))
         with open(os.path.join(self.dir, "ts", "live.m3u8")) as f, open(os.path.join(self.dir, "ts", "map.m3u8"), "w") as out:
@@ -269,7 +294,6 @@ class LimitInTheEnginesTest(unittest.TestCase):
         hub.port = web.server_address[1]
         Feed.begun = time.monotonic()
         viewer, _full = hub.view("uuid-9101", "ip", "ua")
-        self.addCleanup(viewer.close)
         viewer.limit_by(("home", ()), lambda *_a: None)
         read, write = os.pipe()
 
@@ -280,6 +304,9 @@ class LimitInTheEnginesTest(unittest.TestCase):
         threading.Thread(target=play, daemon=True).start()
         proc = types.SimpleNamespace(stdout=open(read, "rb"), stderr=[], poll=lambda: None)
         out = Output(proc)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(out.reader.join, 10)
+        self.addCleanup(viewer.close)
         out.wait(lambda: len(out.times) > 90 and viewer.session.input_fmt)
         shared, had = viewer.session.proc, len(out.times)
         hub.relimit(lambda *_a: (0, 1000))

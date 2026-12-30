@@ -1211,7 +1211,8 @@ def newer(o, x):
     # if it wrote last, else None. Only the output clock, audio format, player lead and the viewer's depth carry over.
     def rd(p):
         try:
-            return json.load(open(p))
+            with open(p) as state_file:
+                return json.load(state_file)
         except Exception:
             return None
     j, k = rd(x), rd(o)
@@ -1224,7 +1225,10 @@ resumed_store = None   # store_reconcile's arguments from the state file this pr
 resumed_ads = [None, None]     # the stream whose ads were read, and what admarks.Marks kept of them
 resumed_same = None    # (its address then, now) of the stream that goes on, when it is restarted on another line
 try:
-    j = XJ or json.load(open(st))
+    j = XJ
+    if not j:
+        with open(st) as state_file:
+            j = json.load(state_file)
     if XJ:
         xb = float(j.get("xb", 0.0)) if RST else 0.0
         pk = max(1, int(j.get("pk", 1)))
@@ -1292,7 +1296,7 @@ def save():
         part = wpart            # the writer changes it meanwhile
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -2145,7 +2149,10 @@ def writer():
             log("writer error (%s)" % e)
             time.sleep(1)
 try:
-    j_ = XJ or json.load(open(st))
+    j_ = XJ
+    if not j_:
+        with open(st) as state_file:
+            j_ = json.load(state_file)
     if time.time() - j_["t"] < RSW and (j_.get("src") == src or RST):
         tout = float(j_.get("to", 0.0))
         if VIEWER and j_.get("copy") and oend is not None:

@@ -333,7 +333,8 @@ class Rows(Case):
         self.assertEqual(lineupview.build(cfg, {}, None)["not_sent"],
                          {str(i): "no_lineup" for i in range(10, 60)})
 
-    def test_one_lineup_that_will_not_number_does_not_fail_the_view(self):
+    @mock.patch.object(lineupview, "_numbering_failed", new_callable=set)
+    def test_one_lineup_that_will_not_number_does_not_fail_the_view(self, _failed):
         cfg = config([channel(1, "Raccoon News", "40"), channel(2, "Cat Court", "41")])
         with mock.patch.object(lineupview.output, "numbered", side_effect=RuntimeError("boom")):
             with self.assertLogs("app.lineupview", level="ERROR"):
@@ -704,6 +705,8 @@ class Served(unittest.TestCase):
             lineups=[{"id": "main", "name": "Main", "channels": [1]}]))
         app = servermod.App(store, hub, servermod.RingLogHandler(50))
         httpd = servermod.make_server(app, "127.0.0.1", 0)
+        # Let server_close wait for audit writes before the temporary directory goes away.
+        httpd.daemon_threads = False
         self.app, self.httpd = app, httpd
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

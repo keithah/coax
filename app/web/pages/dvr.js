@@ -31,10 +31,10 @@ export async function mount(el) {
   <section class="card">
     <div class="toolbar">
       <label class="search"><span class="sr-only">Search history</span>${icon("search")}<input class="input input-sm" id="dvrQ" placeholder="Search title, channel or device"></label>
-      <select class="input input-sm" id="dvrDev" style="width:auto"><option value="">All devices</option></select>
+      <select class="input input-sm" id="dvrDev" aria-label="Filter by device" style="width:auto"><option value="">All devices</option></select>
       <span class="faint small num" id="dvrCount"></span>
     </div>
-    <div class="table-wrap" id="dvrTable"></div>
+    <div class="table-wrap" id="dvrTable" tabindex="0" role="region" aria-label="Viewing history"></div>
     <div class="pager" id="dvrPager"></div>
   </section>`;
   root.addEventListener("click", (e) => {

@@ -384,6 +384,124 @@ on.click(); return { shown, same: after === before, checked, open, left: added.l
         self.assertTrue(got["open"])                               # and stays open
         self.assertEqual(got["left"], 0)                           # the next click closes the message
 
+    def test_search_refresh_keeps_the_result_or_returns_to_search(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+root = { querySelector: q => q === "#spQ" && target("search") };
+for (const attrs of [{ team: "club" }, { fav: "team", key: "club" }, { guide: "league", key: "cup" }]) {
+  const attributes = Object.entries(attrs).map(([key, value]) => ({ name: "data-" + key, value }));
+  const selector = attributes.map(x => `[${x.name}="${x.value}"]`).join("");
+  for (const state of ["present", "removed", "empty"]) {
+    document.activeElement = { attributes, closest: q => q === ".sp-results" ? {} : null };
+    const results = { querySelector: q => q === selector && state === "present" && target("results") };
+    keepFocus({ contains: () => true, querySelector: q =>
+      q === ".sp-results" ? (state === "empty" ? null : results) : q === selector && target("schedule")
+    }, () => {});
+  }
+}
+return focused;""")
+        self.assertEqual(got, ["results", "search", "search"] * 3)
+
+    RECORD_PANEL = PANEL + """
+globalThis.CSS = { escape: String };
+let button;
+const other = {};
+const body = modal.body;
+Object.defineProperty(body, "innerHTML", { set(html) {
+  if (button) button.isConnected = false;
+  const action = html.match(/data-record="g2" data-on="([01])"/)[1];
+  button = { ...sw, innerHTML: action === "1" ? "Record" : "Cancel recording", dataset: { record: "g2", on: action },
+    attributes: [{ name: "data-record", value: "g2" }, { name: "data-on", value: action }],
+    focus() { document.activeElement = this; },
+    set disabled(value) { if (value) document.activeElement = null; } };
+}});
+body.contains = a => a === button;
+body.querySelector = q => ['[data-record="g2"]', '[data-record]'].includes(q) ? button : null;
+body.innerHTML = panelHtml(findGame("g2"));
+"""
+
+    def test_missing_controls_and_reopened_panel_report_refusals_once(self):
+        got = self.run_js(self.PANEL + """
+const messages = [];
+toast = (title, message) => messages.push(message);
+globalThis.full = true;
+const guide = () => modal.change(flip("league", "l:efl", true));
+const pending = guide();
+sw.isConnected = false;
+modal.body.querySelector = () => null;
+const record = modal.click({ dataset: { on: "1" } });
+findGame("g2").start = Date.now() / 1000;
+modal.redraw();
+await Promise.all([pending, record]);
+const late = guide();
+openGame("g2");
+await late;
+return messages;""")
+        self.assertEqual(got, [REFUSED] * 3)
+
+    def test_panel_changes_send_refusals_to_toasts_until_leaving_sports(self):
+        got = self.run_js(self.PANEL + """
+const messages = [];
+toast = (title, message, kind) => messages.push([message, kind]);
+globalThis.full = true;
+modal.close();
+const input = flip("league", "l:efl", true);
+const page = setGuide("league", "l:efl", true, input);
+openGame("g2");
+await page;
+const record = modal.click({ ...sw, dataset: { on: "1" } });
+modal.close();
+await record;
+openGame("g2");
+globalThis.fetch = async () => answer(503, { error: "DVR unavailable" });
+const cancel = modal.click({ ...sw, dataset: { on: "0" } });
+openGame("g3");
+await cancel;
+const late = [modal.change(flip("league", "l:efl", true)), modal.click({ ...sw, dataset: { on: "0" } })];
+unmount();
+await Promise.all(late);
+return [input.checked, added.length, messages];""")
+        self.assertEqual(got, [False, 0, [[REFUSED, "bad"], [REFUSED, "bad"], ["DVR unavailable", "bad"]]])
+
+    def test_record_refusal_follows_redraw_but_never_a_reopened_panel(self):
+        got = self.run_js(self.RECORD_PANEL + """
+globalThis.full = true;
+const messages = [];
+toast = (title, message) => messages.push(message);
+button.focus();
+const pending = modal.click(button), before = button.innerHTML;
+findGame("g2").league.in_guide = !findGame("g2").league.in_guide;
+modal.redraw();
+const during = button.innerHTML;
+await modal.click(button);
+await pending;
+const checks = [before, during, button.innerHTML, document.activeElement === button,
+  !button.ariaDisabled, added.length, asked.filter(a => a.startsWith("POST")).length];
+hideRefused();
+const late = modal.click(button);
+openGame("g2");
+await late;
+return [...checks, added.length, messages];""")
+        self.assertEqual(got, ["Saving...", "Saving...", "Record", True, True, 1, 1, 0, [REFUSED]])
+
+    def test_record_focus_survives_refusal_and_action_changes_without_stealing_focus(self):
+        got = self.run_js(self.RECORD_PANEL + """
+const checks = [];
+for (const step of ["refused", "record", "cancel", "move"]) {
+  globalThis.full = step === "refused";
+  button.focus();
+  const pending = modal.click(button);
+  checks.push(document.activeElement === button && button.ariaDisabled === "true");
+  await modal.click(button);
+  if (step === "move") document.activeElement = other;
+  await pending;
+  checks.push(document.activeElement === (step === "move" ? other : button) && !button.ariaDisabled, button.dataset.on);
+}
+return [checks, asked.filter(a => a.startsWith("POST")).length];""")
+        self.assertEqual(got, [[True, True, "1", True, True, "0", True, True, "1", True, True, "0"], 4])
+
     def test_record_then_cancel_in_the_panel(self):
         got = self.run_js(self.PANEL + """const before = modal.body.innerHTML, n = asked.length;
 const btn = (on) => ({ dataset: { record: "g2", on: on ? "1" : "0" }, ...sw });
@@ -437,8 +555,8 @@ return { html: sessionsHtml("l:f1", ["race"]), day: boxes(day(on)), tree: boxes(
   off: [day(league({ in_guide: false, sessions: null })), tree(league({ in_guide: false, sessions: null })),
         day(league({ in_guide: true })), tree(league({ in_guide: true })), sessionsHtml("l:f1", null), sessionsHtml("l:f1"),
         panelHtml({ ...game, league: { key: "l:f1", name: "Formula 1", in_guide: false, sessions: null } })].map((h) => h.includes("sp-session")),
-  lhead: /<summary>.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/summary><div class="sp-kids"><ul class="sp-games">/s.test(day(on)),
-  summary: /<summary>(?:(?!<\\/summary>).)*class="sp-sessions"/s.test(tree(on)) };""")
+  lhead: /<div class="sp-head">.*?data-guide="league".*?<div class="sp-sessions".*?<\\/div><\\/div><div id="sp-kids-[0-9]+" class="sp-kids" hidden><ul class="sp-games">/s.test(day(on)),
+  summary: /<div class="sp-head">(?:(?!class="sp-kids").)*class="sp-sessions"/s.test(tree(on)) };""")
         picked = ["practice", "sprint", "qualifying+", "race+"]
         self.assertEqual((got["day"], got["tree"], got["panel"]), (picked, picked, picked))
         self.assertEqual(got["all"], ["practice+", "sprint+", "qualifying+", "race+"])
@@ -506,10 +624,10 @@ await pin("Unamerican Football", false); return { pinned, unpinned: sportsListHt
     def test_day_leagues_start_closed_and_stay_as_left(self):
         got = self.run_js("""await pickDay(undefined); const closed = bodyHtml();
 st.open.add("s:l:efl"); await setGuide("league", "l:efl", true); return { closed, opened: bodyHtml() };""")
-        self.assertIn('<details class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><summary>', got["closed"])
+        self.assertIn('<div class="sp-node sp-league" data-id="s:l:efl" data-row="l:efl"><div class="sp-head">', got["closed"])
         self.assertIn('<button type="button" class="sp-link" data-league="l:efl"><b>EFL Championship</b></button>', got["closed"])
         self.assertIn(">2 games<", got["closed"])                    # the count shows while closed
-        self.assertIn('data-id="s:l:efl" open data-row="l:efl"', got["opened"])    # kept through the refresh
+        self.assertIn('data-id="s:l:efl" data-open data-row="l:efl"', got["opened"])    # kept through the refresh
 
     def test_day_change(self):
         got = self.run_js("await pickDay(undefined); await pickDay('2026-12-09'); return { asked, html: bodyHtml() };")
@@ -543,7 +661,7 @@ await search("ngland"); const inside = bodyHtml();
 await showView("browse"); await search("leeds"); const browse = bodyHtml();
 return { team, country, inside, browse };""")
         team = got["team"]
-        self.assertIn('data-id="s:l:efl" open', team)                # opened to the games that match
+        self.assertIn('data-id="s:l:efl" data-open', team)                # opened to the games that match
         self.assertIn('data-game="g2"', team)                       # Sunderland v Leeds
         self.assertNotIn('data-game="g3"', team)                    # a game of other clubs is left out
         self.assertIn("sp-days", team)                              # the day stays
@@ -552,8 +670,8 @@ return { team, country, inside, browse };""")
         self.assertIn("No Unamerican Football league or club on this day matches.", got["inside"])   # never inside a word
         self.assertIn("No team or league matches.", got["inside"])
         browse = got["browse"]
-        self.assertIn('data-id="c:England" open', browse)
-        self.assertIn('data-id="l:l:efl" open', browse)              # a league opened at its club
+        self.assertIn('data-id="c:England" data-open', browse)
+        self.assertIn('data-id="l:l:efl" data-open', browse)              # a league opened at its club
         self.assertNotIn("Champions League", browse)
 
     def test_a_club_or_a_league_alone_from_the_address(self):
@@ -591,6 +709,512 @@ await second; release(); await first;
 return st.browse.sport;""")
         self.assertEqual(got, "Cricket")
 
+    def test_focus_failure_stays_off_cached_browse_and_schedule(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const checks = [];
+for (const [kind, view] of [["league", "browse"], ["team", "schedule"]]) {
+  await openFocus(kind, "gone");
+  const html = bodyHtml(), reads = asked.length;
+  checks.push(html.includes("Not found") && html.includes("data-retryfocus") && !html.includes("Loading..."));
+  await showView(view);
+  checks.push(asked.length === reads && !bodyHtml().includes("Not found"));
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_retry_announcement_changes_only_when_visible_errors_change(self):
+        got = self.run_js(r"""
+await pickDay();
+const changes = [];
+let current = "";
+const live = { get textContent() { return current; }, set textContent(text) { current = text; changes.push(text); } };
+const body = { querySelectorAll(q) {
+  if (q !== "[data-retry-message]") return [];
+  return Array.from(this.innerHTML.matchAll(/<span data-retry-message>([^<]+)<\/span>/g), m => ({textContent: m[1]}));
+} };
+root = { querySelector: q => q === "#spBody" ? body : q === "#spErrors" ? live : null };
+st.error = {message:"Offline"};
+draw(); draw();
+const insertedAlert = body.innerHTML.includes('role="alert"');
+st.error.pending = true;
+draw(); draw();
+st.error.pending = false;
+draw();
+st.error = null;
+draw();
+return [insertedAlert, changes];""")
+        self.assertEqual(got, [False, ["Offline", "", "Offline", ""]])
+
+    def test_focus_retry_refresh_and_late_answers(self):
+        got = self.run_js("""
+await pickDay();
+const pending = [], team = ROUTES["GET /api/sports/team?key=t%3Alee"];
+api.sportsTeam = key => new Promise((resolve, reject) => pending.push({ key, resolve, reject }));
+const retry = { dataset: { retryfocus: "1" }, closest: q => q === "button" ? retry : null };
+const click = () => onClick({ target: retry });
+const fail = () => pending.shift().reject(new Error("<lost>"));
+const first = openFocus("team", "t:lee");
+fail(); await first;
+const failed = () => bodyHtml().includes("&lt;lost&gt;");
+const checks = [failed()];
+const again = click();
+await click();
+checks.push(failed() && pending.length === 1 && pending[0]?.key === "t:lee" &&
+  bodyHtml().includes('data-retryfocus="1" aria-disabled="true">Retrying...'));
+fail(); await again;
+checks.push(failed());
+const last = click();
+pending.shift().resolve(team); await last;
+checks.push(bodyHtml().includes("Leeds") && !failed());
+const old = openFocus("team", "t:lee"), refresh = reload();
+pending.pop().resolve(team); await refresh;
+fail(); await old;
+checks.push(st.focus.data === team && !failed());
+const late = openFocus("team", "gone");
+await showView("schedule");
+fail(); await late;
+return [...checks, !failed() && !st.focus];""")
+        self.assertEqual(got, [True] * 6)
+
+    def test_saved_guide_switch_keeps_games_but_blocks_repeat_writes_until_retry(self):
+        got = self.run_js("""
+await pickDay();
+const checks = [];
+for (const [kind, key] of [["league", "l:efl"], ["team", "t:lee"]]) {
+  const route = "GET /api/sports/" + kind + "?key=" + encodeURIComponent(key);
+  const data = ROUTES[route];
+  await openFocus(kind, key);
+  delete ROUTES[route];
+  const input = { dataset: { guide: kind, key }, checked: !data.in_guide, closest: () => input };
+  const saved = await onChange({ target: input });
+  const html = bodyHtml();
+  checks.push(saved && html.includes("Could not refresh") && html.includes("Not found") &&
+    html.includes('data-game="g2"') && html.includes("data-retryfocus") &&
+    panelHtml(findGame("g2")).includes("Retry") && panelHtml(findGame("g2")).includes('aria-disabled="true"'));
+  const before = asked.length;
+  await onChange({ target: input });
+  const button = dataset => ({ dataset, closest: function(q) { return q === "button" ? this : null; } });
+  await onClick({ target: button({ fav: kind, key }) });
+  checks.push(asked.length === before && input.checked === data.in_guide);
+  ROUTES[route] = { ...data, in_guide: !data.in_guide };
+  const retry = button({ retryfocus: "1" });
+  const reading = onClick({ target: retry });
+  await onClick({ target: retry });
+  await reading;
+  checks.push(asked.length === before + 1 && st.focus.data.in_guide !== data.in_guide &&
+    !bodyHtml().includes("data-retryfocus") && !settingsStale());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 6)
+
+    def test_focus_refresh_accepts_session_changes_and_ignores_a_late_reply(self):
+        got = self.run_js(self.SESSION_BOX + """
+const league = { league: { key: "l:f1", name: "Formula 1" }, in_guide: true, sessions: ["race"] };
+api.sportsLeague = async () => league;
+await openFocus("league", "l:f1");
+let release;
+api.sportsLeague = () => new Promise(resolve => { release = resolve; });
+const older = reload();
+api.sportsLeague = async () => ({ ...league, sessions: ["sprint", "qualifying", "race"] });
+const saved = await onChange({ target: sprint });
+const guide = { dataset: { guide: "league", key: "l:f1" }, checked: false, closest: () => guide };
+const changed = await onChange({ target: guide });
+release(league); await older;
+return [saved && changed, st.focus.data.sessions, asked.filter(a => a.startsWith("POST")).length];""")
+        self.assertEqual(got, [True, ["sprint", "qualifying", "race"], 2])
+
+    def test_game_opened_during_focus_refresh_gets_fresh_usable_switches(self):
+        got = self.run_js(self.PANEL + """
+await openFocus("league", "l:efl");
+const league = st.focus.data;
+let release;
+api.sportsLeague = () => new Promise(resolve => { release = resolve; });
+const pending = reload();
+openGame("g2");
+const enabled = () => !modal.body.innerHTML.includes("disabled");
+const before = enabled();
+const updated = JSON.parse(JSON.stringify(league));
+updated.games[0].league.in_guide = true;
+release(updated); await pending;
+api.sportsLeague = async () => updated;
+const fresh = modal.body.innerHTML.includes('checked data-guide="league"');
+return [before, enabled(), fresh, await modal.change(flip("team", "t:lee", true))];""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_refresh_after_failed_pick_keeps_switches_usable(self):
+        got = self.run_js("""
+await pickDay();
+await pickSport("Cricket");
+const pending = reload();
+const usable = !settingsStale() && !bodyHtml().includes("disabled aria-disabled");
+await pending;
+return usable;""")
+        self.assertTrue(got)
+
+    def test_failed_repick_supersedes_pending_settings_refresh(self):
+        got = self.run_js("""
+const checks = [];
+for (const method of ["sportsDay", "sportsBrowse"]) {
+  reset(); await pickDay();
+  if (method === "sportsBrowse") await showView("browse");
+  const read = api[method], old = method === "sportsDay" ? st.day : st.browse;
+  let release;
+  api[method] = () => new Promise(resolve => { release = resolve; });
+  const refresh = reload();
+  api[method] = async () => { throw Error("offline"); };
+  await pickSport(old.sport);
+  release(old); await refresh;
+  checks.push(!!settingsStale() && bodyHtml().includes("Saved settings") && bodyHtml().includes("disabled aria-disabled"));
+  api[method] = read;
+  await pickSport(old.sport);
+  checks.push(!settingsStale());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_failed_browse_repick_keeps_current_settings_usable(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+api.sportsBrowse = async () => { throw Error("offline"); };
+await pickSport(st.sport);
+const html = bodyHtml();
+return [html.includes("data-retrybrowse"), html.includes("offline"), !html.includes("Saved settings"), !settingsStale()];""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_same_day_retry_shows_progress_and_keeps_keyboard_focus(self):
+        got = self.run_js("""
+await pickDay();
+api.sportsDay = async () => { throw Error("offline"); };
+await pickDay(st.day.date);
+let finish, calls = 0;
+api.sportsDay = () => new Promise(resolve => { calls++; finish = resolve; });
+globalThis.CSS = { escape: String };
+const focused = [];
+const retry = { dataset: { retryday: "1" }, attributes: [{name:"data-retryday", value:"1"}],
+  closest: q => q === "button" ? retry : null };
+document.activeElement = retry;
+const body = { innerHTML: bodyHtml(), contains: () => true, querySelectorAll: () => [],
+  querySelector(q) {
+    if (q.includes("retryday") && this.innerHTML.includes("data-retryday")) return {focus: () => focused.push("retry")};
+    if (q.includes("data-date")) return {focus: () => focused.push("day")};
+  } };
+root = { querySelector: q => q === "#spBody" ? body : null };
+const pending = onClick({target: retry});
+onClick({target: retry});
+const loading = body.innerHTML;
+finish(st.day);
+await pending;
+return [calls, loading.includes("Retrying"), loading.includes('aria-disabled="true"'),
+  !body.innerHTML.includes("data-retryday"), focused];""")
+        self.assertEqual(got, [1, True, True, True, ["retry", "day"]])
+
+    def test_missing_sports_list_retries_on_direct_browse_and_team_links(self):
+        got = self.run_js("""
+const checks = [], read = api.sportsDay;
+for (const team of [false, true]) {
+  reset(); location.hash = "#/sports/browse" + (team ? "?team=t:lee" : "");
+  api.sportsDay = async () => { throw Error("offline"); };
+  await loadDay(); await follow();
+  checks.push(bodyHtml().includes("data-retryday") && bodyHtml().includes("offline"));
+  api.sportsDay = async () => ({ ...await read(), sport: team ? "Cricket" : "Unamerican Football" });
+  const retry = { dataset: { retryday: "1" }, closest: q => q === "button" ? retry : null };
+  await onClick({target: retry});
+  checks.push(!bodyHtml().includes("data-retryday") && st.sport === "Unamerican Football" &&
+    (team ? st.focus?.data.team.name === "Leeds" : st.browse?.sport === st.sport));
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_failed_picks_keep_the_old_schedule_usable_and_retry_the_requested_sport(self):
+        got = self.run_js("""
+await pickDay();
+const old = st.day;
+await pickSport("Cricket");
+const retry = { dataset: { retryday: "1" }, closest: q => q === "button" ? retry : null };
+await onClick({target: retry});
+const html = bodyHtml();
+const checks = [st.day === old && st.sport === old.sport, asked.at(-1).endsWith("sport=Cricket"),
+  html.includes("Could not load the schedule. Not found") && !html.includes("Saved settings") && !settingsStale()];
+await pickDay("2026-12-08");
+await search("unknown");
+checks.push(!settingsStale() && !bodyHtml().includes("Saved settings") && bodyHtml().includes("Could not load search results. Not found"));
+await search("");
+const read = api.sportsDay;
+api.sportsDay = async () => { throw Error("offline"); };
+await reload();
+await pickDay("2026-12-09");
+checks.push(!!settingsStale() && bodyHtml().includes("Saved settings"));
+api.sportsDay = read;
+await onClick({target: retry});
+return [...checks, !settingsStale() && st.day.date === "2026-12-09"];""")
+        self.assertEqual(got, [True] * 6)
+
+    def test_disabled_twin_focuses_the_views_retry_or_stays_in_the_game_panel(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+document.activeElement = { attributes: [{ name: "data-key", value: "x" }] };
+const body = { contains: () => true, querySelector: q => q === '[data-key="x"]'
+    ? { ...target("disabled"), disabled: true } : target(q) };
+for (st.view of ["schedule", "browse", "focus"]) keepFocus(body, () => {});
+keepFocus({ ...body, contains: () => false }, () => {});
+panel = { body, el: { querySelector: q => target(q) } };
+keepFocus(body, () => {});
+return focused;""")
+        self.assertEqual(got, ["[data-retryday]", "[data-retrybrowse]", "[data-retryfocus]", "[data-close]"])
+
+    def test_failed_search_refresh_keeps_focus_with_the_removed_results(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+for (const source of ["results", "missing", "schedule", "outside"]) {
+  let attached = true;
+  document.activeElement = { attributes: [{ name: "data-team", value: "club" }],
+    closest: q => attached && q === ".sp-results" && source !== "schedule" ? {} : null };
+  const body = { contains: () => source !== "outside", querySelector: q => {
+    if (!attached && q === "[data-retrysearch]") return target("retry");
+    if (q === '[data-team="club"]' && source !== "missing") return target("schedule");
+  }};
+  keepFocus(body, () => { attached = false; });
+}
+return focused;""")
+        self.assertEqual(got, ["retry", "retry", "schedule"])
+
+    def test_successful_retry_focus_targets(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+root = { querySelector: q => q === "#spQ" ? target("search") : null };
+for (const [kind, selector] of [["day", '[data-date][aria-pressed="true"]'], ["day", '[data-tab="schedule"]'],
+    ["focus", '.sp-thead [data-tab="browse"]'], ["browse", '[data-sport][aria-current="true"]'], ["search", null]]) {
+  const key = "retry" + kind;
+  document.activeElement = { dataset: { [key]: "1" }, attributes: [{ name: "data-" + key, value: "1" }] };
+  keepFocus({ contains: () => true, querySelector: q => q === selector ? target(kind) : null }, () => {});
+}
+return focused;""")
+        self.assertEqual(got, ["day", "day", "focus", "browse", "search"])
+
+    def test_failed_settings_refresh_warns_and_retries_only_the_failed_view(self):
+        got = self.run_js("""
+ROUTES["GET /api/sports/search?q=efl"] = { teams: [{ key: "t:other", name: "EFL United" }] };
+await pickDay(); await search("efl");
+const checks = [];
+for (const [which, method] of [["day", "sportsDay"], ["search", "sportsSearch"], ["browse", "sportsBrowse"]]) {
+  if (which === "browse") await showView("browse");
+  const read = api[method];
+  api[method] = async () => { throw Error("<offline>"); };
+  await setGuide("league", "l:efl", true);
+  const html = bodyHtml();
+  checks.push(html.includes("Could not refresh") && html.includes("&lt;offline&gt;") && html.includes("data-retry" + which));
+  checks.push(which === "search" ? !html.includes('data-team="t:other"') :
+    html.includes('disabled aria-disabled="true"') && html.includes('data-team="t:other"'));
+  const button = { dataset: { ["retry" + which]: "1" }, closest: q => q === "button" ? button : null };
+  await onClick({target: button});
+  checks.push(bodyHtml().includes("Saved settings may be out of date."));
+  api[method] = read;
+  const before = asked.length;
+  const body = { contains: () => false, querySelectorAll: () => [] };
+  root = { querySelector: q => q === "#spBody" ? body : null };
+  const pending = onClick({target: button});
+  checks.push(body.innerHTML?.includes('data-retry' + which + '="1" aria-disabled="true">Retrying...') || false);
+  await Promise.all([pending, onClick({target: button})]);
+  root = null;
+  checks.push(asked.length === before + 1 && !bodyHtml().includes("offline") && !settingsStale());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 15)
+
+    def test_browse_failure_retry_and_navigation(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); await pickSport("Cricket");
+const failed = bodyHtml();
+const path = "GET /api/sports/browse?sport=Cricket";
+ROUTES[path] = { sport: "Cricket", countries: [] };
+const retry = { dataset: { retrybrowse: "1" }, closest: q => q === "button" ? retry : null };
+const pending = onClick({ target: retry }), loading = bodyHtml();
+await pending;
+const ready = bodyHtml();
+delete ROUTES[path];
+await pickSport("Cricket");
+const cached = bodyHtml();
+const late = pickSport("American Football");
+await showView("schedule"); await late;
+return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !failed.includes("Loading..."),
+        loading.includes('data-retrybrowse="1" aria-disabled="true">Retrying...') && loading.includes("Not found"),
+        ready.includes("No Cricket games") && !ready.includes("data-retrybrowse"),
+        cached.includes("No Cricket games") && cached.includes("data-retrybrowse"),
+        !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")
+        self.assertEqual(got, [True] * 5)
+
+    def test_saved_switch_waits_for_the_visible_view_before_redrawing(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); await search("sunder");
+const pending = [], draws = [];
+draw = () => draws.push(st.view);
+api.sportsBrowse = () => new Promise(resolve => pending.push(resolve));
+api.sportsTeam = () => new Promise(resolve => pending.push(resolve));
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const browse = setGuide("league", "l:efl", true);
+await tick();
+const result = [draws.splice(0)];
+pending.shift()(st.browse); await browse;
+result.push(draws.splice(0));
+const team = ROUTES["GET /api/sports/team?key=t%3Alee"];
+const opening = openFocus("team", "t:lee");
+pending.shift()(team); await opening;
+draws.length = 0;
+const focus = setGuide("team", "t:lee", true);
+await tick();
+result.push(draws.splice(0));
+await showView("schedule");
+result.push(draws.splice(0));
+pending.shift()({...team, in_guide: true}); await focus;
+return [...result, st.view, st.focus];""")
+        self.assertEqual(got, [[], ["browse"], [], ["schedule"], "schedule", None])
+
+    def test_browse_refresh_survives_schedule_and_focus_but_newer_data_wins(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const real = fetch, pending = [];
+globalThis.fetch = (url, opts) => url.startsWith("/api/sports/browse?")
+  ? new Promise(resolve => pending.push(tree => resolve(answer(200, tree)))) : real(url, opts);
+const tree = st.browse, filtered = JSON.parse(JSON.stringify(tree));
+filtered.countries.shift();
+filtered.countries[0].leagues[0].pinned = true;
+const result = [];
+for (const leave of [() => showView("schedule"), () => openFocus("team", "t:lee")]) {
+  const refresh = reload();
+  await leave();
+  pending.shift()(filtered); await refresh;
+  result.push(st.view);
+  await showView("browse");
+  const html = bodyHtml();
+  result.push(html.includes('data-id="fl:l:efl"') && !html.includes("Champions League"));
+  const restore = reload();
+  pending.shift()(tree); await restore;
+}
+const older = reload(), newer = reload();
+pending.pop()(filtered); await newer;
+pending.shift()(tree); await older;
+return [...result, bodyHtml().includes("Champions League")];""")
+        self.assertEqual(got, ["schedule", True, "focus", True, False])
+
+    def test_browse_repick_during_refresh_survives_tab_change(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const old = st.browse, fresh = { ...old, countries: [] };
+const pending = [];
+api.sportsBrowse = () => new Promise(resolve => pending.push(resolve));
+const refresh = reload(), pick = pickSport(old.sport);
+await showView("schedule");
+pending[1](fresh); await pick;
+pending[0](old); await refresh;
+await showView("browse");
+return st.browse.countries;""")
+        self.assertEqual(got, [])
+
+    def test_schedule_reload_cancels_pending_browse_until_return(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const old = st.browse;
+let release;
+api.sportsBrowse = () => new Promise(resolve => { release = resolve; });
+const refresh = reload();
+await showView("schedule");
+await reload();
+const cancelled = !st.browsePending && !st.browse;
+release(old); await refresh;
+const ignored = !st.browse;
+const fresh = { ...old, countries: [] };
+api.sportsBrowse = async () => fresh;
+await showView("browse");
+return [cancelled, ignored, st.browse === fresh];""")
+        self.assertEqual(got, [True, True, True])
+
+    def test_browse_failed_refresh_superseding_retry(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const tree = st.browse;
+api.sportsBrowse = async () => { throw Error("Unavailable"); };
+await pickSport(tree.sport);
+let release;
+api.sportsBrowse = () => new Promise(resolve => { release = resolve; });
+const retry = loadBrowse(tree.sport);
+api.sportsBrowse = async () => { throw Error("Refresh failed"); };
+await reload();
+release(tree); await retry;
+const html = bodyHtml();
+await showView("schedule");
+api.sportsBrowse = async () => ({ ...tree, countries: [] });
+await showView("browse");
+return [html.includes("Refresh failed"), html.includes("data-retrybrowse"), st.browse.countries];""")
+        self.assertEqual(got, [True, True, []])
+
+    def test_settings_change_while_picking_an_uncached_sport(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const calls = [], tree = st.browse;
+let release;
+api.sportsBrowse = (sport, off) => {
+  calls.push([sport, off]);
+  return new Promise(resolve => { release = resolve; });
+};
+const pick = pickSport("Cricket"), first = release;
+const toggle = setOffseason(true), second = release;
+const filter = reload();
+release({ sport: "Cricket", countries: [] });
+second(tree); first(tree);
+await Promise.all([pick, toggle, filter]);
+return [calls, st.browse.sport];""")
+        self.assertEqual(got, [[["Cricket", False], ["Cricket", True], ["Cricket", True]], "Cricket"])
+
+    def test_only_a_fresh_browse_reload_clears_retry(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const path = "GET /api/sports/browse?sport=Unamerican%20Football", tree = ROUTES[path];
+const real = fetch;
+let release;
+globalThis.fetch = (url, opts) => path === "GET " + url
+  ? new Promise(resolve => { release = () => resolve(answer(200, tree)); }) : real(url, opts);
+const late = reload();
+globalThis.fetch = real;
+delete ROUTES[path];
+await pickSport(tree.sport);
+release(); await late;
+const retry = () => bodyHtml().includes("data-retrybrowse");
+const stale = retry();
+await reload();
+const failed = retry();
+ROUTES[path] = tree;
+await reload();
+return [stale, failed, retry()];""")
+        self.assertEqual(got, [True, True, False])
+
+    def test_redraw_keeps_duplicate_controls_in_their_original_node(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: esc };
+const focused = [];
+for (const kind of ["fav", "guide", "team", "league", "session", "pin"]) {
+  const id = 't:["l","cup","club"]';
+  const control = { closest: () => ({ dataset: { id } }),
+    attributes: [{ name: "data-" + kind, value: "club" }] };
+  document.activeElement = control;
+  const twin = '[data-' + kind + '="club"]';
+  const row = { querySelector: q => q === twin && { focus: () => focused.push(kind) } };
+  let pinned = false;
+  const body = { contains: a => a === control, querySelector: q => {
+    if (q === '.sp-node[data-id="' + esc(id) + '"]') return row;
+    if (q === twin) return { focus: () => focused.push(pinned ? "favorite" : kind) };
+  }};
+  keepFocus(body, () => { pinned = true; });
+}
+return focused;""")
+        self.assertEqual(got, ["fav", "guide", "team", "league", "session", "pin"])
+
     def test_a_failed_reload_after_saving_the_limit_keeps_the_new_limit(self):
         # The save answers the new counter; the day request that follows it fails. What was saved is the server's,
         # so the page must not put the old day's 100 back beside it.
@@ -625,7 +1249,7 @@ return bodyHtml();""")
         self.assertIn("No lineup lists game channels", got["warn"])
 
     def test_a_failed_fill_is_not_asked_again_by_a_redraw(self):
-        # A redraw puts every open node back and the browser fires toggle for each: that passes retry false. Only
+        # A redraw loads each open node with retry false. Only
         # the user's own toggle, or the Retry button, asks again after a failure (a key the server answers 404).
         got = self.run_js("""await pickDay(undefined); await showView("browse");
 const count = () => asked.filter((a) => a.includes("key=t%3Agone") || a.includes("key=l%3Agone")).length;
@@ -634,19 +1258,31 @@ await fillTeam("t:gone", false); await fillLeague("l:gone", false); const redraw
 await fillTeam("t:gone"); await fillLeague("l:gone"); return { first, redraw, retry: count() };""")
         self.assertEqual(got, {"first": 2, "redraw": 2, "retry": 4})
 
+    def test_browse_search_opens_a_collapsed_sport_only_for_matches(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse"); st.open.delete("sport");
+const expanded = () => bodyHtml().includes('data-id="sport" data-open');
+await search("leeds"); const match = expanded();
+ROUTES["GET /api/sports/browse?sport=Cricket"] = { sport: "Cricket", countries: [] };
+const loading = pickSport("Cricket"), stale = bodyHtml().includes('data-id="c:England"');
+await loading; const empty = expanded();
+await pickSport("Unamerican Football"); const back = expanded();
+await search(""); return [match, stale, empty, back, expanded()];""")
+        self.assertEqual(got, [True, False, False, True, False])
+
     def test_browse_tree_and_open_at_a_league(self):
         got = self.run_js("""await pickDay(undefined); await showView("browse"); const closed = bodyHtml();
 st.open.add("c:England"); st.open.add("l:l:efl"); await fillLeague("l:efl"); const opened = bodyHtml();
 await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
         closed = got["closed"]
         self.assertLess(closed.index("International"), closed.index("England"))
-        self.assertRegex(closed, r'<summary>.*<b class="sp-name">Unamerican Football</b>.*data-pin="Unamerican Football" aria-pressed="true"')
+        self.assertRegex(closed, r'<div class="sp-head">.*<b class="sp-name">Unamerican Football</b>.*data-pin="Unamerican Football" aria-pressed="true"')
         self.assertNotIn('data-guide="sport"', closed)               # a sport only pins
-        self.assertNotIn('data-id="c:England" open', closed)         # countries start closed
+        self.assertNotIn('data-id="c:England" data-open', closed)         # countries start closed
         opened = got["opened"]
         self.assertIn('aria-selected="true">Browse<', opened)
-        self.assertIn('data-id="c:England" open', opened)
-        self.assertIn('data-id="l:l:efl" open data-row="l:efl"', opened)
+        self.assertIn('data-id="c:England" data-open', opened)
+        self.assertIn('data-id="l:l:efl" data-open data-row="l:efl"', opened)
         # the name alone on its line on a phone (full name on hover); the kind, count and switch together after it
         self.assertRegex(opened, r'<span class="sp-name" title="EFL Championship"><button type="button" class="sp-link" data-league="l:efl">EFL Championship</button></span><span class="sp-end">'
                                  r'<button type="button" class="sp-pin" data-fav="league" data-key="l:efl" aria-pressed="false" aria-label="Pin EFL Championship"[^>]*>.*?</button><span class="sp-kind">league</span><span[^>]*>10 games</span><label class="switch sp-switch".*?</label></span>')
@@ -654,7 +1290,7 @@ await fillTeam("t:lee"); return { closed, opened, team: bodyHtml(), asked };""")
                                  r'<label class="switch sp-switch"[^>]*>.*?data-key="t:lee".*?</label></span>')
         self.assertIn("10 games", opened)
         self.assertIn('data-guide="league" data-key="l:efl"', opened)
-        self.assertIn('data-id="t:t:lee" data-fill="t:lee"', opened)
+        self.assertIn('data-id="t:[&quot;l&quot;,&quot;l:efl&quot;,&quot;t:lee&quot;]" data-fill="t:lee"', opened)
         self.assertIn('data-guide="team" data-key="t:lee"', opened)
         self.assertIn("GET /api/sports/team?key=t%3Alee", got["asked"])  # a team opens in place to its games
         self.assertIn("Arsenal v. Bournemouth", got["team"])
@@ -805,6 +1441,213 @@ return { first, teams, found, picked, countries, asked, regions: st.filter.filte
         self.assertIn('POST /api/sports/filter {"dimension":"teams","item":"t:lee","on":false}', got["asked"])   # unpicked
         self.assertEqual(sorted(got["regions"]), ["Asia", "Europe", "International"])     # no click lost
         self.assertIn("GET /api/sports/day?date=2026-12-06&sport=Unamerican%20Football", got["asked"])   # the view again
+
+    def test_justwatch_partial_failure_keeps_the_count_without_rpc_details(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  justwatch: "ok, 2 days not answered (JustWatch answered resolver rpc error: Unavailable)"
+} });""")
+        self.assertIn("JustWatch: Could not refresh 2 days", got)
+        self.assertNotIn("resolver", got)
+
+    def test_justwatch_raw_failure_keeps_only_the_http_status(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  justwatch: "JustWatch answered HTTP 502: resolver rpc error: Unavailable"
+} });""")
+        self.assertIn("JustWatch: Could not refresh the schedule (HTTP 502)", got)
+        self.assertNotIn("resolver", got)
+        self.assertNotIn("Unavailable", got)
+
+    def test_disclosure_toggles_and_retry_uses_the_rows_full_key(self):
+        got = self.run_js("""
+await pickDay(undefined); await showView("browse");
+const row = { dataset: { id: "l:l:efl", fillLeague: "l:efl" },
+  toggleAttribute() { return this.open = !this.open; } };
+const btn = { setAttribute(k, v) { this[k] = v; } };
+const head = { parentElement: row, querySelector: () => btn, nextElementSibling: {} };
+const click = () => {
+  onClick({target: { closest: s => s === ".sp-head" ? head : null }});
+  return [btn["aria-expanded"], head.nextElementSibling.hidden, st.open.has(row.dataset.id)];
+};
+const path = "GET /api/sports/league?key=l%3Aefl", league = ROUTES[path];
+delete ROUTES[path];
+const open = click(), loading = bodyHtml();
+await Promise.all([loadNode(row, false), loadNode(row, false)]);
+const failed = bodyHtml();
+ROUTES[path] = league;
+const retry = { dataset: { retryfill: "1" }, closest: () => row };
+await onClick({ target: { closest: s => s === "button" ? retry : null } });
+const success = bodyHtml();
+return { open, closed: click(), loading, failed, success, reads: asked.slice(2) };""")
+        self.assertEqual(got["open"], ["true", False, True])
+        self.assertEqual(got["closed"], ["false", True, False])
+        self.assertRegex(got["loading"], r'data-fill-league="l:efl".*?Loading\.\.\.')
+        self.assertIn("Not found", got["failed"])
+        self.assertIn(">Retry</button>", got["failed"])
+        self.assertNotIn(">Retry</button>", got["success"])
+        self.assertIn('data-fill="t:lee"', got["success"])
+        self.assertEqual(got["reads"], ["GET /api/sports/league?key=l%3Aefl"] * 2)
+
+    def test_sport_starts_open_and_stays_collapsed_across_redraws(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const row = { dataset: { id: "sport" }, toggleAttribute: () => false };
+const head = { parentElement: row, querySelector: () => ({ setAttribute() {} }), nextElementSibling: {} };
+const expanded = () => bodyHtml().includes('data-id="sport" data-open');
+const first = expanded();
+onClick({ target: { closest: s => s === ".sp-head" ? head : null } });
+await reload();
+return [first, expanded()];""")
+        self.assertEqual(got, [True, False])
+
+    def test_browse_announces_only_visible_errors_and_keeps_them_during_retry(self):
+        got = self.run_js(r"""
+await pickDay(); await showView("browse");
+const league = st.browse.countries[1].leagues[0];
+league.pinned = true;
+const live = {textContent: ""};
+let hidden = true;
+const body = { querySelectorAll(q) {
+  if (q !== "[data-retry-message]") return [];
+  return Array.from(this.innerHTML.matchAll(/<span data-retry-message>([^<]+)<\/span>/g),
+    m => ({textContent: m[1], closest: sel => sel === "[hidden]" && hidden}));
+} };
+root = { querySelector: q => q === "#spBody" ? body : q === "#spErrors" ? live : null };
+const checks = [];
+for (const [cache, key, load, apiKey] of [
+    [st.leagues, league.key, fillLeague, "sportsLeague"], [st.teams, "t:lee", fillTeam, "sportsTeam"]]) {
+  hidden = true;
+  cache[key] = {error: "Offline"};
+  draw();
+  checks.push(live.textContent === "");
+  hidden = false;
+  draw();
+  checks.push(live.textContent === "Offline");
+  const reads = [];
+  api[apiKey] = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+  const retry = load(key);
+  load(key);
+  checks.push(reads.length === 1 && live.textContent === "" && body.innerHTML.includes("Offline")
+    && body.innerHTML.includes('aria-disabled="true">Retrying...'));
+  reads.shift().reject(new Error("Offline"));
+  await retry;
+  checks.push(live.textContent === "Offline");
+  const again = load(key);
+  reads.shift().resolve({games: []});
+  await again;
+  checks.push(live.textContent === "");
+}
+return checks;""")
+        self.assertEqual(got, [True] * 10)
+
+    def test_retry_focus_distinguishes_favorites_and_repeated_clubs(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const league = st.browse.countries[1].leagues[0];
+league.pinned = league.teams[0].pinned = true;
+st.leagues[league.key] = { games: [] };
+st.teams["t:lee"] = st.leagues["l:ucl"] = { error: "Offline" };
+const ids = () => [...bodyHtml().matchAll(/data-retryfill="([^"]+)"/g)].map(m => m[1]);
+return [ids(), ids()];""")
+        self.assertEqual(got[0], got[1])
+        self.assertEqual(len(set(got[0])), 4)
+
+    def test_repeated_club_keeps_focus_through_retry_draws(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+const country = st.browse.countries[1], league = country.leagues[0];
+country.leagues.push({ ...league, key: "l:cup" });
+st.leagues[league.key] = st.leagues["l:cup"] = { games: [] };
+st.teams["t:lee"] = { error: "Offline" };
+for (const key of ["c:England", "l:l:efl", "l:l:cup"]) st.open.add(key);
+// Replace the controls on every draw and resolve focus selectors in document order.
+globalThis.CSS = { escape: esc };
+let buttons;
+const body = {
+  set innerHTML(html) {
+    if (this.contains(document.activeElement)) document.activeElement = null;
+    buttons = [...html.matchAll(/data-(toggle|retryfill)="([^"]+)"/g)].map(([, kind, raw]) => {
+      const value = raw.replaceAll("&quot;", '"');
+      return { selector: `[data-${kind}="${raw}"]`, dataset: { [kind]: value },
+        attributes: [{ name: "data-" + kind, value }], focus() { document.activeElement = this; } };
+    });
+  },
+  contains: a => buttons?.includes(a),
+  querySelector: q => buttons.find(b => b.selector === q),
+  querySelectorAll: () => []
+};
+root = { querySelector: q => q === "#spBody" ? body : null };
+draw();
+const retries = () => buttons.filter(b => b.dataset.retryfill);
+const id = retries()[1].dataset.retryfill;
+const toggle = () => buttons.find(b => b.dataset.toggle === id);
+st.open.add(id);
+toggle().focus();
+draw();
+const opened = [...bodyHtml().matchAll(/data-open data-fill="t:lee"/g)].length;
+const checks = [opened, document.activeElement === toggle()];
+const path = "GET /api/sports/team?key=t%3Alee", data = ROUTES[path];
+delete ROUTES[path];
+retries()[1].focus();
+const pending = fillTeam("t:lee");
+checks.push(document.activeElement === retries()[1]);
+await pending;
+checks.push(document.activeElement === retries()[1]);
+const again = fillTeam("t:lee");
+buttons[0].focus();
+await again;
+checks.push(document.activeElement === buttons[0]);
+ROUTES[path] = data;
+retries()[1].focus();
+await fillTeam("t:lee");
+return [...checks, document.activeElement === toggle()];""")
+        self.assertEqual(got, [1, True, True, True, True, True])
+
+    def test_late_filter_focus_and_offseason_reload_leave_next_visit_alone(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+ROUTES["GET /api/sports/filter"] = { sports: ["Cricket"] };
+const pending = [toggleFilter(), openFocus("team", "t:lee"), setOffseason(true)];
+unmount(); reset();
+st.filterOpen = true;
+st.browse = { sport: "Unamerican Football", countries: [] };
+st.teams = { newTeam: { games: [] } };
+let draws = 0;
+drawFilter = draw = () => draws++;
+await Promise.all(pending);
+return [st.filter, st.focus, st.offseason, st.browse.countries, Object.keys(st.teams), draws];""")
+        self.assertEqual(got, [None, None, False, [], ["newTeam"], 0])
+
+    def test_pending_reads_do_not_land_after_leaving(self):
+        got = self.run_js("""
+const reads = [fillTeam("t:lee"), fillTeam("t:lee", false), fillLeague("l:efl"),
+  pickDay(), loadBrowse("Unamerican Football"), search("sunder")];
+unmount(); reset();
+await Promise.all(reads);
+return [asked.length, st.day, st.browse, st.found, st.teams, st.leagues];""")
+        self.assertEqual(got, [5, None, None, None, {}, {}])
+
+    def test_full_and_partial_failures_keep_useful_details(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  espn: "ok, 1 day not answered (HTTP 503)", thesportsdb: "not answered (Timeout)",
+  justwatch: "not answered (resolver rpc error: Unavailable)", other: "not answered"
+} });""")
+        self.assertIn("Could not refresh 1 day (HTTP 503)", got)
+        self.assertIn("Could not refresh the schedule (Timeout)", got)
+        self.assertIn("JustWatch: Could not refresh the schedule", got)
+        self.assertIn("other: Could not refresh the schedule", got)
+        self.assertNotIn("not answered", got)
+        self.assertNotIn("resolver", got)
+
+    def test_disclosure_is_separate_from_row_actions(self):
+        html = self.run_js("""await pickDay(undefined); const day = bodyHtml();
+await showView("browse"); await fillLeague("l:efl"); return day + bodyHtml();""")
+        self.assertNotIn("<summary", html)
+        self.assertRegex(html, r'class="sp-toggle"[^>]+aria-label="Toggle EFL Championship" aria-expanded="false">[^<]*<svg.*?</button><span class="sp-name"><button')
+        controls = re.findall(r'aria-controls="(sp-kids-\d+)"', html)
+        self.assertTrue(controls)
+        self.assertCountEqual(controls, re.findall(r'id="(sp-kids-\d+)" class="sp-kids"', html))
+        self.assertEqual(len(controls), len(set(controls)))
+        self.assertIn('class="sp-kids" hidden', html)
 
     def test_status_line_is_quiet_text_by_the_counter(self):
         # the day's answer carries the status: no other request on load

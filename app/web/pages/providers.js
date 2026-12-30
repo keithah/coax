@@ -345,17 +345,17 @@ function editModal(p) {
   });
   const drawLines = () => {
     $("#fLines", el).innerHTML = d.lines.map((l, i) => d.type === "xtream" ? `<div class="line-row">
-        <div class="field"><label>Name</label><input class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
-        <div class="field" data-need="admin"><label>Server <span class="faint">(optional)</span></label><input class="input input-sm mono" data-f="server" value="${esc(l.server || "")}" placeholder="Same as provider" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" title="Only if this line uses a different address than the provider"></div>
-        <div class="field" data-need="admin"><label>Username</label><input class="input input-sm mono" data-f="username" value="${esc(l.username)}" autocomplete="off"></div>
-        <div class="field" data-need="admin"><label>Password</label><input class="input input-sm mono" type="password" data-f="password" value="${esc(l.password)}" autocomplete="new-password"></div>
-        <div class="field"><label>Max streams</label><input class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
+        <div class="field"><label for="fLine-${i}-name">Name</label><input id="fLine-${i}-name" class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
+        <div class="field" data-need="admin"><label for="fLine-${i}-server">Server <span class="faint">(optional)</span></label><input id="fLine-${i}-server" class="input input-sm mono" data-f="server" value="${esc(l.server || "")}" placeholder="Same as provider" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" title="Only if this line uses a different address than the provider"></div>
+        <div class="field" data-need="admin"><label for="fLine-${i}-username">Username</label><input id="fLine-${i}-username" class="input input-sm mono" data-f="username" value="${esc(l.username)}" autocomplete="off"></div>
+        <div class="field" data-need="admin"><label for="fLine-${i}-password">Password</label><input id="fLine-${i}-password" class="input input-sm mono" type="password" data-f="password" value="${esc(l.password)}" autocomplete="new-password"></div>
+        <div class="field"><label for="fLine-${i}-max_streams">Max streams</label><input id="fLine-${i}-max_streams" class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
         <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" data-need="admin" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`
       : `<div class="line-row m3u">
-        <div class="field"><label>Name</label><input class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
-        <div class="field" data-need="admin"><label>URL search (regex)</label><input class="input input-sm mono" data-f="search" value="${esc(l.search || "")}" placeholder="optional"></div>
-        <div class="field" data-need="admin"><label>Replace with</label><input class="input input-sm mono" data-f="replace" value="${esc(l.replace || "")}" placeholder="optional"></div>
-        <div class="field"><label>Max streams</label><input class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
+        <div class="field"><label for="fLine-${i}-name">Name</label><input id="fLine-${i}-name" class="input input-sm" data-f="name" value="${esc(l.name)}"></div>
+        <div class="field" data-need="admin"><label for="fLine-${i}-search">URL search (regex)</label><input id="fLine-${i}-search" class="input input-sm mono" data-f="search" value="${esc(l.search || "")}" placeholder="optional"></div>
+        <div class="field" data-need="admin"><label for="fLine-${i}-replace">Replace with</label><input id="fLine-${i}-replace" class="input input-sm mono" data-f="replace" value="${esc(l.replace || "")}" placeholder="optional"></div>
+        <div class="field"><label for="fLine-${i}-max_streams">Max streams</label><input id="fLine-${i}-max_streams" class="input input-sm mono" type="number" min="0" data-f="max_streams" value="${esc(l.max_streams)}"></div>
         <button type="button" class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmline="${i}" data-need="admin" aria-label="Remove line" ${d.lines.length < 2 ? "disabled" : ""}>${icon("trash")}</button></div>`).join("");
   };
   syncType();

@@ -326,10 +326,6 @@ def _programs(answer):
 # XMLTV
 # ----------------------------------------------------------------------
 
-def _stamp(ts):
-    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
-
-
 _XML_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]")
 
 
@@ -350,7 +346,8 @@ def _channel_xml(station):
 
 def programme_xml(key, p):
     """One stored program as an XMLTV <programme> of channel `key`."""
-    elem = ET.Element("programme", {"start": _stamp(p["start"]), "stop": _stamp(p["stop"]), "channel": _clean_xml(key)})
+    from app.guide.xmltv import stamp
+    elem = ET.Element("programme", {"start": stamp(p["start"]), "stop": stamp(p["stop"]), "channel": _clean_xml(key)})
     ET.SubElement(elem, "title").text = _clean_xml(p["title"])
     if p.get("sub"):
         ET.SubElement(elem, "sub-title").text = _clean_xml(p["sub"])

@@ -124,12 +124,17 @@ class Talk(captions.Quiet):
 class Pictures:
     """Read marks once, on the clock of the outgoing video. A remux can change the source timestamps."""
 
-    def __init__(self):
+    def __init__(self, *, segment_seconds=None):
         self.reader = admarks.Marks()
         self.first = self.last = self.frame = self.prior = None
         self.rest = b""
         self.events = collections.deque(maxlen=2000)
-        self.previous = collections.deque(maxlen=4)
+        # A finite HLS segment needs every run to place marks on its program date.
+        # A continuous TS viewer only needs the most recent buffered clocks.
+        self.previous = collections.deque(maxlen=4 if segment_seconds is None else None)
+        # A gap cannot exceed the entire segment. Allow sparse video but
+        # never count more than ten seconds without pictures as elapsed video.
+        self.forward_gap = admarks.NEAR if segment_seconds is None else min(segment_seconds, 10)
         self.failed = False
 
     def feed(self, chunk):
@@ -156,7 +161,7 @@ class Pictures:
             # B pictures can arrive out of order. A keyframe repeating or crossing
             # the latest PTS starts a new clock, even on a short replay.
             step = admarks.elapsed(at, self.last) if self.last is not None else None
-            if step is not None and (step > admarks.NEAR or step < -1 or (key and step <= 0)):
+            if step is not None and (step > self.forward_gap or step < -1 or (key and step <= 0)):
                 self._archive()
             elif self.prior is not None:
                 # Reordered pictures can be closer to their decode neighbor than to the highest PTS.
@@ -190,11 +195,13 @@ class Pictures:
                     continue    # a bridge can mark every frame
             self.events.append((at, mark))
 
+    def _length(self):
+        return admarks.elapsed(self.last, self.first) + (self.frame or 0)
+
     def _archive(self):
         # A player may still be displaying buffered pictures from before a switch.
         if self.first is not None:
-            length = admarks.elapsed(self.last, self.first) + (self.frame or 0)
-            self.previous.append((time.monotonic(), self.first, self.last, self.events, length))
+            self.previous.append((time.monotonic(), self.first, self.last, tuple(self.events), self._length()))
             self.events = collections.deque(maxlen=2000)
             self.first = self.last = self.frame = self.prior = None
 
@@ -215,13 +222,17 @@ class Pictures:
 
     def events_at(self, pts):
         """Prefer the newest clock containing this picture, including when timestamps repeat."""
+        def contains(first, last, length):
+            # Compare in ticks to exclude the exact end. An unmeasured frame still owns its PTS.
+            return pts % admarks.WRAP == last or (pts - first) % admarks.WRAP < round(length * admarks.TICKS)
+
         if self.previous:
             now = time.monotonic()
             while self.previous and now - self.previous[0][0] > 60:
                 self.previous.popleft()
-            if self.first is None or admarks.elapsed(pts, self.first) < 0 or admarks.elapsed(pts, self.last) > 0:
-                for _, first, last, events, _ in reversed(self.previous):
-                    if admarks.elapsed(pts, first) >= 0 and admarks.elapsed(pts, last) <= 0:
+            if self.first is None or not contains(self.first, self.last, self._length()):
+                for _, first, last, events, length in reversed(self.previous):
+                    if contains(first, last, length):
                         return events
         return self.events
 
@@ -331,10 +342,6 @@ class Clear:
                 self.ends.pop(oldest, None)
             return self._published(segments)
 
-    def has_segment(self, seq):
-        with self.lock:
-            return seq in self.segments
-
     def sent(self, seq, data):
         """Scan a cut segment after sending the bytes to its player."""
         def observe(feed):
@@ -346,7 +353,10 @@ class Clear:
 
     def scan(self, seq, send):
         """Supply an observer only for new segments. Publish only complete transfers."""
-        pictures = None if self.has_segment(seq) else Pictures()
+        with self.lock:
+            # A cut or late segment can arrive before its playlist.
+            duration = self.windows.get(seq, (None, 10))[1]
+            pictures = None if seq in self.segments else Pictures(segment_seconds=duration)
         if send(pictures.feed if pictures else None) and pictures:
             self.segment(seq, pictures)
 

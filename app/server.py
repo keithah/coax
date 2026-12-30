@@ -4537,8 +4537,7 @@ class Handler(BaseHTTPRequestHandler):
         path = os.path.join(hub.segstore_dir(uuid, getattr(session, "instance", 0)), name)
         asked = self.query.get("ads") in ("1", "marks")
         if asked and name.endswith(".ts"):
-            state = hub.loop_state(ch["id"], session.instance)
-            hub.hls_timeline(session, state).scan(int(name[:-3]), lambda observe: self._send_file(path, ctype, observe=observe))
+            hub.hls_timeline(session).scan(int(name[:-3]), lambda observe: self._send_file(path, ctype, observe=observe))
         else:
             self._send_file(path, ctype)
 

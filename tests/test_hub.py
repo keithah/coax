@@ -3039,13 +3039,52 @@ class HlsServingTests(unittest.TestCase):
         pending = h.hls_timeline(second, {})
         pending.sent(51, tables() + picture(104, more=adbreaks.admarks._sei("a", 2)))
         resumed = h.hls_timeline(second, state)
-        self.assertTrue(resumed.has_segment(51))
+        self.assertIn(51, resumed.segments)
         self.assertEqual(resumed.window([[50, 4], [51, 4]], dated=True), dates)
         self.assertEqual([ad["start"] for ad in resumed.during(105, pts=True)], [100, 104])
         fresh = h.hls_timeline(second, {"store_id": "different", "t": 20})
         self.assertFalse(fresh.dates)
         self.assertIsNot(h.hls_timeline(second, state), fresh)
         self.assertIs(second.share.ads, fresh)
+
+    def test_hls_store_restart_after_wall_clock_moves_back(self):
+        h, _ = make(hls_config([("fc", "x")]))
+        self.addCleanup(h.shutdown)
+        session, _ = h.hls_session("uuid-1", "ip", "ua")
+        legacy = {"store_id": "legacy", "t": 1000}
+        old = {"store_id": "old", "t": 900, "store_mono": 10}
+        original = h.hls_timeline(session, legacy)
+        previous = h.hls_timeline(session, old)
+        self.assertIsNot(previous, original)
+        self.assertIs(session.share.ads, previous)
+        fresh = h.hls_timeline(session, {"store_id": "new", "t": 800, "store_mono": 20})
+        self.assertIsNot(fresh, previous)
+        for late in (old, legacy):
+            self.assertIsNot(h.hls_timeline(session, late), fresh)
+            self.assertIs(session.share.ads, fresh)
+        self.assertEqual(session.share.store_id, "new")
+
+    def test_late_hls_reads_leave_the_closed_sessions_window_for_a_retune(self):
+        h, _ = make(hls_config([("fc", "x")]))
+        self.addCleanup(h.shutdown)
+        first, _ = h.hls_session("uuid-1", "ip", "ua")
+        timeline = h.hls_timeline(first, {"store_id": "warm", "t": 10})
+        timeline.window([[50, 4]], dated=True)
+        date = timeline.dates[50]
+        first.close()
+        saved = h._hls_ads["uuid-1"]
+
+        other = h.hls_timeline(first, {"store_id": "other", "t": 20})
+        self.assertFalse(other.dates)
+        other.window([[60, 4]], dated=True)
+        self.assertIs(h.hls_timeline(first, {"store_id": "warm", "t": 30}), timeline)
+        self.assertEqual((first.share.store_id, first.share.store_at), ("warm", 10))
+        self.assertIs(h._hls_ads["uuid-1"], saved)
+
+        second, _ = h.hls_session("uuid-1", "ip", "ua")
+        resumed = h.hls_timeline(second, {"store_id": "warm", "t": 40})
+        self.assertEqual(resumed.dates, {50: date})
+        self.assertNotIn("uuid-1", h._hls_ads)
 
     def test_restart_rejects_another_store_instance(self):
         h, _ = make(hls_config([("fc", "x")], lines=(0, 0)))

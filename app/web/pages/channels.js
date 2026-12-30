@@ -50,7 +50,7 @@ export async function mount(el) {
   selAnchor = null;   // a Shift range anchors only within this visit
   draft = newDraft({ job: null });
   renderFrame();
-  if (await reload()) { await loadDraft(); renderFrame(); }
+  if (await reload()) { await loadDraft(); if (S === st) renderFrame(); }
   if (S !== st) return;   // abandoned mount: the visit that owns the page now does its own catalog work
   offerUnsaved();
   watchAutoMatch();
@@ -83,7 +83,7 @@ async function loadDraft() {
     }, 5000);
     return;
   }
-  if (!S) return;
+  if (S !== st) return;
   const all = new Map(Object.entries(d.pending || {}).map(([k, v]) => [Number(k), v]));
   S.pending = new Map([...all].filter(([id]) => chById(id)).map(([id, p]) => [id, structuredClone(p)]));
   settleHeld(true);   // loadDraft always follows a reload()
@@ -1040,8 +1040,12 @@ function wireFrame() {
   root.onmousedown = (e) => keepShiftClickFromSelectingText(e, "#chBody tr[data-id], #catList [data-k]");
   root.onchange = onChange;
   root.onkeydown = onCatalogKey;
-  const q = $("[data-ch-q]", root);
-  if (q) q.oninput = debounce(() => { S.q = q.value; renderRows(); }, 120);
+  const st = S, q = $("[data-ch-q]", root);
+  if (q) q.oninput = debounce(() => {
+    if (S !== st) return;
+    S.q = q.value;
+    renderRows();
+  }, 120);
   const lf = $("#lineupFilter", root);
   if (lf) lf.onchange = () => { S.lineup = lf.value; renderFrame(); };
   const so = $("#sortSel", root);
@@ -2026,7 +2030,7 @@ function guideModal(c) {
         </div>
         <div class="stack" data-pane="xm">
           <div class="label">XMLTV channel <button type="button" class="btn btn-ghost btn-sm" data-xclear style="padding:0 6px">Clear</button> <span class="faint" id="xmCur">${g.mode === "xmltv" && g.xmltv_id ? `· current <span class="mono">${esc(g.xmltv_id)}</span>` : ""}</span></div>
-          <div class="row"><select class="input" id="xmSrc" style="flex:0 0 42%">${sources.map((s) => `<option value="${esc(s.id)}" ${s.id === g.xmltv_provider ? "selected" : ""}>${esc(s.name)}${s.kind === "source" ? " (XMLTV)" : ""}</option>`).join("") || `<option value="">No sources</option>`}</select>
+          <div class="row"><select class="input" id="xmSrc" aria-label="XMLTV source" style="flex:0 0 42%">${sources.map((s) => `<option value="${esc(s.id)}" ${s.id === g.xmltv_provider ? "selected" : ""}>${esc(s.name)}${s.kind === "source" ? " (XMLTV)" : ""}</option>`).join("") || `<option value="">No sources</option>`}</select>
           <label class="search" style="flex:1"><span class="sr-only">Search XMLTV ids</span>${icon("search")}<input class="input" id="xmQ" placeholder="Search id or name"></label></div>
           <div class="result-list" id="xmList"><div class="faint small">Loading ids…</div></div>
         </div>
@@ -2869,12 +2873,72 @@ function renderCatalogFilters() {
   f.innerHTML = catalogFiltersHtml();
   if (attr) (f.querySelector(`[${attr}]`) || $("#catQ", root))?.focus({ preventScroll: true });
 }
+// Some local affiliates have a broken image on one feed and a working one on another.
+// Only borrow artwork when the same provider identifies the exact station in its US guide.
+let catalogLogoQueue = Promise.resolve();
+const localCall = (stream) => !stream.tvg_id && /-([KW][A-Z]{3})$/.exec(stream.name)?.[1];
+function stationLogos(st, provider, call) {
+  const cache = st.cat.stationLogos ??= new Map();
+  const key = provider + ":" + call;
+  if (cache.has(key)) return cache.get(key);
+  // A provider's image host can go down for a whole page. Search one station at a time,
+  // and only if the current page still has a feed that needs the result.
+  const lookup = catalogLogoQueue.then(async () => {
+    if (S !== st || !st.cat.open || st.cat.loading ||
+        !st.cat.items.some(s => s.provider === provider && localCall(s) === call)) {
+      cache.delete(key);
+      return [];
+    }
+    const page = normalizePage(await api.streams({ provider, q: call, all_groups: 1, limit: 100 }));
+    if (page.total > page.items.length) return [];
+    return page.items.filter(item => item.provider === provider && /^https?:\/\//i.test(item.logo) &&
+      /^\d*([KW][A-Z]{3})\.us$/i.exec(item.tvg_id || "")?.[1].toUpperCase() === call);
+  }).catch(() => {
+    // Keep initials for this render. A later image failure can try again.
+    cache.delete(key);
+    return [];
+  });
+  cache.set(key, lookup);
+  catalogLogoQueue = lookup;
+  return lookup;
+}
+async function recoverCatalogLogo(st, span, img) {
+  if (S !== st) return;
+  const row = span.closest("[data-k]");
+  const stream = row && st.cat.items[row.dataset.idx];
+  if (!stream || row.dataset.k !== refKey(stream)) return;
+  // A null entry lets a redraw try the original without retrying a broken replacement.
+  if (st.cat.recoveredLogos?.has(stream)) {
+    st.cat.recoveredLogos.set(stream, null);
+    return;
+  }
+  const call = localCall(stream);
+  if (!call) return;
+  const matches = await stationLogos(st, stream.provider, call);
+  if (S !== st || !span.isConnected || st.cat.items[row.dataset.idx] !== stream) return;
+  const logos = new Set(matches.filter(item => item.stream_id !== stream.stream_id && item.logo !== stream.logo)
+    .map(item => item.logo));
+  if (logos.size !== 1) return;
+  const [src] = logos;
+  // Keep the replacement across selection redraws, but forget it when the catalog reloads.
+  (st.cat.recoveredLogos ??= new WeakMap()).set(stream, src);
+  img.src = src;
+  span.replaceChildren(img);
+}
 function wireCatalog() {
   const q = $("#catQ", root);
   if (!q) return;
-  q.oninput = debounce(() => { S.cat.q = q.value; S.cat.offset = 0; catFiltersChanged(); loadCatalog(); }, 220);
+  const st = S;
+  q.oninput = debounce(() => {
+    if (S !== st) return;
+    S.cat.q = q.value;
+    S.cat.offset = 0;
+    catFiltersChanged();
+    loadCatalog();
+  }, 220);
   renderCatalogList();   // the panel was just rebuilt: paint its state even for a settled empty result
   const list = $("#catList", root);
+  list.addEventListener("logoerror", (e) => recoverCatalogLogo(st, e.target, e.detail));
   list.addEventListener("click", (e) => {
     const row = e.target.closest("[data-k]");
     if (!row || !isRowClick(e.target, row, e)) return;
@@ -2899,31 +2963,31 @@ function toggleCatalogRow(row, shift) {
 // Bulk actions never act on streams a new search or filter hides.
 function catFiltersChanged() { S.cat.selected.clear(); S.cat.anchor = null; }
 async function loadCatalogGroups() {
-  const out = [];
+  const st = S, out = [];
   await Promise.all(onProviders().map(async (p) => {
     try {
       const { groups, selected } = normalizeGroups(await api.getGroups(p.id), p);
       groups.filter((g) => selected.has(g.name)).forEach((g) => out.push({ ...g, provider: p.id }));
     } catch {}
   }));
-  if (!S) return;
+  if (S !== st) return;
   S.cat.groups = out;
   renderCatalogFilters();
 }
 let catSeq = 0;
 async function loadCatalog() {
   if (!S || !S.cat.open) return;
-  const seq = ++catSeq;
+  const st = S, seq = ++catSeq;
   S.cat.loading = true;
   renderCatalogList();
   try {
     const r = normalizePage(await api.streams({ provider: S.cat.provider, group: S.cat.group, q: S.cat.q.trim(), offset: S.cat.offset, limit: PER_PAGE }));
-    if (!S || seq !== catSeq) return;
+    if (S !== st || seq !== catSeq) return;
     S.cat.items = r.items;
     S.cat.total = r.total;
     S.cat.error = null;
   } catch (e) {
-    if (!S || seq !== catSeq) return;
+    if (S !== st || seq !== catSeq) return;
     S.cat.items = [];
     S.cat.total = 0;
     S.cat.error = e.message;
@@ -2964,7 +3028,7 @@ function renderCatalogList() {
         const k = refKey(s);
         const used = (s.channels || []).length;
         return `<div class="cat-row ${c.selected.has(k) ? "on" : ""}" data-k="${esc(k)}" data-idx="${i}" role="checkbox" aria-checked="${c.selected.has(k)}" tabindex="0">
-          ${checkHtml(c.selected.has(k), 'tabindex="-1" aria-hidden="true"')}${logo(s.logo, s.name, "logo-sm")}
+          ${checkHtml(c.selected.has(k), 'disabled aria-hidden="true"')}${logo(c.recoveredLogos?.get(s) || s.logo, s.name, "logo-sm")}
           <span class="cat-main" data-pop="${esc(s.name)}" data-pop-sub="${esc(s.group || "")}"><span class="ellip cat-name">${esc(s.name)}</span><span class="ellip faint small">${esc(s.group || "")}${S.providers.length > 1 ? ` · ${esc(providerName(S.providers, s.provider))}` : ""}</span>${fcPill(s)}</span>${used ? `<span class="badge badge-ok" title="Already used by ${used} channel(s)">${icon("check", 'style="width:11px;height:11px"')}in use</span>` : ""}</div>`;
       }).join("");
     setPageBox(list.querySelector("[data-cat-all]"), c.items.filter((s) => c.selected.has(refKey(s))).length, c.items.length);

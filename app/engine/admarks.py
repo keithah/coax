@@ -353,18 +353,26 @@ class Marks:
                 if at is None:
                     continue
                 o = 5 + p[4] if p[3] & 0x20 else 4
-                head, cut = self._head(data, i, o + 9 + p[o + 8])
+                head, cut = self._head(data, i, o + 9 + p[o + 8], outgoing)
                 yield i, p, o, at, head, cut
             elif pid in (0, self.pmt) or (not outgoing and pid == self.cues):
                 self._table(pid, data[i:i + 188])
 
     @staticmethod
     def keyframe(p, head, *, through_slice=False):
-        # The server has read through the first slice. SPS alone can precede every B picture.
-        idr = head[-1] & 31 == 5 if through_slice else bool(KEY.search(head))
-        return bool(p[3] & 0x20 and p[4] and p[5] & 0x40) or idr or _recovers(head)
+        if p[3] & 0x20 and p[4] and p[5] & 0x40:
+            return True
+        if KEY.search(head):
+            if not through_slice:
+                return True
+            # SPS can precede reordered B pictures too. In an open GOP the first
+            # macroblock (0) and I slice type (2 or 7) encode as 1 011 or 1 0001000.
+            end = SLICE.search(head).end()
+            if head[end - 1] & 31 == 5 or end < len(head) and (head[end] >> 4 == 11 or head[end] == 0x88):
+                return True
+        return _recovers(head)
 
-    def _head(self, data, i, es):
+    def _head(self, data, i, es, outgoing=False):
         """What the picture that begins at packet i has up to its first slice, and where that is: (packet, place in it) or None."""
         head, places = b"", []
         for k in range(i, min(i + 188 * AHEAD, len(data)), 188):
@@ -377,8 +385,13 @@ class Marks:
             head += data[k + at:k + 188]
             found = SLICE.search(head, max(places[-1][0] - 4, 0))
             if found:
+                end = found.end()
+                if outgoing and head[end - 1] & 31 != 5 and KEY.search(head, 0, end):
+                    end += 1
+                    if end > len(head):
+                        continue
                 began, k, at = next(x for x in reversed(places) if x[0] <= found.start())
-                return head[:found.end()], (k, at + found.start() - began)
+                return head[:end], (k, at + found.start() - began)
         return head, None
 
     def _ad(self, at, since, given):

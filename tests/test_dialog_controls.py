@@ -1,0 +1,186 @@
+"""Accessible names and focus targets in the provider and channel dialogs."""
+
+import unittest
+
+from tests.web_browser import chromium, fixture
+from tests.web_node import NODE, run_page
+
+
+class DialogControls(unittest.TestCase):
+    @unittest.skipUnless(NODE, "needs Node")
+    def test_catalog_logo_recovers_only_an_unambiguous_local_station(self):
+        run_page(self, "channels", """
+let items, requests = 0;
+const normalizePage = page => page;
+const api = {streams: async params => {
+    requests++;
+    assert.deepEqual(params, {provider: "test", q: "KXYZ", all_groups: 1, limit: 100});
+    return {items, total: items.length};
+}};
+const stream = {name: "[Local] IND-KXYZ", provider: "test", stream_id: "7", logo: "https://bad.example/icon"};
+const other = {name: "KXYZ TV", provider: "test", stream_id: "8", logo: "HTTPS://ok.example/icon", tvg_id: "12KXYZ.us"};
+const row = {dataset: {idx: "0", k: refKey(stream)}};
+const span = {closest: () => row, isConnected: true, replaceChildren(img) { this.image = img; }};
+const img = {dataset: {}};
+S = freshState();
+S.cat.open = true;
+S.cat.items = [stream];
+items = [stream, other, {...other, provider: "unrelated"}, {...other, tvg_id: "KXYZ2.us"}];
+await recoverCatalogLogo(S, span, img);
+assert.equal(requests, 1);
+assert.equal(span.image.src, other.logo);
+assert.equal(stream.logo, "https://bad.example/icon");
+const setPageBox = () => {}, rangeKeys = (_, anchor, key) => [key];
+const list = {classList: {toggle() {}}, querySelector() {}};
+root = {querySelector: selector => selector === "#catList" ? list : null};
+toggleCatalogRow(row, false);
+assert.ok(list.innerHTML.includes(other.logo));
+assert.ok(!list.innerHTML.includes(stream.logo));
+span.image = null;
+await recoverCatalogLogo(S, span, {dataset: {}});
+assert.equal(span.image, null);
+assert.equal(requests, 1);
+toggleCatalogRow(row, false);
+assert.ok(list.innerHTML.includes(stream.logo));
+assert.ok(!list.innerHTML.includes(other.logo));
+await recoverCatalogLogo(S, span, {dataset: {}});
+assert.equal(span.image, null);
+assert.equal(requests, 1);
+items = [other, {...other, stream_id: "9", logo: "https://ambiguous.example/icon"}];
+S = freshState();
+S.cat.open = true;
+S.cat.items = [{...stream}];
+await recoverCatalogLogo(S, span, {dataset: {}});
+assert.equal(span.image, null);
+items = [other];
+S = freshState();
+S.cat.open = true;
+S.cat.items = [{...stream}];
+const pending = recoverCatalogLogo(S, span, {dataset: {}});
+await Promise.resolve();
+S = freshState();
+await pending;
+assert.equal(span.image, null);
+assert.equal(requests, 3);
+""")
+
+    @unittest.skipUnless(NODE, "needs Node")
+    def test_catalog_station_lookups_share_a_queue_and_drop_old_rows(self):
+        run_page(self, "channels", """
+const normalizePage = page => page;
+const requests = [];
+let release;
+const api = {streams: async ({provider, q}) => {
+    requests.push([provider, q]);
+    if (requests.length === 1) await new Promise(resolve => {release = resolve});
+    return {items: [{provider, stream_id: "9", tvg_id: q+".us", logo: "https://img.example/"+provider}], total: 1};
+}};
+S = freshState();
+S.cat.open = true;
+function fail(i, provider, call) {
+    const stream = {provider, stream_id: String(i), name: "IND-"+call, logo: "https://broken.example/"+i};
+    S.cat.items[i] = stream;
+    const row = {dataset: {idx: i, k: refKey(stream)}};
+    const span = {closest: () => row, isConnected: true, replaceChildren(img) { this.image = img; }};
+    return recoverCatalogLogo(S, span, {dataset: {}}).then(() => span.image?.src);
+}
+const first = fail(0, "a", "KXYZ"), same = fail(1, "a", "KXYZ");
+const dropped = fail(2, "a", "WXYZ"), other = fail(3, "b", "KXYZ");
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(requests, [["a", "KXYZ"]]);
+delete S.cat.items[2];
+release();
+assert.deepEqual(await Promise.all([first, same, dropped, other]),
+    ["https://img.example/a", "https://img.example/a", undefined, "https://img.example/b"]);
+assert.equal(await fail(0, "a", "KXYZ"), "https://img.example/a");
+assert.deepEqual(requests, [["a", "KXYZ"], ["b", "KXYZ"]]);
+assert.equal(await fail(2, "a", "WXYZ"), "https://img.example/a");
+assert.equal(requests.length, 3);
+""")
+
+    @unittest.skipUnless(NODE, "needs Node")
+    def test_failed_station_lookup_can_retry_but_partial_matches_are_unsafe(self):
+        run_page(self, "channels", """
+const normalizePage = page => page;
+const requests = [];
+const api = {streams: async ({provider, q}) => {
+    requests.push(q);
+    if (requests.length === 1) throw new Error("busy");
+    return {items: [{provider, tvg_id: q+".us", logo: "https://img.example/"+q}],
+            total: q === "KABC" ? 2 : 1};
+}};
+S = freshState();
+S.cat.open = true;
+S.cat.items = ["KXYZ", "WXYZ", "KABC"].map(call => ({provider: "a", name: "IND-"+call}));
+const lookup = call => stationLogos(S, "a", call);
+const [failed, same, next] = await Promise.all([lookup("KXYZ"), lookup("KXYZ"), lookup("WXYZ")]);
+assert.deepEqual(failed, []);
+assert.deepEqual(same, []);
+assert.equal(next[0].logo, "https://img.example/WXYZ");
+assert.deepEqual(requests, ["KXYZ", "WXYZ"]);
+assert.deepEqual(await lookup("KABC"), []);
+assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
+assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
+""")
+
+    def test_catalog_image_error_reaches_the_station_lookup(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.route("**/*", fixture)
+            page.route("https://images.test/missing", lambda route: route.fulfill(status=404, body=""))
+            page.route("https://images.test/station", lambda route: route.fulfill(
+                content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"/>'))
+            page.route("**/api/**", lambda route: route.fulfill(json={
+                "total": 1, "items": [{"provider": "test", "stream_id": "8", "tvg_id": "KXYZ.us",
+                                       "logo": "https://images.test/station"}]}))
+            page.goto("http://coax.test/")
+            page.evaluate("""async () => (await import('/pages/channels.js')).testCatalog({
+                name: "IND-KXYZ", provider: "test", stream_id: "7", logo: "https://images.test/missing"
+            })""")
+            page.wait_for_function("""() => document.querySelector('#catList .cat-row img')?.naturalWidth === 12""",
+                                   timeout=5000)
+            self.assertEqual(page.locator("#catList .cat-row img").get_attribute("src"), "https://images.test/station")
+
+    def test_rendered_dialog_labels(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.route("**/*", fixture)
+            for kind, count in (("xtream", 10), ("m3u", 8)):
+                page.goto("http://coax.test/")
+                page.evaluate("""async type => {
+                    const {editModal} = await import('/pages/providers.js');
+                    editModal({name:"QA", type, lines:[{}, {}]});
+                }""", kind)
+                fields = page.locator("#fLines input[data-f]")
+                self.assertEqual(fields.count(), count)
+                self.assertTrue(fields.evaluate_all("""fields => fields.every(el =>
+                    el.id && el.labels.length === 1 && el.labels[0].textContent.trim() &&
+                    document.querySelectorAll('#' + CSS.escape(el.id)).length === 1)"""))
+            page.goto("http://coax.test/")
+            page.evaluate("async () => (await import('/pages/channels.js')).testGuide()")
+            self.assertEqual(page.locator("#xmSrc").get_attribute("aria-label"), "XMLTV source")
+
+    @unittest.skipUnless(NODE, "needs Node")
+    def test_catalog_row_is_the_only_interactive_checkbox(self):
+        run_page(self, "channels", r"""
+const setPageBox = () => {}, rangeKeys = (_, anchor, key) => [key];
+const list = {classList: {toggle() {}}, querySelector() {}};
+root = {querySelector: selector => selector === "#catList" ? list : null};
+S = freshState();
+S.cat.items = [{provider: "p", stream_id: 7, name: "News"}];
+S.cat.total = 1;
+renderCatalogList();
+for (const checked of [false, true, false]) {
+    const [, row, key, body] = list.innerHTML.match(/<div ([^>]*data-k="([^"]*)"[^>]*)>([\s\S]*?)<\/div>/);
+    assert.match(row, /role="checkbox"/);
+    assert.match(row, /tabindex="0"/);
+    assert(row.includes('aria-checked="' + checked + '"'));
+    const inputs = body.match(/<input [^>]*>/g);
+    assert.equal(inputs.length, 1);
+    assert.match(inputs[0], /type="checkbox"/);
+    assert.match(inputs[0], /\bdisabled\b/);
+    assert.match(inputs[0], /aria-hidden="true"/);
+    assert.equal(/\bchecked\b/.test(inputs[0]), checked);
+    toggleCatalogRow({dataset: {k: key}}, false);
+}
+""")

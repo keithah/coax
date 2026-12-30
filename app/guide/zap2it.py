@@ -371,8 +371,9 @@ def _epoch(text):
 
 
 def _stamp(text):
+    from app.guide.xmltv import stamp
     at = _epoch(text)
-    return None if at is None else time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(at))
+    return None if at is None else stamp(at)
 
 
 def _image(thumb):

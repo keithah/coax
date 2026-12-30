@@ -351,6 +351,14 @@ class GameDvrSync(unittest.TestCase):
         self.syncer.add("cable", {"guide": "gracenote_xmltv"})
         self.fake.requests.clear()
 
+    def test_game_changes_reach_the_dvr_while_waiting_for_the_first_guide_file(self):
+        self.syncer.events_refresh = mock.Mock(return_value={"lineups": {}})
+        with mock.patch("app.sports.channels.time.time", return_value=NOW + 4 * H + 1):
+            self.syncer.sync_all(tick=True)
+        self.syncer.events_refresh.assert_called_once()
+        self.assertIn(self.REFRESH, self.fake.calls())
+        self.assertTrue(self.syncer.last_result("cable")["ok"])
+
     def test_a_game_channel_ending_on_the_tick(self):
         self.syncer.sync_all(tick=True)
         self.assertEqual(self.fake.calls(), [])        # nothing changed

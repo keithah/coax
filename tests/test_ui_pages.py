@@ -4,25 +4,14 @@ import json
 import os
 import re
 import time
-import shutil
 import subprocess
 import unittest
 
-PAGES = os.path.join(os.path.dirname(__file__), "..", "app", "web", "pages")
-NODE = shutil.which("node") or ("/usr/local/bin/node" if os.path.exists("/usr/local/bin/node") else None)
-
-
-def source(page):
-    with open(os.path.join(PAGES, page), encoding="utf-8") as f:
-        return f.read()
+from tests.web_node import NODE, PAGES, run_node, source
 
 
 def run(script):
-    # the script on stdin: Linux refuses one argument over 128 KB
-    out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
-    if out.returncode:
-        raise AssertionError(out.stderr)
-    return json.loads(out.stdout)
+    return json.loads(run_node(script))
 
 
 def ui_esc():   # ui.js's own escaping
@@ -123,17 +112,18 @@ class UiPageTests(unittest.TestCase):
         listener = re.search(r'^document.addEventListener\("error".*?^}, true\);', source("../ui.js"), re.S | re.M).group(0)
         got = run("""
 const location = {origin: 'https://coax.local'};
-let onError;
+let onError, event;
+class CustomEvent { constructor(type, options) { this.type = type; Object.assign(this, options); } }
 const document = {addEventListener: (_, fn) => onError = fn};
 """ + listener + """
 const img = {tagName: "IMG", src: location.origin + "/logo?u=" + encodeURIComponent("https://host/icon?a=1&b=2"),
-             dataset: {fb: "CH"}, parentElement: {}, remove() { this.removed = true; }};
+             dataset: {fb: "CH"}, parentElement: {dispatchEvent(e) { event = e; }}, remove() { this.removed = true; }};
 onError({target: img});
-const first = [img.src, !!img.removed];
+const first = [img.src, !!img.removed, !!event];
 onError({target: img});
-console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent]));
+console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent, event.type, event.bubbles, event.detail === img]));
 """)
-        self.assertEqual(got, ["https://host/icon?a=1&b=2", False, True, "CH"])
+        self.assertEqual(got, ["https://host/icon?a=1&b=2", False, False, True, "CH", "logoerror", True, True])
 
     def test_busy_restores_focus_dropped_by_disabling(self):
         # Round 42: disabling the focused button drops focus to <body> (and a panel's
@@ -1909,7 +1899,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",
@@ -1931,6 +1921,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";
@@ -1981,6 +1972,115 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   .then(() => console.log(JSON.stringify(calls)));
 """)
         self.assertEqual(result, ["http://dvr-a:8089"] * 6)
+
+    def test_disconnected_client_stays_expanded_across_redraws(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  dvrAdminClients = CLIENTS;
+  let details;
+  els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : null,
+    set innerHTML(html) {
+      details = { open: html.includes("<details open"), editor: html.includes("data-dvrclienteditor") };
+    }
+  };
+  drawDvrAdminClientList();
+  const states = [details.open];
+  details.open = true;
+  const pending = openDvrAdminClient("cid-old");
+  states.push(details.open && details.editor);
+  await pending;
+  states.push(details.open && details.editor);
+  await openDvrAdminClient("cid-old");
+  states.push(details.open && !details.editor);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [False, True, True, True])
+
+    def test_disconnected_clients_remember_expansion_without_an_editor(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  let details;
+  els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : null,
+    set innerHTML(html) { details = html.includes("<details") ? { open: false } : null; }
+  };
+  await loadDvrAdminClients();
+  details.open = true;
+  function search() {
+    for (const q of ["old", "nothing", ""]) {
+      dvrAdminClientQ = q;
+      drawDvrAdminClientList();
+    }
+    return details.open;
+  }
+  const states = [search()];
+  details.open = true;
+  const read = api.dvrClients;
+  api.dvrClients = async () => { throw Error("offline"); };
+  await loadDvrAdminClients();
+  api.dvrClients = read;
+  await loadDvrAdminClients();
+  states.push(details.open);
+  details.open = false;
+  states.push(search());
+  details.open = true;
+  resetDvrAdmin();
+  await loadDvrAdminClients();
+  states.push(details.open);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [True, True, False, False])
+
+    def test_disconnected_editor_returns_when_client_list_changes(self):
+        got = run(self._dvr_admin_page() + """
+(async () => {
+  dvrAdminClients = CLIENTS;
+  let details, focused, rows;
+  els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
+    querySelector: (sel) => sel === "details" ? details : focused,
+    querySelectorAll: () => rows,
+    set innerHTML(html) {
+      focused = null;
+      const away = html.split("<details")[1];
+      const cid = away?.match(/data-dvrclienteditor="([^"]+)"/)?.[1];
+      details = away && { open: away.startsWith(" open"),
+        querySelector: () => cid && { dataset: { dvrclienteditor: cid } } };
+      rows = Array.from(html.matchAll(/data-dvrclient="([^"]+)"/g), ([_, dvrclient]) => ({
+        dataset: { dvrclient }, focus() { focused = this; }
+      }));
+    }
+  };
+  dvrAdminClientQ = "old";
+  await openDvrAdminClient("cid-old");
+  rows[0].focus();
+  dvrAdminClientQ = "";
+  drawDvrAdminClientList();
+  const states = [details.open, focused?.dataset.dvrclient];
+  details.open = false;
+  focused = null;
+  drawDvrAdminClientList();
+  states.push(details.open);
+  const read = api.dvrClients;
+  api.dvrClients = async () => { throw Error("offline"); };
+  await loadDvrAdminClients();
+  api.dvrClients = read;
+  await loadDvrAdminClients();
+  states.push(details.open);
+  details.open = false;
+  await openDvrAdminClient("cid-live");
+  states.push(details.open);
+  rows[0].focus();
+  CLIENTS.clients[0].connected = false;
+  await loadDvrAdminClients();
+  states.push(details.open, focused?.dataset.dvrclient);
+  CLIENTS.clients.shift();
+  details.open = false;
+  await loadDvrAdminClients();
+  states.push(details.open, focused == null);
+  console.log(JSON.stringify(states));
+})();""")
+        self.assertEqual(got, [True, "cid-old", False, True, False, True, "cid-live", False, True])
 
     def test_settings_dvr_admin_read_sections(self):
         # What a manager gets: the reads. Sections render from the payloads, a failed read is a
@@ -2263,6 +2363,7 @@ let dvrAdminStarted = false, dvrAdminFor = "";
 let dvrAdminBackups = null, dvrAdminBackupsError = "";
 let dvrAdminFrames = null, dvrAdminFramesError = "";
 let dvrAdminMissing = null, dvrAdminMissingError = "";
+let dvrAdminAwayOpen = false;
 let dvrAdminClients = null, dvrAdminClientsError = "", dvrAdminClientQ = "", dvrAdminOpenCid = "", dvrAdminDraft = null;
 let dvrAdminSettingsFor = "", dvrAdminSettings = null, dvrAdminGlobal = null, dvrAdminSettingsError = "", dvrAdminGlobalError = "", dvrAdminSettingsLoading = false;
 let dvrAdminTrash = null, dvrAdminTrashError = "";

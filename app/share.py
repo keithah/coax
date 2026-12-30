@@ -101,6 +101,7 @@ class Share:
         self.session = session
         self.ads = adbreaks.Clear()
         self.store_id, self.store_at = None, 0.0    # the direct HLS engine state this timeline follows
+        self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
         self.viewers = []

@@ -359,13 +359,15 @@ class BellTests(ClientApiCase):
         with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
             self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
         self.assertEqual(call("DELETE", "/" + sent)[0], 200)
-        # The handler audits changes in finally, after the response reaches the client.
+        # Each handler audits in finally after sending its response. The threads can finish in any order.
+        expected = ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent]
         deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not any(
-                r.get("path") == "/api/notifications/" + sent for r in self.events()):
+        while True:
+            changes = [r["path"] for r in self.events() if r["event"] == "change"]
+            if len(changes) >= len(expected) or time.monotonic() >= deadline:
+                break
             time.sleep(0.01)
-        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
-                         ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
+        self.assertCountEqual(changes, expected)
 
     def test_a_note_for_a_profile_or_for_everyone(self):
         def main_profile(name):
@@ -1195,6 +1197,37 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
 
     def mint(self):
         return clientapi.mint(self.app.identity["key"], self.device_id, "u1")
+
+    def test_repeat_segment_reuses_only_the_same_engine_snapshot(self):
+        from app import share
+        self.session.share = share.Share(self.session)
+        self.session.channel_id = 9
+        self.session.closed = False
+        self.session.spawned_at = time.monotonic()
+        path = os.path.join(self.store_dir, "state.json")
+
+        def publish(store):
+            with open(path + ".tmp", "w") as f:
+                json.dump(dict(self.state, store_id=store, t=time.time()), f)
+            os.replace(path + ".tmp", path)
+
+        url = "/stream/u1/seg/104.ts?ads=marks&t=" + self.mint()
+        with mock.patch.object(self.clocks, "loop_state_path", return_value=path), \
+                mock.patch.object(self.clocks, "loop_state", wraps=self.clocks.loop_state) as read:
+            publish("one")
+            self.assertEqual(self.get(url), (200, "SEG104"))
+            first = self.session.share.ads
+            self.assertEqual(self.session.share.store_id, "one")
+            self.assertEqual(self.get(url), (200, "SEG104"))
+            self.assertEqual(read.call_count, 1)
+            publish("two")
+            self.assertEqual(self.get(url), (200, "SEG104"))
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(self.session.share.store_id, "two")
+            self.assertIsNot(self.session.share.ads, first)
+            self.session.spawned_at += 1
+            self.assertEqual(self.get(url), (200, "SEG104"))
+            self.assertEqual(read.call_count, 3)  # respawned before publishing a replacement file
 
     def test_marks_follow_the_served_discontinuity_sequence(self):
         from app import share

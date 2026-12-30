@@ -18,6 +18,7 @@ Failures are contained: a provider that fails to download or parse keeps its old
 id cache, and any lineup that needs that provider keeps its old guide file.
 """
 
+from contextlib import contextmanager
 import datetime
 import gzip
 import json
@@ -328,6 +329,7 @@ class _LineupWriter:
 
     def __init__(self, folder, lineup_id, tv_excluded=frozenset()):
         self.lineup_id = lineup_id
+        self.damaged = False
         self.tv_excluded = tv_excluded
         fd, self.channels_path = tempfile.mkstemp(dir=folder, prefix=".tmp-ch-", suffix=".xml")
         self.channels = os.fdopen(fd, "w", encoding="utf-8")
@@ -345,6 +347,8 @@ class _LineupWriter:
         guide to every mtime-keyed consumer — the livetv programmes cache key, the live syncer's
         snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
         """
+        if self.damaged:
+            raise OSError("could not recover the partial guide write")
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -366,50 +370,99 @@ class _LineupWriter:
         finally:
             self.discard()
 
+    def stage_fragment(self, text, coax_id, *, programme):
+        """A failed local write invalidates this stage. Keep parsing for the other lineups."""
+        if self.damaged:
+            return
+        try:
+            if programme:
+                self.programmes.write(text)
+                self.programme_count += 1
+                self.covered.add(coax_id)
+            else:
+                self.channels.write(text)
+                self.channel_count += 1
+                self.listed.add(coax_id)
+        except OSError as exc:
+            self.damaged = True
+            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id,
+                        os.strerror(exc.errno) if exc.errno else type(exc).__name__)
+
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
         A copy failure midway (disk full) truncates both fragments back to the pre-absorb
         positions before re-raising: a partial fragment must never reach finish()."""
-        stage.channels.close()
-        stage.programmes.close()
-        _mark = (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
         try:
-            for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
-                with open(part, encoding="utf-8") as f:
-                    shutil.copyfileobj(f, out)
-        except Exception:
-            _cpos, _ppos, self.channel_count, self.programme_count = _mark
-            self.channels.seek(_cpos)
-            self.channels.truncate(_cpos)
-            self.programmes.seek(_ppos)
-            self.programmes.truncate(_ppos)
-            raise
-        self.channel_count += stage.channel_count
-        self.programme_count += stage.programme_count
-        self.listed |= stage.listed
-        self.covered |= stage.covered
-        stage.discard()
+            if stage.damaged:
+                raise OSError("incomplete guide fragment")
+            stage.channels.close()
+            stage.programmes.close()
+            with self._append():
+                for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
+                    with open(part, encoding="utf-8") as f:
+                        shutil.copyfileobj(f, out)
+            self.channel_count += stage.channel_count
+            self.programme_count += stage.programme_count
+            self.listed |= stage.listed
+            self.covered |= stage.covered
+        finally:
+            stage.discard()
 
     def checkpoint(self):
-        """Fragment positions and counts before one channel's writes, for rollback()."""
+        """Fragment positions and counts before appending a source or a single channel."""
         return (self.channels.tell(), self.programmes.tell(), self.channel_count, self.programme_count)
 
-    def rollback(self, mark, coax_id, was_listed):
-        """Undo one channel's partial writes: truncate both fragments back to the checkpoint, restore the
-        counts, and unlist the channel when this write listed it. A write that fails midway (a full disk)
-        must not publish a channel's half-written programmes (PR #44/#48 review)."""
-        cpos, ppos, self.channel_count, self.programme_count = mark
-        self.channels.seek(cpos)
-        self.channels.truncate(cpos)
-        self.programmes.seek(ppos)
-        self.programmes.truncate(ppos)
-        if not was_listed:
-            self.listed.discard(coax_id)
+    @contextmanager
+    def _append(self, coax_id=None):
+        """Allow publication only after a complete write or a complete rollback.
+
+        Both tell and seek can flush buffered writes and fail on a full disk.
+        A staged source updates its channel sets only after the copy succeeds.
+        """
+        if self.damaged:
+            raise OSError("guide fragment is damaged")
+        unlist = coax_id is not None and coax_id not in self.listed
+        self.damaged = True
+        mark = self.checkpoint()
+        try:
+            yield
+        except Exception:
+            cpos, ppos, self.channel_count, self.programme_count = mark
+            self.channels.seek(cpos)
+            self.channels.truncate(cpos)
+            self.programmes.seek(ppos)
+            self.programmes.truncate(ppos)
+            if unlist:
+                self.listed.discard(coax_id)
+            self.damaged = False
+            raise
+        self.damaged = False
+
+    def fill_channel(self, coax_id, ch, lines, source):
+        """Write one optional schedule. A failed rollback disqualifies only this lineup."""
+        if self.damaged:
+            return False
+        try:
+            with self._append(coax_id):
+                if coax_id not in self.listed:
+                    _add_channel(self, coax_id, ch)
+                for line in lines:
+                    self.programmes.write(line)
+                    self.programme_count += 1
+        except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
+            log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
+                        source, coax_id, ch.get("name"), self.lineup_id, type(exc).__name__)
+            return False
+        self.covered.add(coax_id)
+        return True
 
     def discard(self):
         for f in (self.channels, self.programmes):
             if not f.closed:
-                f.close()
+                try:
+                    f.close()
+                except OSError as exc:
+                    log.warning("Could not close discarded guide fragment: %s", type(exc).__name__)
         _unlink(self.channels_path)
         _unlink(self.programmes_path)
 
@@ -475,18 +528,14 @@ def parse_source(stream, wanted, route, sink=None):
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "id")
                     for writer in route.get((xid, coax_id), ()):
-                        writer.channels.write(text)
-                        writer.channel_count += 1
-                        writer.listed.add(coax_id)
+                        writer.stage_fragment(text, coax_id, programme=False)
         elif elem.tag == "programme":
             xid = elem.get("channel") or ""
             if xid in wanted:
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "channel")
                     for writer in route.get((xid, coax_id), ()):
-                        writer.programmes.write(text)
-                        writer.programme_count += 1
-                        writer.covered.add(coax_id)
+                        writer.stage_fragment(text, coax_id, programme=True)
         # Free the element and drop it from the root so memory stays bounded.
         elem.clear()
         if root is not None:
@@ -576,6 +625,7 @@ def _refresh(config, sinks):
         writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
 
     failed = set()
+    copy_failures = {}   # lineup id -> source whose parsed fragments could not be copied
     try:
         sources = list(config.get("providers") or [])
         for src in config.get("xmltv_sources") or []:
@@ -618,11 +668,21 @@ def _refresh(config, sinks):
                     for coax_id in coax_ids:
                         route[(xid, coax_id)] = [
                             stages.get(lineup_id) or stages.setdefault(lineup_id, _LineupWriter(folder, lineup_id))
-                            for lineup_id in routes.get((pid, xid, coax_id), ()) if lineup_id in writers]
+                            for lineup_id in routes.get((pid, xid, coax_id), ())
+                            if lineup_id in writers and lineup_id not in copy_failures]
                 try:
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                     for lineup_id, stage in stages.items():
-                        writers[lineup_id].absorb(stage)
+                        # The source was read successfully. A local copy failure belongs to
+                        # one lineup, and a rolled-back bonus source can simply be omitted.
+                        writer = writers[lineup_id]
+                        try:
+                            writer.absorb(stage)
+                        except Exception as exc:
+                            log.warning("Could not copy provider %s into lineup %s: %s", pid, lineup_id,
+                                        type(exc).__name__)
+                            if writer.damaged or pid in lineup_providers[lineup_id]:
+                                copy_failures[lineup_id] = pid
                 finally:
                     for stage in stages.values():
                         stage.discard()
@@ -656,6 +716,11 @@ def _refresh(config, sinks):
         events.resolve(config, guide=event_guide)   # slot names to real games, before the entries read them
         written = {}
         for lineup_id, writer in writers.items():
+            if lineup_id in copy_failures:
+                writer.discard()
+                summary["lineups"][lineup_id] = {
+                    "ok": False, "error": "kept the previous guide; could not copy " + copy_failures[lineup_id]}
+                continue
             bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
@@ -673,18 +738,26 @@ def _refresh(config, sinks):
                 summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
                 continue
             written[lineup_id] = writer
-        # zap2it's and then Plex's fill come last, for what is still empty, and only for the lineups being written.
+        # Fill gaps only in lineups being written. The local DVR index is the last resort.
         _add_zap2it(config, written)
         _add_plex(config, written)
-        for lineup_id, writer in written.items():
-            try:
-                writer.finish(guide_path(lineup_id))
-                summary["lineups"][lineup_id] = {
-                    "ok": True, "error": "", "channels": writer.channel_count,
-                    "programmes": writer.programme_count}
-            except Exception as e:
-                log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
-                summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
+        from app.guide import dvrguide
+        with dvrguide.xmltv_publication(config, lineup_providers) as waiting:
+            gaps = _fill_empty_stations(config, written)
+            for lineup_id, writer in written.items():
+                try:
+                    writer.finish(guide_path(lineup_id))
+                    if gaps is not None:
+                        if lineup_id in gaps:
+                            waiting[lineup_id] = gaps[lineup_id]
+                        else:
+                            waiting.pop(lineup_id, None)
+                    summary["lineups"][lineup_id] = {
+                        "ok": True, "error": "", "channels": writer.channel_count,
+                        "programmes": writer.programme_count}
+                except Exception as e:
+                    log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, e)
+                    summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
     finally:
         for writer in writers.values():
             writer.discard()
@@ -739,17 +812,7 @@ def _add_zap2it(config, writers):
                     continue
                 if not lines:
                     continue
-                mark = writer.checkpoint()
-                was_listed = coax_id in writer.listed
-                try:
-                    _add_channel(writer, coax_id, ch)
-                    writer.programmes.write("".join(lines))
-                except Exception as e:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
-                    writer.rollback(mark, coax_id, was_listed)
-                    log.warning("zap2it listings of %s not added: %s", ch.get("name"), type(e).__name__)
-                    continue
-                writer.programme_count += len(lines)
-                writer.covered.add(coax_id)
+                writer.fill_channel(coax_id, ch, lines, "zap2it")
     except Exception as e:  # noqa: BLE001
         log.warning("zap2it guide not added: %s", type(e).__name__)
 
@@ -800,21 +863,114 @@ def _add_plex(config, writers):
             for coax_id, ch, writer in users:
                 if not programs:
                     continue
-                mark = writer.checkpoint()
-                was_listed = coax_id in writer.listed
-                try:
-                    _add_channel(writer, coax_id, ch)
-                    for p in programs:
-                        writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
-                        writer.programme_count += 1
-                except Exception:
-                    writer.rollback(mark, coax_id, was_listed)   # whole or not at all, as for zap2it
-                    raise
-                writer.covered.add(coax_id)
+                lines = (_serialize(plexguide.programme_xml(key, p), coax_id, "channel") for p in programs)
+                writer.fill_channel(coax_id, ch, lines, "Plex")   # whole or not at all, as for zap2it
         if left:
             plexguide.fill_later({"id": plexguide.ENRICH}, list(wants), _plex_filled)
     except Exception as e:  # noqa: BLE001 - a bonus: never the reason a lineup is not written
         log.warning("Plex guide not added: %s", type(e).__name__)
+
+
+def stamp(ts):
+    """XMLTV timestamp: YYYYMMDDHHMMSS +0000."""
+    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
+
+
+def index_programme(p, xmltv_channel_id, *, dvr_fill=False):
+    """Serialize one indexed programme. A DVR fill has Gracenote ids even without season numbers."""
+    from app.guide import index
+
+    attrs = {
+        "start": stamp(p.start),
+        "stop": stamp(p.stop),
+        "channel": xmltv_channel_id,
+    }
+    elem = ET.Element("programme", attrs)
+
+    ET.SubElement(elem, "title").text = _xml_text(p.title)
+
+    if p.subtitle:
+        ET.SubElement(elem, "sub-title").text = _xml_text(p.subtitle)
+
+    if p.desc:
+        ET.SubElement(elem, "desc").text = _xml_text(p.desc)
+
+    if dvr_fill:
+        for genre in p.genres.splitlines():
+            ET.SubElement(elem, "category").text = _xml_text(genre)
+
+    if _icon_url(p.image):
+        ET.SubElement(elem, "icon", {"src": _xml_text(_icon_url(p.image))})
+
+    # Episode numbers.
+    # episode format: "season.episode" (1-based, either part may be absent → "").
+    if p.episode:
+        parts = p.episode.split(".", 1)
+        raw_season = parts[0] if parts else ""
+        raw_ep = parts[1] if len(parts) > 1 else ""
+
+        has_season = raw_season.isascii() and raw_season.isdecimal() and len(raw_season) <= 9 \
+            and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
+        has_episode = raw_ep.isascii() and raw_ep.isdecimal() and len(raw_ep) <= 9 \
+            and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
+
+        if has_season or has_episode:
+            # xmltv_ns: 0-based, "season.episode." with blanks for unknowns.
+            ns_season = str(int(raw_season) - 1) if has_season else ""
+            ns_ep = str(int(raw_ep) - 1) if has_episode else ""
+            ET.SubElement(elem, "episode-num", {"system": "xmltv_ns"}).text = f"{ns_season}.{ns_ep}."
+
+            # onscreen: S02E05 or E05.
+            if has_season and has_episode:
+                onscreen = "S%02dE%02d" % (int(raw_season), int(raw_ep))
+            elif has_episode:
+                onscreen = "E%02d" % int(raw_ep)
+            else:
+                onscreen = None
+            if onscreen:
+                ET.SubElement(elem, "episode-num", {"system": "onscreen"}).text = onscreen
+
+    if (p.episode or dvr_fill) and index.one_program_id(p.program_id):
+        ET.SubElement(elem, "episode-num", {"system": "dd_progid"}).text = _xml_text(p.program_id)
+    return elem
+
+
+def _fill_empty_stations(config, writers):
+    """A guide may declare a station without giving any programs. Only fill those declarations.
+    The DVR index keeps episode and movie ids only for Gracenote airings, so an XMLTV program
+    sent to the DVR can never feed back into this file. Return missing stations by lineup,
+    or None if the channel list could not be built and the previous gaps should be kept."""
+    from app.guide import dvrguide
+    try:
+        channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
+        wants = {}
+        for writer in writers.values():
+            for cid in sorted(writer.listed - writer.covered):
+                ch = channels.get(str(cid))
+                if not ch or not ch.get("enabled", True) or str(cid) in writer.tv_excluded:
+                    continue
+                g = ch.get("guide") or {}
+                station = str(g.get("station_id") or "").strip()
+                if station and g.get("mode") == "gracenote" and not _is_event_channel(config, ch):
+                    wants.setdefault(station, []).append((cid, writer))
+        try:
+            schedules = dvrguide.schedules_for_xmltv(config, wants)
+        except Exception as exc:  # noqa: BLE001 - every wanted station still needs a later fill
+            log.warning("DVR station lookup failed: %s", type(exc).__name__)
+            schedules = {}
+        gaps = {}
+        for station in wants.keys() - schedules.keys():
+            for _, writer in wants[station]:
+                gaps.setdefault(writer.lineup_id, set()).add(station)
+        for station, programs in schedules.items():
+            for cid, writer in wants[station]:
+                lines = (_serialize(index_programme(p, f"coax-{cid}", dvr_fill=True), cid, "channel")
+                         for p in programs)
+                if not writer.fill_channel(cid, channels[str(cid)], lines, "DVR"):
+                    gaps.setdefault(writer.lineup_id, set()).add(station)
+        return gaps
+    except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup
+        log.warning("DVR listings not added: %s", type(exc).__name__)
 
 
 def _add_events(config, lineup_id, writer, event_guide=None):

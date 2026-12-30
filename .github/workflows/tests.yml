@@ -32,5 +32,8 @@ jobs:
       - name: Install pinned dependencies
         run: |
           python -m pip install --require-hashes --no-deps --only-binary=:all: -r requirements.txt
-      - name: Run tests
-        run: python -m unittest discover tests -v
+          python -m pip install --require-hashes --no-deps --only-binary=:all: -r .github/browser-requirements.txt
+      - name: Run tests with the runner's Chrome
+        run: |
+          chrome=$(command -v google-chrome)
+          COAX_TEST_CHROME="$chrome" python -m unittest discover tests -v

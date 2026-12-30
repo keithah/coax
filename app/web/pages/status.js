@@ -183,13 +183,13 @@ function drawSessions(sessions, direct = []) {
     const fresh = card.querySelector(".dvr-art img");   // keep the loaded picture: a new element blinks each poll
     if (pic && fresh && pic.getAttribute("src") === fresh.getAttribute("src")) fresh.replaceWith(pic);
     showFeeds(card);
-    refocus(card, focused);   // the card is redrawn every poll; keep the grip or button the user is on
     // Reopen the list before restoring its scroll: setting scrollTop forces a layout, and with the list still
     // closed the page is briefly shorter, so a page scrolled to the bottom got pulled up.
     const det2 = card.querySelector("details.events");
     if (det2 && openEvents.has(key)) det2.open = openEvents.get(key);
     const ol2 = card.querySelector("details.events ol");
     if (ol2 && top) ol2.scrollTop = top;
+    refocus(card, focused);   // The event list can take focus only once reopened.
   }
   for (const card of [...el.querySelectorAll(".session-card")]) if (!keep.has(card.dataset.key)) card.remove();
 }
@@ -206,6 +206,7 @@ const FOCUS_ROLES = ["data-feed-drag", "data-feed-switch", "data-feed-off", "dat
 function focusOf(card) {
   const a = document.activeElement;
   if (!a || !card.contains(a)) return null;
+  if (a.matches("details.events ol, details.events summary")) return { eventTag: a.localName };
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   if (a.hasAttribute("data-dvr-stop")) return { dvr: a.dataset.dvrStop };
   if (a.hasAttribute("data-stop")) return { stop: a.dataset.stop, ch: a.dataset.ch || "", inst: a.dataset.inst || "" };
@@ -216,6 +217,7 @@ function focusOf(card) {
 }
 function refocus(card, f) {
   if (!f) return;
+  if (f.eventTag) return card.querySelector(`details.events ${f.eventTag}`)?.focus({ preventScroll: true });
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   if (f.dvr) return card.querySelector(`[data-dvr-stop="${CSS.escape(f.dvr)}"]`)?.focus({ preventScroll: true });
   if (f.stop) return card.querySelector(`[data-stop="channel"][data-ch="${CSS.escape(f.ch)}"][data-inst="${CSS.escape(f.inst)}"]`)?.focus({ preventScroll: true });
@@ -516,7 +518,7 @@ function eventsHtml(x) {
   const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
   return `<details class="events" ${ev.some((e) => e.level !== "info" && Date.now() / 1000 - e.t < 600) ? "open" : ""}>
     <summary><span>What coax corrected</span><span class="faint small">${ev.length} event${ev.length === 1 ? "" : "s"}</span></summary>
-    <ol>${ev.map((e) => `<li class="ev ev-${esc(e.level)}"><span class="ev-t num">${esc(time(e.t))}</span><span class="ev-i">${EV_ICON[e.kind] || "•"}</span><span class="ev-x">${esc(e.text)}</span></li>`).join("")}</ol></details>`;
+    <ol tabindex="0" aria-label="Stream corrections">${ev.map((e) => `<li class="ev ev-${esc(e.level)}"><span class="ev-t num">${esc(time(e.t))}</span><span class="ev-i">${EV_ICON[e.kind] || "•"}</span><span class="ev-x">${esc(e.text)}</span></li>`).join("")}</ol></details>`;
 }
 function speedBadge(x) {
   const s = x.speed || {};

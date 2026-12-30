@@ -634,11 +634,6 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
 # XMLTV serialisation helpers
 # ---------------------------------------------------------------------------
 
-def _stamp(ts):
-    """XMLTV timestamp: YYYYMMDDHHMMSS +0000."""
-    return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
-
-
 def _channel_elem(ch, coax_id):
     """The <channel> shell string for a config channel (display-name + optional icon)."""
     elem = ET.Element("channel", {"id": coax_id})
@@ -650,58 +645,8 @@ def _channel_elem(ch, coax_id):
 
 
 def _programme_elem(p, coax_id):
-    """The <programme> string for one Program namedtuple."""
-    attrs = {
-        "start": _stamp(p.start),
-        "stop": _stamp(p.stop),
-        "channel": coax_id,
-    }
-    elem = ET.Element("programme", attrs)
-
-    ET.SubElement(elem, "title").text = xmltv._xml_text(p.title)
-
-    if p.subtitle:
-        ET.SubElement(elem, "sub-title").text = xmltv._xml_text(p.subtitle)
-
-    if p.desc:
-        ET.SubElement(elem, "desc").text = xmltv._xml_text(p.desc)
-
-    if xmltv._icon_url(p.image):
-        ET.SubElement(elem, "icon", {"src": xmltv._xml_text(xmltv._icon_url(p.image))})
-
-    # Episode numbers.
-    # episode format: "season.episode" (1-based, either part may be absent → "").
-    if p.episode:
-        parts = p.episode.split(".", 1)
-        raw_season = parts[0] if parts else ""
-        raw_ep = parts[1] if len(parts) > 1 else ""
-
-        has_season = raw_season.isascii() and raw_season.isdecimal() and len(raw_season) <= 9 \
-            and int(raw_season) > 0   # season 0 (S00 specials) has no xmltv_ns season part
-        has_episode = raw_ep.isascii() and raw_ep.isdecimal() and len(raw_ep) <= 9 \
-            and int(raw_ep) > 0   # episode 0 would emit a -1 index the reader then drops
-
-        if has_season or has_episode:
-            # xmltv_ns: 0-based, "season.episode." with blanks for unknowns.
-            ns_season = str(int(raw_season) - 1) if has_season else ""
-            ns_ep = str(int(raw_ep) - 1) if has_episode else ""
-            ET.SubElement(elem, "episode-num", {"system": "xmltv_ns"}).text = f"{ns_season}.{ns_ep}."
-
-            # onscreen: S02E05 or E05.
-            if has_season and has_episode:
-                onscreen = "S%02dE%02d" % (int(raw_season), int(raw_ep))
-            elif has_episode:
-                onscreen = "E%02d" % int(raw_ep)
-            else:
-                onscreen = None
-            if onscreen:
-                ET.SubElement(elem, "episode-num", {"system": "onscreen"}).text = onscreen
-
-        # dd_progid: only for EP/MV ids (not SH or other shared ids), and only when
-        # episode info is present (brief Step 2: episode="" yields no episode-num elements).
-        if p.program_id and index.one_program_id(p.program_id):
-            ET.SubElement(elem, "episode-num", {"system": "dd_progid"}).text = xmltv._xml_text(p.program_id)
-
+    """Keep the live TV feed's episode numbering rules."""
+    elem = xmltv.index_programme(p, coax_id)
     elem.tail = "\n"
     return "  " + ET.tostring(elem, encoding="unicode")
 

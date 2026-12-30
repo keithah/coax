@@ -23,16 +23,16 @@ export async function mount(el) {
   <section class="card" id="auditCard" hidden>
     <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)"><span class="faint small">Sign-ins, failed sign-ins, devices, changes and Watch plays, newest first. Local is someone on your home network or Tailscale who did not sign in.</span>
       <button class="btn btn-sm" data-arefresh style="margin-left:auto">${icon("refresh")}Refresh</button></div>
-    <div class="table-wrap" id="audit"></div>
+    <div class="table-wrap" id="audit" tabindex="0" role="region" aria-label="Audit history"></div>
   </section>
   <section class="card" id="logCard">
     <div class="toolbar" style="padding:12px 14px;border-bottom:1px solid var(--border)">
       <label class="search" style="flex:1 1 220px"><span class="sr-only">Filter log</span>${icon("search")}<input class="input input-sm" id="lQ" placeholder="Filter, e.g. a channel name, error, failover"></label>
-      <select class="input input-sm" id="lLevel" style="width:auto"><option value="all">All levels</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select>
-      <select class="input input-sm" id="lSource" style="width:auto"><option value="all">All sources</option><option value="coax.hub">Streams and engine</option><option value="coax.providers">Providers</option><option value="coax.guide">Guide</option><option value="coax.dvr">Channels DVR sync</option><option value="coax.server">Web and settings</option></select>
+      <select class="input input-sm" id="lLevel" aria-label="Log level" style="width:auto"><option value="all">All levels</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select>
+      <select class="input input-sm" id="lSource" aria-label="Log source" style="width:auto"><option value="all">All sources</option><option value="coax.hub">Streams and engine</option><option value="coax.providers">Providers</option><option value="coax.guide">Guide</option><option value="coax.dvr">Channels DVR sync</option><option value="coax.server">Web and settings</option></select>
       <span class="faint small num" id="lCount"></span>
     </div>
-    <div class="log" id="log" style="height:calc(100vh - 290px);min-height:320px;border-radius:0 0 var(--radius-l) var(--radius-l)"></div>
+    <div class="log" id="log" tabindex="0" role="region" aria-label="Log entries" style="height:calc(100vh - 290px);min-height:320px;border-radius:0 0 var(--radius-l) var(--radius-l)"></div>
   </section>`;
   const log = $("#log", root);
   log.addEventListener("scroll", () => { follow = log.scrollTop + log.clientHeight >= log.scrollHeight - 30; });
