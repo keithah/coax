@@ -78,6 +78,10 @@ def provider_xmltv_url(provider):
         return (provider.get("xmltv_url") or "").strip()
 
 
+class _DownloadLimit(OSError):
+    """A local size or duration limit stopped the download."""
+
+
 def download(url, dest_path, user_agent=None, provider=None):
     """Stream `url` into `dest_path`. Raises on HTTP or network errors.
 
@@ -107,9 +111,9 @@ def download(url, dest_path, user_agent=None, provider=None):
                 if chunk:
                     size += len(chunk)
                     if size > DOWNLOAD_LIMIT:
-                        raise OSError("guide download is larger than %d bytes; refusing it" % DOWNLOAD_LIMIT)
+                        raise _DownloadLimit("guide download is larger than %d bytes; refusing it" % DOWNLOAD_LIMIT)
                     if time.monotonic() > deadline:
-                        raise OSError("guide download took too long (overall deadline exceeded)")
+                        raise _DownloadLimit("guide download took too long (overall deadline exceeded)")
                     f.write(chunk)
 
 
@@ -356,7 +360,7 @@ class _LineupWriter:
     def __init__(self, folder, lineup_id, tv_excluded=frozenset()):
         self.lineup_id = lineup_id
         self.damaged = False
-        self.stage_error = ""
+        self.damage_reason = ""
         self.tv_excluded = tv_excluded
         self.channels = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder,
                                                     prefix=".tmp-ch-", suffix=".xml", delete=False)
@@ -384,7 +388,7 @@ class _LineupWriter:
         snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
         """
         if self.damaged:
-            raise _DamagedFragment("could not recover the partial lineup guide write")
+            raise _DamagedFragment(self.damage_reason or "could not recover the partial lineup guide write")
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -421,8 +425,8 @@ class _LineupWriter:
                 self.listed.add(coax_id)
         except OSError as exc:
             self.damaged = True
-            self.stage_error = _write_error(exc)
-            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id, self.stage_error)
+            self.damage_reason = _write_error(exc)
+            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id, self.damage_reason)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -430,9 +434,13 @@ class _LineupWriter:
         positions before re-raising: a partial fragment must never reach finish()."""
         try:
             if stage.damaged:
-                raise _DamagedFragment("incomplete guide fragment from staging: " + stage.stage_error)
-            stage.channels.close()
-            stage.programmes.close()
+                raise _DamagedFragment("incomplete guide fragment from staging: " + stage.damage_reason)
+            try:
+                stage.channels.close()
+                stage.programmes.close()
+            except OSError:
+                stage.damaged = True
+                raise
             with self._append():
                 for part, out in ((stage.channels_path, self.channels), (stage.programmes_path, self.programmes)):
                     with open(part, encoding="utf-8") as f:
@@ -486,8 +494,11 @@ class _LineupWriter:
                     self.programmes.write(line)
                     self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
+            reason = _write_error(exc)
+            if self.damaged:
+                self.damage_reason = "could not recover the partial lineup fill: " + reason
             log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
-                        source, coax_id, ch.get("name"), self.lineup_id, _write_error(exc))
+                        source, coax_id, ch.get("name"), self.lineup_id, reason)
             return False
         self.covered.add(coax_id)
         return True
@@ -661,7 +672,7 @@ def _refresh(config, sinks):
         try:
             writers[lineup_id] = _LineupWriter(folder, lineup_id, tv_excluded[lineup_id])
         except OSError as exc:
-            reason = _write_error(exc)
+            reason = "kept the previous guide; could not create guide fragments: " + _write_error(exc)
             log.warning("Could not start XMLTV for lineup %s: %s", lineup_id, reason)
             summary["lineups"][lineup_id] = {"ok": False, "error": reason}
 
@@ -752,7 +763,12 @@ def _refresh(config, sinks):
                                 len(result["missing"]), ", ".join(result["missing"][:10]))
             except Exception as e:   # one provider never stops the others
                 from app.guide import index
-                result["error"] = index.error_text(e)
+                # Requests exceptions also inherit OSError. Keep their safe HTTP status.
+                if (isinstance(e, (OSError, ET.ParseError)) and not isinstance(e, _DownloadLimit)
+                        and type(e).__module__.split(".")[0] not in ("requests", "urllib3", "http")):
+                    result["error"] = _write_error(e)
+                else:
+                    result["error"] = index.error_text(e)
                 log.warning("XMLTV refresh failed for provider %s: %s", pid, result["error"])
                 index.note(f"xmltv-{pid}", result["error"])
                 failed.add(pid)
@@ -776,18 +792,24 @@ def _refresh(config, sinks):
                 continue
             bad = sorted(lineup_providers[lineup_id] & failed)
             if bad:
+                errors = []
+                for pid in bad:
+                    reason = summary["providers"].get(pid, {}).get("error") or "not configured"
+                    errors.append(f"{pid}: {reason}")
                 log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (failed: %s)",
-                            lineup_id, ", ".join(bad))
+                            lineup_id, ", ".join(errors))
                 writer.discard()
                 summary["lineups"][lineup_id] = {
-                    "ok": False, "error": "kept the previous guide; failed: " + ", ".join(bad)}
+                    "ok": False, "error": "kept the previous guide; failed: " + ", ".join(errors)}
                 continue
             try:
+                action = "add events"
                 _add_events(config, lineup_id, writer, event_guide)
+                action = "add games"
                 _add_games(config, lineup_id, writer)
             except Exception as e:  # noqa: BLE001 - one lineup's bad write discards only its own guide
-                reason = _write_error(e)
-                log.warning("XMLTV guide for lineup %s not rebuilt; kept the previous one (%s)", lineup_id, reason)
+                reason = f"kept the previous guide; could not {action}: {_write_error(e)}"
+                log.warning("XMLTV for lineup %s: %s", lineup_id, reason)
                 writer.discard()
                 summary["lineups"][lineup_id] = {"ok": False, "error": reason}
                 continue
@@ -810,7 +832,7 @@ def _refresh(config, sinks):
                         "ok": True, "error": "", "channels": writer.channel_count,
                         "programmes": writer.programme_count}
                 except Exception as e:
-                    reason = _write_error(e)
+                    reason = "kept the previous guide; could not publish XMLTV: " + _write_error(e)
                     log.warning("Could not write XMLTV for lineup %s: %s", lineup_id, reason)
                     summary["lineups"][lineup_id] = {"ok": False, "error": reason}
     finally:
@@ -1232,8 +1254,8 @@ def refresh_events(config):
             try:
                 summary["lineups"][lineup_id] = {"ok": True, "programmes": _rewrite_events(config, lineup_id, path)}
             except Exception as e:  # noqa: BLE001 - one lineup never stops the others; its old file stays
-                reason = _write_error(e)
-                log.warning("XMLTV events for lineup %s not rebuilt; kept the previous guide: %s", lineup_id, reason)
+                reason = "kept the previous guide; could not rewrite events: " + _write_error(e)
+                log.warning("XMLTV events for lineup %s: %s", lineup_id, reason)
                 summary["lineups"][lineup_id] = {"ok": False, "programmes": 0, "error": reason}
         return summary
 
@@ -1276,7 +1298,10 @@ def _rewrite_events(config, lineup_id, path):
                 root.clear()
         if root is None or root.tag != "tv":
             raise _NotXmltv("not an XMLTV document (root element is not <tv>)")
-        _add_games(config, lineup_id, writer, strict=True)
+        try:
+            _add_games(config, lineup_id, writer, strict=True)
+        except Exception as exc:
+            raise _DamagedFragment("could not add games: " + _write_error(exc)) from exc
         writer.finish(path)
         return writer.programme_count
     finally:

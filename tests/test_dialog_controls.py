@@ -130,8 +130,9 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page = browser.new_page(viewport={"width": width, "height": 844})
                     page.set_default_timeout(6000)
                     page.route("**/*", fixture)
+                    names = iter(["Two", "Updated"])
                     page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={
-                        "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": "Two"}]}))
+                        "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": next(names)}]}))
                     backups = iter(["first", "second"])
                     page.route("**/api/dvr/backups?*", lambda route: route.fulfill(
                         json={"backups": [{"name": next(backups)}]}))
@@ -147,6 +148,13 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page.locator('[data-dvrclienteditor="b"] [data-dvrf="key"]').wait_for()
                     self.assertTrue(second.is_visible())
                     self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    alias = page.locator('[data-dvrclienteditor="b"] [data-dvrf="alias"]')
+                    alias.fill("Unsaved")
+                    # Trigger both redraws without moving keyboard focus onto the refresh button.
+                    page.locator('[data-dvradmin-refresh="clients"]').evaluate("button => button.click()")
+                    second.get_by_text("Updated", exact=True).wait_for()
+                    self.assertEqual(alias.input_value(), "Unsaved")
+                    self.assertTrue(alias.evaluate("input => input === document.activeElement"))
                     picker = page.locator('#dvrAdminBackups input[type=file]')
                     picker.set_input_files({"name": "chosen.db", "mimeType": "application/octet-stream", "buffer": b"qa"})
                     page.click('[data-dvradmin-refresh="backups"]')

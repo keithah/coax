@@ -578,6 +578,8 @@ class RefreshTests(XmltvTestBase):
                 self.assertEqual(result["ok"], fail == "bonus")
                 if fail != "bonus":
                     self.assertIn(os.strerror(errno.ENOSPC), result["error"])
+                if fail == "destination":
+                    self.assertIn("create guide fragments", result["error"])
                 if fail == "required":
                     self.assertIn("stage p1", result["error"])
                     self.assertNotIn("copy", result["error"])
@@ -604,12 +606,19 @@ class RefreshTests(XmltvTestBase):
             with mock.patch.object(fragment, "close", side_effect=failed_flush):
                 return finish(writer, final_path)
 
+        def add_events(config, lineup_id, writer, guide):
+            if lineup_id == "main":
+                raise error
+            return events(config, lineup_id, writer, guide)
+
+        events = xmltv._add_events
+
         def add_games(config, lineup_id, writer, **kwargs):
             if lineup_id == "main":
                 raise error
             return games(config, lineup_id, writer, **kwargs)
 
-        for part in ("channels", "programmes", "games", "events"):
+        for part in ("channels", "programmes", "games", "events", "full events"):
             with self.subTest(part=part):
                 self.run_refresh(self.default_mapping())
                 with open(path, "rb") as previous:
@@ -617,12 +626,18 @@ class RefreshTests(XmltvTestBase):
                 error = OSError(errno.ENOSPC, "private message", "/private/path")
                 patch = (mock.patch.object(xmltv._LineupWriter, "finish", publish) if part in ("channels", "programmes")
                          else mock.patch.object(xmltv, "_add_games", add_games))
+                if part == "full events":
+                    patch = mock.patch.object(xmltv, "_add_events", add_events)
                 with patch, self.assertLogs(xmltv.log, "WARNING") as logs:
                     if part == "events":
                         summary = xmltv.refresh_events(make_config())
                     else:
                         summary, _ = self.run_refresh(self.default_mapping())
-                self.assertEqual(summary["lineups"]["main"]["error"], os.strerror(errno.ENOSPC))
+                message = summary["lineups"]["main"]["error"]
+                action = {"games": "add games", "events": "rewrite events", "full events": "add events"}
+                self.assertIn(action.get(part, "publish XMLTV"), message)
+                self.assertIn(os.strerror(errno.ENOSPC), message)
+                self.assertNotIn("private", message)
                 self.assertFalse(summary["lineups"]["main"]["ok"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertNotIn("private", str(logs.output))
@@ -635,6 +650,49 @@ class RefreshTests(XmltvTestBase):
         self.assertTrue(any(context in line and os.strerror(errno.ENOSPC) in line for line in logs.output),
                         logs.output)
         self.assertNotIn("private path", str(logs.output))
+
+    def test_staging_close_failure_is_not_a_copy_failure(self):
+        cfg = make_config()
+        cfg["lineups"][1]["channels"].append(1)
+        absorb = xmltv._LineupWriter.absorb
+
+        def fail(writer, stage):
+            if writer.lineup_id != "main":
+                return absorb(writer, stage)
+            file = getattr(stage, part)
+            close = file.close
+
+            def flush():
+                close()
+                raise OSError(errno.ENOSPC, "private path")
+
+            with mock.patch.object(file, "close", side_effect=flush):
+                return absorb(writer, stage)
+
+        for part in ("channels", "programmes"):
+            with self.subTest(part=part):
+                with open(xmltv.guide_path("main"), "w") as f:
+                    f.write("<tv/>")
+                with mock.patch.object(xmltv._LineupWriter, "absorb", fail), self.assertLogs(xmltv.log) as logs:
+                    summary, _ = self.run_refresh(self.default_mapping(), cfg)
+                self.assert_disk_full_warning(logs, "Could not stage provider")
+                error = summary["lineups"]["main"]["error"]
+                self.assertIn("stage p1", error)
+                self.assertIn(os.strerror(errno.ENOSPC), error)
+                self.assertNotIn("copy", error)
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                self.assertIsNone(ET.parse(xmltv.guide_path("main")).find("channel"))
+                self.assertEqual(self.leftovers(), [])
+
+    def test_provider_errors_reach_the_lineup_without_private_paths_or_xml(self):
+        for failure, reason in ((OSError(errno.ENOSPC, "private", "/private/path"), os.strerror(errno.ENOSPC)),
+                                (b"<tv>\n<private></tv>", "mismatched tag at line 2")):
+            with self.subTest(reason=reason), self.assertLogs(xmltv.log) as logs:
+                summary, _ = self.run_refresh(self.default_mapping() | {"http://p1.test/xmltv": failure})
+                self.assertIn(reason, summary["providers"]["p1"]["error"])
+                self.assertIn(reason, summary["lineups"]["main"]["error"])
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                self.assertNotIn("private", str((summary, logs.output)))
 
     def test_stage_write_failure_does_not_fail_a_shared_provider(self):
         cfg = make_config()
@@ -682,7 +740,7 @@ class RefreshTests(XmltvTestBase):
             if writer.lineup_id == "main" and not failed:
                 failed.append(True)
                 with mock.patch.object(writer.programmes, "write", side_effect=OSError("disk full")), \
-                        mock.patch.object(writer.programmes, "seek", side_effect=OSError("flush failed")):
+                        mock.patch.object(writer.programmes, "seek", side_effect=OSError(errno.ENOSPC, "private path")):
                     return absorb(writer, stage)
             return absorb(writer, stage)
 
@@ -691,6 +749,8 @@ class RefreshTests(XmltvTestBase):
         self.assertTrue(summary["providers"]["p1"]["ok"])
         self.assertTrue(summary["providers"]["p2"]["ok"])
         self.assertFalse(summary["lineups"]["main"]["ok"])
+        self.assertIn("copy p1", summary["lineups"]["main"]["error"])
+        self.assertIn(os.strerror(errno.ENOSPC), summary["lineups"]["main"]["error"])
         self.assertTrue(summary["lineups"]["uk"]["ok"])
         self.assertIsNone(ET.parse(final).find("channel"))
         uk = ET.parse(xmltv.guide_path("uk"))
@@ -845,12 +905,14 @@ class RefreshTests(XmltvTestBase):
                     raise OSError("disk full")
 
                 with mock.patch.object(stream, "write", side_effect=partial), \
-                        mock.patch.object(stream, "seek", side_effect=OSError("flush failed")):
+                        mock.patch.object(stream, "seek", side_effect=OSError(errno.ENOSPC, "private path")):
                     return fill(config, writers)
 
             with mock.patch.object(xmltv, "_fill_empty_stations", side_effect=fail):
                 results = self.run_refresh(mapping, cfg)[0]["lineups"]
             self.assertFalse(results["main"]["ok"])
+            self.assertIn("partial lineup fill", results["main"]["error"])
+            self.assertIn(os.strerror(errno.ENOSPC), results["main"]["error"])
             self.assertTrue(results["uk"]["ok"])
             with open(xmltv.guide_path("main"), "rb") as f:
                 self.assertEqual(f.read(), original)
@@ -1262,8 +1324,10 @@ class EventChannelTests(XmltvTestBase):
         self.run_refresh(self.default_mapping(), config)
         before = self.read()
         with mock.patch.object(xmltv, "_add_games", side_effect=RuntimeError("boom")), \
-                self.assertLogs("coax.guide.xmltv", "WARNING"):
+                self.assertLogs("coax.guide.xmltv", "WARNING") as logs:
             summary = xmltv.refresh_events(config)
+        self.assertIn("could not add games: RuntimeError", summary["lineups"]["main"]["error"])
+        self.assertNotIn("boom", str((summary, logs.output)))
         self.assertFalse(summary["lineups"]["main"]["ok"])
         self.assertEqual(self.read(), before)
         self.assertEqual(self.leftovers(), [])
