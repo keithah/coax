@@ -1,11 +1,11 @@
 """Keyboard access to the settings, monitoring and history pages."""
-import shutil
 import unittest
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from tests.test_navigation_regression import run_page
 from tests.web_browser import chromium
+from tests.web_node import NODE
 
 
 WEB = Path(__file__).resolve().parents[1] / "app" / "web"
@@ -72,7 +72,7 @@ class ControlLabels(unittest.TestCase):
                     self.assertEqual(page.locator(selector).get_attribute("tabindex"), "0")
                     self.assertTrue(page.locator(selector).get_attribute("aria-label"))
 
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    @unittest.skipUnless(NODE, "needs Node")
     def test_poll_restores_open_event_list_focus(self):
         run_page(self, "status", """
 const CSS = {escape: String};

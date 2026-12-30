@@ -1,6 +1,5 @@
 """Accessible names and focus targets in the provider and channel dialogs."""
 
-import shutil
 import unittest
 
 from tests.test_navigation_regression import run_page
@@ -8,10 +7,11 @@ from tests.test_navigation_regression import run_page
 
 from tests.test_control_labels import fixture
 from tests.web_browser import chromium
+from tests.web_node import NODE
 
 
 class DialogControls(unittest.TestCase):
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    @unittest.skipUnless(NODE, "needs Node")
     def test_catalog_logo_recovers_only_an_unambiguous_local_station(self):
         run_page(self, "channels", """
 let items, requests = 0;
@@ -68,7 +68,7 @@ assert.equal(span.image, null);
 assert.equal(requests, 3);
 """)
 
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    @unittest.skipUnless(NODE, "needs Node")
     def test_catalog_station_lookups_share_a_queue_and_drop_old_rows(self):
         run_page(self, "channels", """
 const normalizePage = page => page;
@@ -102,7 +102,7 @@ assert.equal(await fail(2, "a", "WXYZ"), "https://img.example/a");
 assert.equal(requests.length, 3);
 """)
 
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    @unittest.skipUnless(NODE, "needs Node")
     def test_failed_station_lookup_can_retry_but_partial_matches_are_unsafe(self):
         run_page(self, "channels", """
 const normalizePage = page => page;
@@ -146,7 +146,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             page.evaluate("async () => (await import('/pages/channels.js')).testGuide()")
             self.assertEqual(page.locator("#xmSrc").get_attribute("aria-label"), "XMLTV source")
 
-    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    @unittest.skipUnless(NODE, "needs Node")
     def test_catalog_row_is_the_only_interactive_checkbox(self):
         run_page(self, "channels", r"""
 const setPageBox = () => {}, rangeKeys = (_, anchor, key) => [key];
