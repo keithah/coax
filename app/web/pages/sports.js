@@ -751,36 +751,45 @@ export function openGame(key) {
   let shown = panelHtml(g);
   const m = panel = openModal({ title: gameName(g), body: shown, onClose: () => { if (panel === m) panel = null; } });
   m.el.classList.add("sp-modal");
+  let recording = false, button, label;
+  function saving(current) {
+    button = current;
+    if (!button) return;
+    label = button.innerHTML;
+    button.ariaDisabled = "true";
+    button.innerHTML = "Saving...";
+  }
   // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
   m.redraw = () => {
     const fresh = findGame(key), html = fresh && panelHtml(fresh);
     if (!html || shown === html || m.closed) return;
     shown = html;
     keepFocus(m.body, () => { m.body.innerHTML = html; });
-    if (m.recording) {
-      const button = m.body.querySelector("[data-record]");
-      if (button) button.ariaDisabled = "true";
-    }
+    if (recording) saving(m.body.querySelector("[data-record]"));
   };
   m.el.addEventListener("change", onChange);
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-record]");
-    if (!b || m.recording) return;
+    if (!b || recording) return;
     // Native disabled drops keyboard focus. Guard the whole request even if a redraw replaces the button.
-    m.recording = true;
-    b.ariaDisabled = "true";
+    recording = true;
+    saving(b);
+    let error;
     try {
-      await setRecord(b.dataset.record, b.dataset.on === "1", b);
+      await setRecord(key, b.dataset.on === "1", message => { error = message; });
     } finally {
-      m.recording = false;
-      const button = b.isConnected ? b : m.body.querySelector("[data-record]");
-      if (button) button.ariaDisabled = null;
+      recording = false;
+      if (button) {
+        button.innerHTML = label;
+        button.ariaDisabled = null;
+        if (error && panel === m && !m.closed) showRefused(button, error);
+      }
     }
   });
 }
 
 // Record or cancel one game. A refusal (the game channel limit, Channels DVR out of reach) pops up beside the button. True when saved.
-export async function setRecord(key, on, btn) {
+export async function setRecord(key, on, onRefused) {
   try {
     const r = await api.sportsRecord(key, on);
     if (r?.counter) st.counter = r.counter;
@@ -789,7 +798,7 @@ export async function setRecord(key, on, btn) {
     await reload();
     return true;
   } catch (e) {
-    showRefused(btn, e.message);
+    onRefused?.(e.message);
     return false;
   }
 }
@@ -833,7 +842,7 @@ export function panelHtml(g) {
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
   return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
     ${artwork}${description ? `<div class="sp-desc">${description}</div>` : ""}
-    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${settingsStale() ? '<p class="sp-err small">Close this game and refresh before changing guide settings.</p>' : ""}${follow}</div></div>`;
+    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${settingsStale() ? '<p class="sp-err small">Close this game and select Retry before changing guide settings.</p>' : ""}${follow}</div></div>`;
 }
 
 // Under the teams: the game's channel and when it appears, or why it has none.

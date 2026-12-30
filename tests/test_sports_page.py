@@ -404,8 +404,7 @@ for (const attrs of [{ team: "club" }, { fav: "team", key: "club" }, { guide: "l
 return focused;""")
         self.assertEqual(got, ["results", "search", "search"] * 3)
 
-    def test_record_focus_survives_refusal_and_action_changes_without_stealing_focus(self):
-        got = self.run_js(self.PANEL + """
+    RECORD_PANEL = PANEL + """
 globalThis.CSS = { escape: String };
 let button;
 const other = {};
@@ -413,7 +412,7 @@ const body = modal.body;
 Object.defineProperty(body, "innerHTML", { set(html) {
   if (button) button.isConnected = false;
   const action = html.match(/data-record="g2" data-on="([01])"/)[1];
-  button = { ...sw, dataset: { record: "g2", on: action },
+  button = { ...sw, innerHTML: action === "1" ? "Record" : "Cancel recording", dataset: { record: "g2", on: action },
     attributes: [{ name: "data-record", value: "g2" }, { name: "data-on", value: action }],
     focus() { document.activeElement = this; },
     set disabled(value) { if (value) document.activeElement = null; } };
@@ -421,6 +420,29 @@ Object.defineProperty(body, "innerHTML", { set(html) {
 body.contains = a => a === button;
 body.querySelector = q => ['[data-record="g2"]', '[data-record]'].includes(q) ? button : null;
 body.innerHTML = panelHtml(findGame("g2"));
+"""
+
+    def test_record_refusal_follows_redraw_but_never_a_reopened_panel(self):
+        got = self.run_js(self.RECORD_PANEL + """
+globalThis.full = true;
+button.focus();
+const pending = modal.click(button), before = button.innerHTML;
+findGame("g2").league.in_guide = !findGame("g2").league.in_guide;
+modal.redraw();
+const during = button.innerHTML;
+await modal.click(button);
+await pending;
+const checks = [before, during, button.innerHTML, document.activeElement === button,
+  !button.ariaDisabled, added.length, asked.filter(a => a.startsWith("POST")).length];
+hideRefused();
+const late = modal.click(button);
+openGame("g2");
+await late;
+return [...checks, added.length];""")
+        self.assertEqual(got, ["Saving...", "Saving...", "Record", True, True, 1, 1, 0])
+
+    def test_record_focus_survives_refusal_and_action_changes_without_stealing_focus(self):
+        got = self.run_js(self.RECORD_PANEL + """
 const checks = [];
 for (const step of ["refused", "record", "cancel", "move"]) {
   globalThis.full = step === "refused";
@@ -699,7 +721,7 @@ for (const [kind, key] of [["league", "l:efl"], ["team", "t:lee"]]) {
   const html = bodyHtml();
   checks.push(saved && html.includes("Could not refresh") && html.includes("Not found") &&
     html.includes('data-game="g2"') && html.includes("data-retryfocus") &&
-    panelHtml(findGame("g2")).includes('aria-disabled="true"'));
+    panelHtml(findGame("g2")).includes("Retry") && panelHtml(findGame("g2")).includes('aria-disabled="true"'));
   const before = asked.length;
   await onChange({ target: input });
   const button = dataset => ({ dataset, closest: function(q) { return q === "button" ? this : null; } });
