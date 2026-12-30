@@ -634,6 +634,37 @@ fail(); await late;
 return [...checks, !failed() && !st.focus];""")
         self.assertEqual(got, [True] * 6)
 
+    def test_saved_guide_switch_keeps_games_but_blocks_repeat_writes_until_retry(self):
+        got = self.run_js("""
+await pickDay();
+const checks = [];
+for (const [kind, key] of [["league", "l:efl"], ["team", "t:lee"]]) {
+  const route = "GET /api/sports/" + kind + "?key=" + encodeURIComponent(key);
+  const data = ROUTES[route];
+  await openFocus(kind, key);
+  delete ROUTES[route];
+  const input = { dataset: { guide: kind, key }, checked: !data.in_guide, closest: () => input };
+  const saved = await onChange({ target: input });
+  const html = bodyHtml();
+  checks.push(saved && html.includes("Could not refresh") && html.includes("Not found") &&
+    html.includes('data-game="g2"') && html.includes("data-retryfocus") &&
+    panelHtml(findGame("g2")).includes('aria-disabled="true"'));
+  const before = asked.length;
+  await onChange({ target: input });
+  const button = dataset => ({ dataset, closest: function(q) { return q === "button" ? this : null; } });
+  await onClick({ target: button({ fav: kind, key }) });
+  checks.push(asked.length === before && input.checked === data.in_guide);
+  ROUTES[route] = { ...data, in_guide: !data.in_guide };
+  const retry = button({ retryfocus: "1" });
+  const reading = onClick({ target: retry });
+  await onClick({ target: retry });
+  await reading;
+  checks.push(asked.length === before + 1 && st.focus.data.in_guide !== data.in_guide &&
+    !bodyHtml().includes("data-retryfocus") && !focusLocked());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 6)
+
     def test_browse_failure_retry_and_navigation(self):
         got = self.run_js("""
 await pickDay(); await showView("browse"); await pickSport("Cricket");
