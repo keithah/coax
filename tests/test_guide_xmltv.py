@@ -534,6 +534,28 @@ class RefreshTests(XmltvTestBase):
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
 
+    def test_stage_write_failure_does_not_fail_a_shared_provider(self):
+        cfg = make_config()
+        cfg["lineups"][1]["channels"].append(1)
+        parse = xmltv.parse_source
+
+        def break_stage(stream, wanted, route, sink):
+            stages = [w for writers in route.values() for w in writers if w.lineup_id == "main"]
+            if not stages:
+                return parse(stream, wanted, route, sink)
+            with mock.patch.object(getattr(stages[0], part), "write", side_effect=OSError("disk full")):
+                return parse(stream, wanted, route, sink)
+
+        for part in ("channels", "programmes"):
+            with self.subTest(part=part), mock.patch.object(xmltv, "parse_source", break_stage):
+                summary, _ = self.run_refresh(self.default_mapping(), cfg)
+                self.assertTrue(summary["providers"]["p1"]["ok"])
+                self.assertFalse(summary["lineups"]["main"]["ok"])
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                uk = ET.parse(xmltv.guide_path("uk"))
+                self.assertIsNotNone(uk.find("programme[@channel='coax-1']"))
+                self.assertEqual(self.leftovers(), [])
+
     def test_damaged_lineup_does_not_block_the_next_provider_for_another_lineup(self):
         cfg = make_config()
         cfg["lineups"][0]["channels"].append(5)   # both lineups need p2

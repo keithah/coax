@@ -370,11 +370,29 @@ class _LineupWriter:
         finally:
             self.discard()
 
+    def stage_fragment(self, text, coax_id, *, programme):
+        """A failed local write invalidates this stage. Keep parsing for the other lineups."""
+        if self.damaged:
+            return
+        try:
+            if programme:
+                self.programmes.write(text)
+                self.programme_count += 1
+                self.covered.add(coax_id)
+            else:
+                self.channels.write(text)
+                self.channel_count += 1
+                self.listed.add(coax_id)
+        except OSError:
+            self.damaged = True
+
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
         A copy failure midway (disk full) truncates both fragments back to the pre-absorb
         positions before re-raising: a partial fragment must never reach finish()."""
         try:
+            if stage.damaged:
+                raise OSError("incomplete guide fragment")
             stage.channels.close()
             stage.programmes.close()
             with self._append():
@@ -508,18 +526,14 @@ def parse_source(stream, wanted, route, sink=None):
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "id")
                     for writer in route.get((xid, coax_id), ()):
-                        writer.channels.write(text)
-                        writer.channel_count += 1
-                        writer.listed.add(coax_id)
+                        writer.stage_fragment(text, coax_id, programme=False)
         elif elem.tag == "programme":
             xid = elem.get("channel") or ""
             if xid in wanted:
                 for coax_id in wanted[xid]:
                     text = _serialize(elem, coax_id, "channel")
                     for writer in route.get((xid, coax_id), ()):
-                        writer.programmes.write(text)
-                        writer.programme_count += 1
-                        writer.covered.add(coax_id)
+                        writer.stage_fragment(text, coax_id, programme=True)
         # Free the element and drop it from the root so memory stays bounded.
         elem.clear()
         if root is not None:
@@ -860,14 +874,14 @@ def stamp(ts):
     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
 
-def index_programme(p, coax_id, *, dvr_fill=False):
+def index_programme(p, xmltv_channel_id, *, dvr_fill=False):
     """Serialize one indexed programme. A DVR fill has Gracenote ids even without season numbers."""
     from app.guide import index
 
     attrs = {
         "start": stamp(p.start),
         "stop": stamp(p.stop),
-        "channel": coax_id,
+        "channel": xmltv_channel_id,
     }
     elem = ET.Element("programme", attrs)
 
