@@ -2907,8 +2907,11 @@ async function recoverCatalogLogo(st, span, img) {
   const row = span.closest("[data-k]");
   const stream = row && st.cat.items[row.dataset.idx];
   if (!stream || row.dataset.k !== refKey(stream)) return;
-  // A replacement failed. Keep initials now and try the original on the next redraw.
-  if (st.cat.recoveredLogos?.delete(stream) || img.dataset.retried) return;
+  // A null entry lets a redraw try the original without retrying a broken replacement.
+  if (st.cat.recoveredLogos?.has(stream)) {
+    st.cat.recoveredLogos.set(stream, null);
+    return;
+  }
   const call = localCall(stream);
   if (!call) return;
   const matches = await stationLogos(st, stream.provider, call);
@@ -2919,7 +2922,6 @@ async function recoverCatalogLogo(st, span, img) {
   const [src] = logos;
   // Keep the replacement across selection redraws, but forget it when the catalog reloads.
   (st.cat.recoveredLogos ??= new WeakMap()).set(stream, src);
-  img.dataset.retried = "1";
   img.src = src;
   span.replaceChildren(img);
 }
