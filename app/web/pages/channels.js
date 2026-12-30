@@ -2893,7 +2893,11 @@ function stationLogos(st, provider, call) {
     if (page.total > page.items.length) return [];
     return page.items.filter(item => item.provider === provider && /^https?:\/\//i.test(item.logo) &&
       /^\d*([KW][A-Z]{3})\.us$/i.exec(item.tvg_id || "")?.[1].toUpperCase() === call);
-  }).catch(() => []);
+  }).catch(() => {
+    // Keep initials for this render. A later image failure can try again.
+    cache.delete(key);
+    return [];
+  });
   cache.set(key, lookup);
   catalogLogoQueue = lookup;
   return lookup;

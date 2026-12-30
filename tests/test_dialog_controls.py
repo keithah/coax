@@ -91,6 +91,31 @@ assert.equal(await fail(2, "a", "WXYZ"), "https://img.example/a");
 assert.equal(requests.length, 3);
 """)
 
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_failed_station_lookup_can_retry_but_partial_matches_are_unsafe(self):
+        run_page(self, "channels", """
+const normalizePage = page => page;
+const requests = [];
+const api = {streams: async ({provider, q}) => {
+    requests.push(q);
+    if (requests.length === 1) throw new Error("busy");
+    return {items: [{provider, tvg_id: q+".us", logo: "https://img.example/"+q}],
+            total: q === "KABC" ? 2 : 1};
+}};
+S = freshState();
+S.cat.open = true;
+S.cat.items = ["KXYZ", "WXYZ", "KABC"].map(call => ({provider: "a", name: "IND-"+call}));
+const lookup = call => stationLogos(S, "a", call);
+const [failed, same, next] = await Promise.all([lookup("KXYZ"), lookup("KXYZ"), lookup("WXYZ")]);
+assert.deepEqual(failed, []);
+assert.deepEqual(same, []);
+assert.equal(next[0].logo, "https://img.example/WXYZ");
+assert.deepEqual(requests, ["KXYZ", "WXYZ"]);
+assert.deepEqual(await lookup("KABC"), []);
+assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
+assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
+""")
+
     def test_provider_line_labels(self):
         source = (PAGES / "providers.js").read_text()
         lines = source.split("const drawLines = () => {")[1].split("syncType();")[0]
