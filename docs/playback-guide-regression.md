@@ -12,7 +12,7 @@ Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hu
 
 When another Add or Sync replaces a lineup’s baseline during a sync pass, the pass reloads the current configuration before processing that lineup. Ordinary edits schedule a later pass. Pending guide refreshes stay on the list until they succeed.
 
-The Guide uses the DVR’s Gracenote season and episode numbers when matching airings. If the provider and DVR disagree about an episode, the Guide can show separate entries even for the same title and start time. Missing episode numbers alone do not split an airing.
+The XMLTV export includes season and episode numbers from Gracenote. Guide grouping ignores the DVR’s numbering because providers can split seasons differently. Conflicting episode numbers from two provider listings still keep their entries separate.
 
 A provider can also declare a station but supply no programmes. The final XMLTV fill checks the current DVR index for Gracenote airings of the same station. Existing programmes win.
 

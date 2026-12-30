@@ -560,6 +560,12 @@ def _carrier(position, row):
     return row.station, row.channel_key, row.countries, None if row.station or row.channel_key is not None else position
 
 
+def _episode_for_match(hit):
+    # DVR numbering is for XMLTV export. It may use different season splits from provider listings.
+    source, program = hit
+    return "" if source == dvrguide.SOURCE else program.episode
+
+
 class _Entry:
     """Programs that are one airing. Those that name an episode or a game start within START_SLACK of each other, or all
     of them in an entry where none does. Every other one starts within START_SLACK of one that does."""
@@ -597,8 +603,9 @@ class _Entry:
             self.said.setdefault(program.program_id or program.subtitle, set()).add(program.subtitle)
         if program.program_id:
             self.ids.setdefault(program.program_id, set()).update([program.subtitle] * match.says(program.subtitle))
-        if program.episode:
-            self.episodes.add(program.episode)
+        episode = _episode_for_match(hit)
+        if episode:
+            self.episodes.add(episode)
         named = match.names(program.subtitle)
         self.named = self.named or named
         if named or not self.named:
@@ -658,9 +665,11 @@ class _Keys:
     """A program by what finds it: {key: member} for what it says, and the same for each carrier. Two members that are
     the same airing have a key in common, so only members under one key are compared."""
 
-    def __init__(self, program, carriers):
+    def __init__(self, hit, carriers):
+        program, episode = hit[1], _episode_for_match(hit)
+
         def member(*place):
-            return _Member(program.start, program.title, program.subtitle, program.program_id, *place, program.episode)
+            return _Member(program.start, program.title, program.subtitle, program.program_id, *place, episode)
 
         self.text, self.places = {}, {}
         title, subtitle = match._plain(program.title), match._plain(program.subtitle)
@@ -733,7 +742,7 @@ class _Airings:
 
     def _keys(self, hit):
         if hit not in self._made:
-            self._made[hit] = _Keys(hit[1], self._carriers(hit))
+            self._made[hit] = _Keys(hit, self._carriers(hit))
         return self._made[hit]
 
     def _gracenote(self, hit):

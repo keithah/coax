@@ -1501,15 +1501,15 @@ class AiringsTest(GuideCase):
                 for key in entry[hit] if games or all_ else ():
                     self.assertEqual(through(hit, key, games or every(hit)), bool(games), (hit, key))
 
-    def test_dvr_episode_numbers_distinguish_same_title_on_one_station(self):
+    def test_dvr_episode_numbering_does_not_split_one_provider_airing(self):
         rows = [browse.Row(key="d:A/1", kind="dvr", name="DVR", source="dvr", channel="A/1", station="1"),
                 browse.Row(key="s:p1/2", kind="stream", name="Provider", source="xmltv-p1", channel="c", station="1")]
         airing = index.Program("A/1", NOW, NOW + HOUR, "Cold Case", "", "", "", "EP123", "1.4")
-        for number, count in (("1.5", 2), ("2.4", 2), ("1.4", 1), (".4", 1), ("", 1)):
+        for number in ("1.5", "2.4", "1.4", ".4", ""):
             other = airing._replace(channel="c", program_id="", episode=number)
             for order in itertools.permutations([("dvr", airing), ("xmltv-p1", other)]):
                 with self.subTest(episode=number, first=order[0][0]):
-                    self.assertEqual(len(self.placed(rows, list(order))), count)
+                    self.assertEqual(len(self.placed(rows, list(order))), 1)
 
     def test_episode_numbers_keep_two_episodes_apart(self):
         """One title on one station with no subtitle: two feeds' different episode numbers are two entries, in any
