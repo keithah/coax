@@ -102,7 +102,7 @@ function onClick(e) {
   else if (d.retryfocus && st.focus?.error && !st.focus.refreshing) return loadFocus(st.focus);
   else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport);
   else if (d.retryday && st.error && !st.error.pending) return loadDay(st.error.date, st.error.sport);
-  else if (d.retrysearch && st.found?.error) return search(st.q);
+  else if (d.retrysearch && st.found?.error) return search(st.q, st.found.refresh);
   else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
 }
 
@@ -116,10 +116,12 @@ function keepFocus(el, redraw) {
   // Favorites and other leagues can contain the same controls. Prefer the original path.
   const row = id && el.querySelector(`.sp-node[data-id="${CSS.escape(id)}"]`);
   const scope = row || el;
-  // A successful retry replaces its button with results. Stay on that row's disclosure.
+  // A successful retry replaces its button with results. Stay near those results.
   const target = scope.querySelector(twin)
     || (a.dataset?.retryfill && scope.querySelector(`[data-toggle="${CSS.escape(a.dataset.retryfill)}"]`))
     || (a.dataset?.retryfocus && el.querySelector('.sp-thead [data-tab="browse"]'))
+    || (a.dataset?.retryday && (el.querySelector('[data-date][aria-pressed="true"]') || el.querySelector('[data-tab="schedule"]')))
+    || (a.dataset?.retrysearch && root?.querySelector("#spQ"))
     || (a.dataset?.retrybrowse && el.querySelector('[data-sport][aria-current="true"]'));
   target?.focus({ preventScroll: true });
 }
@@ -164,8 +166,13 @@ async function loadDay(date, sport, refresh = false) {
     if (!refresh) st.sport = day.sport;
     st.counter = day.counter || st.counter;
     st.status = day.status || st.status;   // the index's last refresh and any source that failed
+    st.error = null;
+  } else {
+    // A missed pick leaves the old day usable unless a settings refresh already failed.
+    const stale = refresh || !!st.error?.stale;
+    if (st.view === "schedule" && st.day) st.sport = st.day.sport;
+    st.error = { date, sport, stale, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
   }
-  st.error = day ? null : { date, sport, message: st.day ? refreshError("the schedule", error) : error || "Could not load the schedule." };
   draw();
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
@@ -249,13 +256,15 @@ async function loadFocus({ kind, key, data: previous = null, error: failed }) {
 }
 
 // Teams and leagues are searched on the server; only the newest answer is drawn.
-export async function search(text) {
+export async function search(text, refresh = false) {
   const visit = visitSeq, n = ++asks;
   if (st.q !== text || st.found?.error) st.found = null;
   st.q = text;
   let ans = null;
   if (text) {
-    try { ans = await api.sportsSearch(text, st.offseason); } catch (e) { ans = { error: refreshError("search results", e.message) }; }
+    try { ans = await api.sportsSearch(text, st.offseason); } catch (e) {
+      ans = { refresh, error: refresh ? refreshError("search results", e.message) : `Could not load search results. ${e.message || ""}`.trim() };
+    }
     if (visit !== visitSeq || n !== asks) return;
   }
   st.found = ans;
@@ -519,7 +528,7 @@ async function reload() {
   }
   await Promise.all([
     day ? loadDay(st.picking || day.date, st.view === "schedule" ? st.sport : day.sport, true) : null,
-    st.q ? search(st.q) : null,
+    st.q ? search(st.q, true) : null,
     st.focus ? loadFocus(st.focus) : null,
     st.view === "browse" ? loadBrowse(st.sport, true) : null,
   ]);
@@ -628,7 +637,7 @@ export function sportsListHtml(sports, current) {
 }
 
 // Only a failed read makes settings unreliable. A normal refresh leaves switches usable.
-const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseError : st.error;
+const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseError : st.error?.stale;
 const lockAttr = () => settingsStale() ? ' disabled aria-disabled="true"' : "";
 
 // The Add to guide switch of a league or a team.

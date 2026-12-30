@@ -699,6 +699,45 @@ const fresh = modal.body.innerHTML.includes('checked data-guide="league"');
 return [before, enabled(), fresh, await modal.change(flip("team", "t:lee", true))];""")
         self.assertEqual(got, [True] * 4)
 
+    def test_failed_picks_keep_the_old_schedule_usable_and_retry_the_requested_sport(self):
+        got = self.run_js("""
+await pickDay();
+const old = st.day;
+await pickSport("Cricket");
+const retry = { dataset: { retryday: "1" }, closest: q => q === "button" ? retry : null };
+await onClick({target: retry});
+const html = bodyHtml();
+const checks = [st.day === old && st.sport === old.sport, asked.at(-1).endsWith("sport=Cricket"),
+  html.includes("Could not load the schedule. Not found") && !html.includes("Saved settings") && !settingsStale()];
+await pickDay("2026-12-08");
+await search("unknown");
+checks.push(!settingsStale() && !bodyHtml().includes("Saved settings") && bodyHtml().includes("Could not load search results. Not found"));
+await search("");
+const read = api.sportsDay;
+api.sportsDay = async () => { throw Error("offline"); };
+await reload();
+await pickDay("2026-12-09");
+checks.push(!!settingsStale() && bodyHtml().includes("Saved settings"));
+api.sportsDay = read;
+await onClick({target: retry});
+return [...checks, !settingsStale() && st.day.date === "2026-12-09"];""")
+        self.assertEqual(got, [True] * 6)
+
+    def test_successful_retry_focus_targets(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+root = { querySelector: q => q === "#spQ" ? target("search") : null };
+for (const [kind, selector] of [["day", '[data-date][aria-pressed="true"]'], ["day", '[data-tab="schedule"]'],
+    ["focus", '.sp-thead [data-tab="browse"]'], ["browse", '[data-sport][aria-current="true"]'], ["search", null]]) {
+  const key = "retry" + kind;
+  document.activeElement = { dataset: { [key]: "1" }, attributes: [{ name: "data-" + key, value: "1" }] };
+  keepFocus({ contains: () => true, querySelector: q => q === selector ? target(kind) : null }, () => {});
+}
+return focused;""")
+        self.assertEqual(got, ["day", "day", "focus", "browse", "search"])
+
     def test_failed_settings_refresh_warns_and_retries_only_the_failed_view(self):
         got = self.run_js("""
 ROUTES["GET /api/sports/search?q=efl"] = { teams: [{ key: "t:other", name: "EFL United" }] };
@@ -713,14 +752,16 @@ for (const [which, method] of [["day", "sportsDay"], ["search", "sportsSearch"],
   checks.push(html.includes("Could not refresh") && html.includes("&lt;offline&gt;") && html.includes("data-retry" + which));
   checks.push(which === "search" ? !html.includes('data-team="t:other"') :
     html.includes('disabled aria-disabled="true"') && html.includes('data-team="t:other"'));
-  api[method] = read;
   const button = { dataset: { ["retry" + which]: "1" }, closest: q => q === "button" ? button : null };
+  await onClick({target: button});
+  checks.push(bodyHtml().includes("Saved settings may be out of date."));
+  api[method] = read;
   const before = asked.length;
   await Promise.all([onClick({target: button}), onClick({target: button})]);
   checks.push(asked.length === before + 1 && !bodyHtml().includes("offline") && !settingsStale());
 }
 return checks;""")
-        self.assertEqual(got, [True] * 9)
+        self.assertEqual(got, [True] * 12)
 
     def test_browse_failure_retry_and_navigation(self):
         got = self.run_js("""
