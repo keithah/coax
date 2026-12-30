@@ -641,6 +641,7 @@ class RefreshTests(XmltvTestBase):
                 self.assertFalse(summary["lineups"]["main"]["ok"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertNotIn("private", str(logs.output))
+                self.assertIn("app.guide.xmltv.", str(logs.output))
                 self.assertTrue(any(os.strerror(errno.ENOSPC) in line and "main" in line for line in logs.output))
                 with open(path, "rb") as previous:
                     self.assertEqual(previous.read(), before)
@@ -713,19 +714,62 @@ class RefreshTests(XmltvTestBase):
                 self.assertEqual("p1: no element found" in message, broken)
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
 
+    def test_provider_file_failures_name_the_operation_but_never_the_file(self):
+        cfg = make_config()
+        cfg["providers"] = cfg["providers"][:1]
+        cfg["lineups"] = cfg["lineups"][:1]
+        for target, operation in (("tempfile.mkstemp", "create the XMLTV download file"),
+                                  ("open_source", "read the XMLTV download"),
+                                  ("_write_json_atomic", "save the XMLTV channel list")):
+            failure = OSError(errno.EACCES, "private", "/private/file")
+            with (self.subTest(target=target), mock.patch("app.guide.xmltv." + target, side_effect=failure),
+                  self.assertLogs(xmltv.log) as logs):
+                result, _ = self.run_refresh(self.default_mapping(), cfg)
+                self.assertIn(operation, result["lineups"]["main"]["error"])
+                self.assertIn(os.strerror(errno.EACCES), result["providers"]["p1"]["error"])
+                self.assertNotIn("private", str((result, logs.output)))
+                self.assertNotIn("kept the previous", str((result, logs.output)))
+                self.assertEqual(self.leftovers(), [])
+
+    def test_copy_and_missing_source_failures_are_both_reported(self):
+        cfg = make_config()
+        cfg["channels"][0]["guide"]["xmltv_provider"] = "removed"
+        cfg["lineups"][1]["channels"].append(2)
+        absorb = xmltv._LineupWriter.absorb
+
+        def copy(writer, stage):
+            if writer.lineup_id == "main":
+                with mock.patch.object(writer.programmes, "write", side_effect=OSError(errno.ENOSPC, "private")):
+                    return absorb(writer, stage)
+            return absorb(writer, stage)
+
+        with mock.patch.object(xmltv._LineupWriter, "absorb", copy), self.assertLogs(xmltv.log) as logs:
+            result, _ = self.run_refresh(self.default_mapping(), cfg)
+        reason = result["lineups"]["main"]["error"]
+        self.assertIn("copy p1", reason)
+        self.assertIn("removed: not configured", reason)
+        self.assertIn(reason, str(logs.output))
+        self.assertTrue(result["lineups"]["uk"]["ok"])
+        self.assertEqual(self.leftovers(), [])
+
     def test_provider_errors_reach_the_lineup_without_private_paths_or_xml(self):
         import requests
         response = requests.Response()
         response.status_code = 503
-        corrupt = bytearray(gzip.compress(b"<tv/>"))
+        compressed = gzip.compress(b"<tv/>")
+        corrupt = bytearray(compressed)
         corrupt[-8] ^= 1  # corrupt the CRC
         for failure, reason in ((OSError(errno.ENOSPC, "private", "/private/path"), os.strerror(errno.ENOSPC)),
                                 (requests.HTTPError("private", response=response), "HTTP 503"),
                                 (bytes(corrupt), "invalid or truncated compressed XMLTV guide"),
+                                (compressed[:-5], "invalid or truncated compressed XMLTV guide"),
+                                (compressed[:10] + b"\x07", "invalid or truncated compressed XMLTV guide"),
                                 (b"<tv>\n<private></tv>", "mismatched tag at line 2")):
             with self.subTest(reason=reason), self.assertLogs(xmltv.log) as logs:
                 summary, _ = self.run_refresh(self.default_mapping() | {"http://p1.test/xmltv": failure})
                 self.assertIn(reason, summary["providers"]["p1"]["error"])
+                if isinstance(failure, OSError) and failure.errno == errno.ENOSPC:
+                    self.assertIn("write the XMLTV download", summary["providers"]["p1"]["error"])
                 self.assertIn(reason, summary["lineups"]["main"]["error"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertNotIn("private", str((summary, logs.output)))
