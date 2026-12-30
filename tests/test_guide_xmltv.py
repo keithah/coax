@@ -298,6 +298,26 @@ class RefreshTests(XmltvTestBase):
         cfg["channels_dvr"]["url"] = "http://other.test"
         self.assertEqual(titles(empty), [])
 
+    def test_dvr_fill_respects_exclusions_before_reading_the_index(self):
+        from app.guide import index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        ch = cfg["channels"][3]
+        writer = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(writer.discard)
+        writer.listed.add(ch["id"])
+        for reason in ("disabled", "excluded", "event", "no station", "xmltv", "covered"):
+            with self.subTest(reason=reason), mock.patch.object(index, "open_reader") as read:
+                ch["enabled"] = reason != "disabled"
+                ch["guide"] = {"mode": "xmltv" if reason == "xmltv" else "gracenote",
+                               "station_id": "" if reason == "no station" else "50000"}
+                writer.tv_excluded = {str(ch["id"])} if reason == "excluded" else set()
+                writer.covered = {ch["id"]} if reason == "covered" else set()
+                with mock.patch.object(xmltv, "_is_event_channel", return_value=reason == "event"):
+                    xmltv._fill_empty_stations(cfg, {"main": writer})
+                read.assert_not_called()
+                self.assertEqual(writer.programme_count, 0)
+
     def test_dvr_fill_rolls_back_partial_station_without_losing_earlier_programmes(self):
         from app.guide import dvrguide, index
         cfg = make_config()
