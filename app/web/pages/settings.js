@@ -1026,6 +1026,12 @@ function drawRail() {
 }
 
 function render() {
+  // Egress edits redraw Settings. Keep the DVR controls, including the native file picker
+  // and unsaved client fields, only for the same destination and access level.
+  const keepDvr = dvrAdminStarted && dvrAdminFor === dvrAdminDest()
+    && can("admin") === !!root.querySelector("[data-backup-actions]");
+  const cards = keepDvr ? [...root.querySelectorAll("section[data-dvradmin]")] : [];
+  const focused = document.activeElement;
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. Who has to sign in is set in Access.</p></div></div>
   <div class="set-layout">
@@ -1184,7 +1190,9 @@ function render() {
   </div>
   </div>
   <div id="saveSlot"></div>`;
+  for (const card of cards) root.querySelector("#" + card.id)?.replaceWith(card);
   showTab();
+  if (cards.some((card) => card.contains(focused))) focused.focus({ preventScroll: true });
   drawRail();
   drawGuide();
   if (tab === "guide" || tab === "outputs") loadGuide();   // read only when a section that shows it is open

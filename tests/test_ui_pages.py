@@ -2032,6 +2032,20 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
 })();""")
         self.assertEqual(got, [True, True, False, False])
 
+    def test_pending_dvr_action_is_scoped_to_the_server_client_and_target(self):
+        got = run(self._dvr_admin_page() + """
+const key = (cid, name, action) => dvrActionKey({
+  dataset: {dvract: "rename", name, action},
+  closest: () => ({dataset: {dvrclienteditor: cid}})
+});
+dvrPending.add(key("a"));
+const pending = (...args) => dvrPending.has(key(...args));
+const states = [pending("a"), pending("b"), pending("a", "backup.zip"), pending("a", "", "scan")];
+cfg.channels_dvr.url = "http://dvr-b:8089";
+states.push(pending("a"));
+console.log(JSON.stringify(states));""")
+        self.assertEqual(got, [True, False, False, False, False])
+
     def test_disconnected_editor_returns_when_client_list_changes(self):
         got = run(self._dvr_admin_page() + """
 (async () => {

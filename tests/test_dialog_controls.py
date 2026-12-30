@@ -199,6 +199,38 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page.locator(f'[data-dvract="backup-{action}"]:not([aria-disabled])').wait_for()
                     self.assertEqual(len(pending), 1)
                     self.assert_focused(button)
+                    if action == "upload":
+                        picker = page.locator('[data-dvrf="file"]')
+                        self.assertEqual(picker.evaluate("el => el.files[0]?.name"), "chosen.zip")
+                        page.evaluate("document.body.dataset.role = 'manager'")
+                        page.evaluate("""async () => (await import('/pages/settings.js')).redrawSettings()""")
+                        self.assertEqual(picker.count(), 0)
+
+    def test_dvr_pending_rename_keeps_later_edits_and_only_blocks_its_client(self):
+        with chromium() as browser:
+            clients = [{"id": name, "hostname": name, "connected": True} for name in ("a", "b")]
+            page, _ = self.dvr_outputs(browser, clients=lambda: {"clients": clients})
+            pending = []
+            page.route("**/api/dvr/clients/rename?*", lambda route: pending.append(route))
+            page.locator('[data-dvrclient="a"]').press("Enter")
+            page.locator('[data-dvrf="key"]').wait_for()
+            alias = page.locator('[data-dvrf="alias"]')
+            alias.fill("Sent")
+            rename = page.locator('[data-dvract="rename"]')
+            with page.expect_request("**/api/dvr/clients/rename?*"):
+                rename.press("Enter")
+            alias.fill("Later edit")
+            alias.evaluate("el => el.setSelectionRange(1, 3)")
+            page.evaluate("""async () => (await import('/pages/settings.js')).redrawSettings()""")
+            self.assert_focused(alias)
+            self.assertEqual(alias.evaluate("el => [el.value, el.selectionStart, el.selectionEnd]"),
+                             ["Later edit", 1, 3])
+            self.assertEqual(rename.get_attribute("aria-disabled"), "true")
+            page.locator('[data-dvrclient="b"]').press("Enter")
+            page.locator('[data-dvrclienteditor="b"] [data-dvrf="key"]').wait_for()
+            self.assertIsNone(rename.get_attribute("aria-disabled"))
+            pending[0].fulfill(json={})
+            page.get_by_text("Client renamed", exact=True).wait_for()
 
     def test_dvr_restore_closes_the_editor_and_focuses_client_refresh(self):
         with chromium() as browser:
