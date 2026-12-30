@@ -347,7 +347,7 @@ class _LineupWriter:
         snapshot — and churn one more rebuild and provisioning out of a refresh that changed nothing.
         """
         if self.damaged:
-            raise OSError("could not recover the partial DVR guide write")
+            raise OSError("could not recover the partial guide write")
         self.channels.close()
         self.programmes.close()
         folder = os.path.dirname(final_path)
@@ -408,6 +408,34 @@ class _LineupWriter:
         self.programmes.truncate(ppos)
         if not was_listed:
             self.listed.discard(coax_id)
+
+    def fill_channel(self, coax_id, ch, lines, source):
+        """Write one optional schedule. A failed rollback disqualifies only this lineup."""
+        if self.damaged:
+            return False
+        was_listed = coax_id in self.listed
+        mark = None
+        try:
+            mark = self.checkpoint()
+            if not was_listed:
+                _add_channel(self, coax_id, ch)
+            for line in lines:
+                self.programmes.write(line)
+                self.programme_count += 1
+        except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
+            # Both tell and seek can flush buffered output on a full disk.
+            # Never publish a fragment unless we know the previous contents survived.
+            self.damaged = True
+            if mark is not None:
+                try:
+                    self.rollback(mark, coax_id, was_listed)
+                    self.damaged = False
+                except (OSError, ValueError):
+                    pass
+            log.warning("%s listings not added for channel %s: %s", source, coax_id, type(exc).__name__)
+            return False
+        self.covered.add(coax_id)
+        return True
 
     def discard(self):
         for f in (self.channels, self.programmes):
@@ -753,17 +781,7 @@ def _add_zap2it(config, writers):
                     continue
                 if not lines:
                     continue
-                mark = writer.checkpoint()
-                was_listed = coax_id in writer.listed
-                try:
-                    _add_channel(writer, coax_id, ch)
-                    writer.programmes.write("".join(lines))
-                except Exception as e:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
-                    writer.rollback(mark, coax_id, was_listed)
-                    log.warning("zap2it listings of %s not added: %s", ch.get("name"), type(e).__name__)
-                    continue
-                writer.programme_count += len(lines)
-                writer.covered.add(coax_id)
+                writer.fill_channel(coax_id, ch, lines, "zap2it")
     except Exception as e:  # noqa: BLE001
         log.warning("zap2it guide not added: %s", type(e).__name__)
 
@@ -814,17 +832,8 @@ def _add_plex(config, writers):
             for coax_id, ch, writer in users:
                 if not programs:
                     continue
-                mark = writer.checkpoint()
-                was_listed = coax_id in writer.listed
-                try:
-                    _add_channel(writer, coax_id, ch)
-                    for p in programs:
-                        writer.programmes.write(_serialize(plexguide.programme_xml(key, p), coax_id, "channel"))
-                        writer.programme_count += 1
-                except Exception:
-                    writer.rollback(mark, coax_id, was_listed)   # whole or not at all, as for zap2it
-                    raise
-                writer.covered.add(coax_id)
+                lines = (_serialize(plexguide.programme_xml(key, p), coax_id, "channel") for p in programs)
+                writer.fill_channel(coax_id, ch, lines, "Plex")   # whole or not at all, as for zap2it
         if left:
             plexguide.fill_later({"id": plexguide.ENRICH}, list(wants), _plex_filled)
     except Exception as e:  # noqa: BLE001 - a bonus: never the reason a lineup is not written
@@ -899,7 +908,7 @@ def _fill_empty_stations(config, writers):
     """A guide may declare a station without giving any programs. Only fill those declarations.
     The DVR index keeps episode and movie ids only for Gracenote airings, so an XMLTV program
     sent to the DVR can never feed back into this file. Return missing stations by lineup,
-    or None if the lookup failed and the previous gaps should be kept."""
+    or None if the channel list could not be built and the previous gaps should be kept."""
     from app.guide import dvrguide
     try:
         channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
@@ -913,36 +922,21 @@ def _fill_empty_stations(config, writers):
                 station = str(g.get("station_id") or "").strip()
                 if station and g.get("mode") == "gracenote" and not _is_event_channel(config, ch):
                     wants.setdefault(station, []).append((cid, writer))
-        schedules = dvrguide.schedules_for_xmltv(config, wants)
+        try:
+            schedules = dvrguide.schedules_for_xmltv(config, wants)
+        except Exception as exc:  # noqa: BLE001 - every wanted station still needs a later fill
+            log.warning("DVR station lookup failed: %s", type(exc).__name__)
+            schedules = {}
         gaps = {}
         for station in wants.keys() - schedules.keys():
             for _, writer in wants[station]:
                 gaps.setdefault(writer.lineup_id, set()).add(station)
         for station, programs in schedules.items():
             for cid, writer in wants[station]:
-                if writer.damaged:
-                    continue
-                mark = None
-                try:
-                    mark = writer.checkpoint()
-                    for program in programs:
-                        elem = index_programme(program, f"coax-{cid}", dvr_fill=True)
-                        writer.programmes.write(_serialize(elem, cid, "channel"))
-                        writer.programme_count += 1
-                except Exception as exc:
-                    # Both tell and seek can flush buffered output on a full disk.
-                    # Never publish a fragment unless we know the previous contents survived.
-                    if mark is None:
-                        writer.damaged = True
-                    else:
-                        try:
-                            writer.rollback(mark, cid, True)
-                        except (OSError, ValueError):
-                            writer.damaged = True
+                lines = (_serialize(index_programme(p, f"coax-{cid}", dvr_fill=True), cid, "channel")
+                         for p in programs)
+                if not writer.fill_channel(cid, channels[str(cid)], lines, "DVR"):
                     gaps.setdefault(writer.lineup_id, set()).add(station)
-                    log.warning("DVR listings not added for channel %s: %s", cid, type(exc).__name__)
-                    continue
-                writer.covered.add(cid)
         return gaps
     except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup
         log.warning("DVR listings not added: %s", type(exc).__name__)

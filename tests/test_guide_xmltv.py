@@ -396,7 +396,9 @@ class RefreshTests(XmltvTestBase):
         now = int(time.time())
         with mock.patch.object(dvrguide, "_fill_pending", None), \
                 mock.patch("app.providers.scheduler.request_guide") as ask:
-            self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
+            # The first lookup fails before either lineup has ever registered its empty station.
+            with mock.patch.object(dvrguide, "schedules_for_xmltv", side_effect=OSError("lookup failed")):
+                self.assertTrue(self.run_refresh(mapping, cfg)[0]["lineups"]["main"]["ok"])
             with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
                 out.channel("a", {"station": "50000", "enabled": True})
                 out.program("a", now, now + 900, "Show", program_id="EP123")
@@ -496,6 +498,52 @@ class RefreshTests(XmltvTestBase):
         self.assertFalse(os.path.exists(xmltv.guide_path("main")))
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
+
+    def test_bonus_fill_rollback_failure_is_local_to_its_lineup(self):
+        cfg = make_config()
+        cfg["channels"][3]["guide"]["plex_key"] = "bbc"
+        cfg["plex_guide"] = {"enabled": True}
+        cfg["lineups"][1]["channels"].append(4)
+        with mock.patch("app.guide.zap2it.lineups", return_value=["X1"]), \
+                mock.patch("app.guide.zap2it.listings", return_value={"50000": [{}]}), \
+                mock.patch("app.guide.zap2it.programme_xml", return_value=ET.Element("programme")), \
+                mock.patch("app.guide.plexjob.load", return_value={}), \
+                mock.patch("app.guide.plexguide.listings", return_value=({"bbc": [{}]}, [])), \
+                mock.patch("app.guide.plexguide.programme_xml", return_value=ET.Element("programme")):
+            for fill in (xmltv._add_zap2it, xmltv._add_plex):
+                with self.subTest(fill=fill.__name__):
+                    main = xmltv._LineupWriter(self.tmp.name, "main")
+                    uk = xmltv._LineupWriter(self.tmp.name, "uk")
+                    self.addCleanup(main.discard)
+                    self.addCleanup(uk.discard)
+                    with mock.patch.object(main.programmes, "write", side_effect=OSError("disk full")), \
+                            mock.patch.object(main.programmes, "truncate", side_effect=OSError("flush failed")), \
+                            self.assertLogs(xmltv.log, level="WARNING"):
+                        fill(cfg, {"main": main, "uk": uk})
+                    with self.assertRaises(OSError):
+                        main.finish(xmltv.guide_path("main"))
+                    self.assertEqual(uk.covered, {4})
+                    uk.finish(xmltv.guide_path("uk"))
+
+    def test_failed_close_of_discarded_writer_still_cleans_both_fragments(self):
+        main = xmltv._LineupWriter(self.tmp.name, "main")
+        uk = xmltv._LineupWriter(self.tmp.name, "uk")
+        self.addCleanup(main.discard)
+        self.addCleanup(uk.discard)
+        close = main.channels.close
+
+        def failed_flush():
+            close()
+            raise OSError("flush failed")
+
+        with mock.patch.object(main.channels, "close", side_effect=failed_flush), self.assertLogs(xmltv.log, "WARNING"):
+            main.discard()
+        self.assertTrue(main.programmes.closed)
+        self.assertFalse(os.path.exists(main.channels_path))
+        self.assertFalse(os.path.exists(main.programmes_path))
+        uk.finish(xmltv.guide_path("uk"))
+        self.assertEqual(ET.parse(xmltv.guide_path("uk")).getroot().tag, "tv")
+        self.assertEqual(self.leftovers(), [])
 
     def test_rollback_failure_preserves_old_guide_and_fills_other_lineup(self):
         from app.guide import dvrguide, index
