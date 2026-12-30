@@ -770,6 +770,21 @@ await onClick({target: retry});
 return [...checks, !settingsStale() && st.day.date === "2026-12-09"];""")
         self.assertEqual(got, [True] * 6)
 
+    def test_disabled_twin_focuses_the_views_retry_or_stays_in_the_game_panel(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+document.activeElement = { attributes: [{ name: "data-key", value: "x" }] };
+const body = { contains: () => true, querySelector: q => q === '[data-key="x"]'
+    ? { ...target("disabled"), disabled: true } : target(q) };
+for (st.view of ["schedule", "browse", "focus"]) keepFocus(body, () => {});
+keepFocus({ ...body, contains: () => false }, () => {});
+panel = { body, el: { querySelector: q => target(q) } };
+keepFocus(body, () => {});
+return focused;""")
+        self.assertEqual(got, ["[data-retryday]", "[data-retrybrowse]", "[data-retryfocus]", "[data-close]"])
+
     def test_successful_retry_focus_targets(self):
         got = self.run_js("""
 globalThis.CSS = { escape: String };

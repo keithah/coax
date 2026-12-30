@@ -117,12 +117,16 @@ function keepFocus(el, redraw) {
   const row = id && el.querySelector(`.sp-node[data-id="${CSS.escape(id)}"]`);
   const scope = row || el;
   // A successful retry replaces its button with results. Stay near those results.
-  const target = scope.querySelector(twin)
+  let target = scope.querySelector(twin)
     || (a.dataset?.retryfill && scope.querySelector(`[data-toggle="${CSS.escape(a.dataset.retryfill)}"]`))
     || (a.dataset?.retryfocus && el.querySelector('.sp-thead [data-tab="browse"]'))
     || (a.dataset?.retryday && (el.querySelector('[data-date][aria-pressed="true"]') || el.querySelector('[data-tab="schedule"]')))
     || (a.dataset?.retrysearch && root?.querySelector("#spQ"))
     || (a.dataset?.retrybrowse && el.querySelector('[data-sport][aria-current="true"]'));
+  if (target?.disabled) {
+    const retry = st.view === "schedule" ? "day" : st.view;
+    target = panel?.body === el ? panel.el.querySelector("[data-close]") : el.querySelector(`[data-retry${retry}]`);
+  }
   target?.focus({ preventScroll: true });
 }
 
