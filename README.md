@@ -1653,7 +1653,10 @@ and its row says so. *Standalone XMLTV sources* is on the same section.
 **Kodi, Jellyfin and Emby.** *For other players* in the Outputs section shows each lineup's M3U (the `/livetv` address), XMLTV and HDHomeRun
 addresses, and the Xtream Codes server address, each with a copy button. Kodi (IPTV Simple Client), Jellyfin and Emby (Live TV) read a playlist and a guide address; use the
 same lineup you use for Channels DVR. A channel shows programs in those players when its guide is an XMLTV id, or when
-FastChannels has programs for its station.
+FastChannels has programs for its station. If the XMLTV file lists a Gracenote channel but still has no programs for
+it after the other guide sources run, coax checks the saved Channels DVR guide for that exact station. It fills the
+empty listing with Gracenote episodes and movies that have individual program IDs. It never copies XMLTV programs
+back from the DVR.
 
 **IPTV apps (Xtream Codes).** Apps such as TiviMate, IPTVX and IPTV Smarters can add coax as an Xtream Codes
 server. On your home network and Tailscale the server address is coax's address (`http://<coax>:7780`), with any

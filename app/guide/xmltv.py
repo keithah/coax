@@ -673,9 +673,10 @@ def _refresh(config, sinks):
                 summary["lineups"][lineup_id] = {"ok": False, "error": str(e)}
                 continue
             written[lineup_id] = writer
-        # zap2it's and then Plex's fill come last, for what is still empty, and only for the lineups being written.
+        # Fill gaps only in lineups being written. The local DVR index is the last resort.
         _add_zap2it(config, written)
         _add_plex(config, written)
+        _fill_empty_stations(config, written)
         for lineup_id, writer in written.items():
             try:
                 writer.finish(guide_path(lineup_id))
@@ -815,6 +816,72 @@ def _add_plex(config, writers):
             plexguide.fill_later({"id": plexguide.ENRICH}, list(wants), _plex_filled)
     except Exception as e:  # noqa: BLE001 - a bonus: never the reason a lineup is not written
         log.warning("Plex guide not added: %s", type(e).__name__)
+
+
+def _dvr_programme(program):
+    def stamp(seconds):
+        return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(seconds))
+
+    elem = ET.Element("programme", start=stamp(program.start), stop=stamp(program.stop))
+    for tag, value in (("title", program.title), ("sub-title", program.subtitle), ("desc", program.desc)):
+        if value:
+            ET.SubElement(elem, tag).text = _xml_text(value)
+    for genre in program.genres.splitlines():
+        ET.SubElement(elem, "category").text = _xml_text(genre)
+    return elem
+
+
+def _fill_empty_stations(config, writers):
+    """A guide may declare a station without giving any programs. Only fill those declarations.
+    The DVR index keeps episode and movie ids only for Gracenote airings, so an XMLTV program
+    sent to the DVR can never feed back into this file."""
+    if not (config.get("channels_dvr") or {}).get("url"):
+        return
+    from app.guide import dvrguide, index
+    try:
+        channels = {str(ch["id"]): ch for ch in config.get("channels") or []}
+        wants = {}
+        for writer in writers.values():
+            for cid in sorted(writer.listed - writer.covered):
+                ch = channels.get(str(cid))
+                if not ch or not ch.get("enabled", True) or str(cid) in writer.tv_excluded:
+                    continue
+                g = ch.get("guide") or {}
+                station = str(g.get("station_id") or "").strip()
+                if station and g.get("mode") == "gracenote" and not _is_event_channel(config, ch):
+                    wants.setdefault(station, []).append((cid, writer))
+        if not wants:
+            return
+        reader = index.open_reader(dvrguide.SOURCE)
+        if reader is None:
+            return
+        with reader:
+            if not reader.origin or not dvrguide.is_of(reader.origin, config):
+                return
+            sources = {}
+            for key, data in reader.channels().items():
+                station = data.get("station")
+                if station in wants and data.get("enabled"):
+                    sources.setdefault(station, []).append(key)
+            now = int(time.time())
+            for station, keys in sources.items():
+                # The same station can be on several tuners. Use one schedule, never their union.
+                rows = reader.programs(keys, now, now + index.KEEP_AHEAD)
+                programs = max(([p for p in group if p.program_id] for group in rows.values()), key=len, default=[])
+                if not programs:
+                    continue
+                for cid, writer in wants[station]:
+                    mark = writer.checkpoint()
+                    try:
+                        for program in programs:
+                            writer.programmes.write(_serialize(_dvr_programme(program), cid, "channel"))
+                            writer.programme_count += 1
+                    except Exception:
+                        writer.rollback(mark, cid, True)
+                        raise
+                    writer.covered.add(cid)
+    except Exception as exc:  # noqa: BLE001 - this optional fill cannot hold up a lineup
+        log.warning("DVR listings not added: %s", type(exc).__name__)
 
 
 def _add_events(config, lineup_id, writer, event_guide=None):

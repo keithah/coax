@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import xml.etree.ElementTree as ET
 from unittest import mock
@@ -261,6 +262,34 @@ class RefreshTests(XmltvTestBase):
         config["providers"].append({"id": "fc", "name": "FastChannels", "type": "fastchannels",
                                     "xmltv_url": "http://fc.test/native.xml"})
         return config
+
+    def test_empty_station_uses_only_its_own_dvr_gracenote_airings(self):
+        from app.guide import dvrguide, index
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            for key, station in (("a", "50000"), ("b", "50000"), ("c", "50001")):
+                out.channel(key, {"station": station, "enabled": True, "name": "BBC One"})
+                out.program(key, now - 100, now + 900, "A & B" if key != "c" else "Other", program_id="EP123")
+                out.program(key, now + 900, now + 1800, "From XMLTV")
+            out.commit()
+        mapping = self.default_mapping()
+
+        def titles(body):
+            mapping["http://fc.test/native.xml"] = b"<tv>" + body + b"</tv>"
+            summary, _ = self.run_refresh(mapping, cfg)
+            self.assertTrue(summary["lineups"]["main"]["ok"], summary)
+            root = ET.parse(xmltv.guide_path("main"))
+            return [p.findtext("title") for p in root.findall("programme[@channel='coax-4']")]
+
+        empty = b'<channel id="fubo.7"><display-name>BBC One</display-name></channel>'
+        self.assertEqual(titles(empty), ["A & B"])
+        self.assertEqual(titles(empty + b'<programme channel="fubo.7"><title>Own</title></programme>'), ["Own"])
+        self.assertEqual(titles(b'<channel id="other"/>'), [])
+        cfg["channels_dvr"]["url"] = "http://other.test"
+        self.assertEqual(titles(empty), [])
 
     def test_fastchannels_answer_that_is_not_xml_does_not_hold_lineups_back(self):
         """A FastChannels guide answering 200 with an empty, plain-text or JSON body wrote nothing into any lineup: the
