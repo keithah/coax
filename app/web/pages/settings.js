@@ -255,6 +255,10 @@ function dvrAdminHead(title, desc, what) {
 }
 function dvrAdminBackupsHtml(data, error) {
   const head = dvrAdminHead("Channels DVR backups", "The backups Channels DVR keeps of its library and settings, as the DVR lists them. An admin can make one, download, delete or restore one, or restore from a file. A restore restarts Channels DVR.", "backups");
+  const actions = can("admin") ? `<div data-backup-actions${data && !error ? "" : " hidden"} class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-sm btn-primary" data-dvract="backup-create">Back up now</button><input type="file" class="input" data-dvrf="file" accept=".zip" aria-label="Backup file to restore" style="flex:1 1 180px;min-width:0;max-width:100%"><button type="button" class="btn btn-sm" data-dvract="backup-upload">Restore from file</button></div>` : "";
+  return `${head}<div class="card-body stack" style="gap:10px"><div data-backup-list class="stack" style="gap:10px">${dvrBackupListHtml(data, error)}</div>${actions}</div>`;
+}
+function dvrBackupListHtml(data, error) {
   const admin = can("admin");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Backups", error);
@@ -268,10 +272,9 @@ function dvrAdminBackupsHtml(data, error) {
       return `<tr><td style="min-width:5em;overflow-wrap:anywhere">${esc(name || "—")}</td><td style="min-width:5em;overflow-wrap:anywhere">${esc(dvrAdminField(b, "time", "Time") || "—")}</td><td><div class="row row-wrap" style="gap:6px 10px">${download}${writes}</div></td></tr>`;
     }).join("");
     body = `<p class="small" style="margin:0">Last backup: <strong>${last ? esc(last) : "not reported"}</strong></p>`
-      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`)
-      + (admin ? `<div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-sm btn-primary" data-dvract="backup-create">Back up now</button><input type="file" class="input" data-dvrf="file" accept=".zip" aria-label="Backup file to restore" style="flex:1 1 180px;min-width:0;max-width:100%"><button type="button" class="btn btn-sm" data-dvract="backup-upload">Restore from file</button></div>` : "");
+      + (rows ? `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Time</th><th>Actions</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="faint small" style="margin:0">No backups listed.</p>`);
   }
-  return `${head}<div class="card-body stack" style="gap:10px">${body}</div>`;
+  return body;
 }
 function dvrAdminFramesLine(frames) {
   if (frames == null) return "not read yet";
@@ -471,20 +474,16 @@ function dvrAdminEditorCurrent(c) {
   if (!cid || cid !== dvrAdminOpenCid) return "";
   return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
 }
-function replaceDvrSection(el, html) {
+function replaceDvrSection(el, html, section = el) {
   // The user may have moved on since pressing Refresh. Capture focus at each redraw.
   const active = el.querySelector(":focus");
-  const file = el.querySelector('[data-dvrf="file"]');
   el.innerHTML = html;
-  if (file?.files?.length) el.querySelector('[data-dvrf="file"]')?.replaceWith(file);
   // Client rows and editor fields have their own restoration after the disclosure opens.
   if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
   let next;
   if (active.matches("[data-dvrclientq]")) {
     next = el.querySelector("[data-dvrclientq]");
     if (next) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
-  } else if (active === file) {
-    next = el.querySelector('[data-dvrf="file"]');
   } else if (active.matches("[data-dvract]")) {
     next = [...el.querySelectorAll("[data-dvract]")].find((button) =>
       ["dvract", "action", "name"].every((key) => button.dataset[key] === active.dataset[key]));
@@ -493,11 +492,24 @@ function replaceDvrSection(el, html) {
   } else if (active.matches("summary")) {
     next = el.querySelector("summary");
   }
-  (next || el.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
+  (next || section.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
 }
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
-  if (el) replaceDvrSection(el, dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError));
+  if (!el) return;
+  // Keep the native file input mounted, even while its chooser is open or a read fails.
+  const list = el.querySelector("[data-backup-list]");
+  const actions = el.querySelector("[data-backup-actions]");
+  if (!dvrAdminBackups || !list || !!actions !== can("admin")) {
+    replaceDvrSection(el, dvrAdminBackupsHtml(dvrAdminBackups, dvrAdminBackupsError));
+    return;
+  }
+  replaceDvrSection(list, dvrBackupListHtml(dvrAdminBackups, dvrAdminBackupsError), el);
+  if (actions) {
+    const hide = !dvrAdminBackups || !!dvrAdminBackupsError;
+    if (hide && actions.contains(document.activeElement)) el.querySelector("[data-dvradmin-refresh]").focus();
+    actions.hidden = hide;
+  }
 }
 function drawDvrAdminMaintenance() {
   const el = $("#dvrAdminMaintenance", root);
@@ -518,7 +530,7 @@ function replaceDvrClients(el, html) {
   if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
-    row?.focus({ preventScroll: true });
+    (row || el.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
   }
 }
 function drawDvrAdminClients() {
@@ -572,7 +584,10 @@ function redrawDvrEditor(draw) {
   draw();
   const after = editor();
   dvrAdminDraft = cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
-  if (after?.dataset.dvrclienteditor !== cid) return;
+  if (after?.dataset.dvrclienteditor !== cid) {
+    if (focus) root?.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
+    return;
+  }
   for (const el of fields(after)) {
     if (edits.has(key(el))) {
       const [edited, value] = edits.get(key(el));

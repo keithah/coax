@@ -1893,7 +1893,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                       + re.search(r"^export const NAVIGATION_ITEMS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1)
                       + re.search(r"^export const CHANNEL_COLLECTIONS_KEY.*?\n", catalog, re.M).group(0).replace("export const", "const", 1))
         names = ["redrawDvrEditor", "resetDvrAdmin", "dvrAdminDest", "plural", "dvrAdminMissingIds", "dvrAdminClientWritesHtml", "dvrAdminRestored", "loadDvrAdmin", "dvrAdminErrorHtml", "dvrAdminField", "dvrAdminText", "dvrAdminItems",
-                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
+                 "dvrAdminHead", "dvrAdminBackupsHtml", "dvrBackupListHtml", "dvrAdminFramesLine", "dvrAdminMaintenanceHtml",
                  "dvrAdminTrashHtml", "dvrAdminClientId", "dvrAdminClientName", "dvrAdminClientSeen",
                  "dvrAdminClientMatches", "dvrAdminClientRowHtml", "dvrAdminClientsListHtml", "dvrAdminValueText",
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",

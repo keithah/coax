@@ -199,6 +199,66 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     self.assertTrue(action.evaluate("el => el === document.activeElement"))
                     page.close()
 
+    def test_dvr_refresh_failure_and_retry_keep_a_safe_focus_target(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(6000)
+            page.route("**/*", fixture)
+            clients = {"clients": [{"id": "a", "hostname": "One"}]}
+            page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json=clients))
+            page.route("**/api/dvr/backups?*", lambda route: route.fulfill(json={"backups": [{"name": "one.zip"}]}))
+            page.goto("http://coax.test/")
+            page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
+            page.click("#sTab-outputs")
+
+            def refresh(section, path, body, status=200):
+                page.route(f"**/api/dvr/{path}?*", lambda route: route.fulfill(status=status, json=body), times=1)
+                page.locator(f'[data-dvradmin-refresh="{section}"]').evaluate("button => button.click()")
+
+            def focused(target):
+                self.assertTrue(target.evaluate("el => el === document.activeElement"))
+
+            picker = page.locator("#dvrAdminBackups input[type=file]")
+            picker.wait_for()
+            original = picker.element_handle()
+            for selector, label in (('a[download]', "Download"), ('[data-dvract="backup-delete"]', "Delete")):
+                target = page.locator("#dvrAdminBackups " + selector)
+                target.focus()
+                refresh("backups", "backups", {"last_backup": label + " done", "backups": [{"name": "one.zip"}]})
+                page.get_by_text(label + " done", exact=True).wait_for()
+                focused(target)
+            self.assertTrue(original.evaluate("el => el.isConnected"))
+            picker.set_input_files({"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
+            picker.focus()
+            refresh("backups", "backups", {"error": "offline"}, 503)
+            picker.wait_for(state="hidden")
+            focused(page.locator('[data-dvradmin-refresh="backups"]'))
+            refresh("backups", "backups", {"backups": []})
+            picker.wait_for()
+            self.assertTrue(original.evaluate("el => el.isConnected"))
+            self.assertEqual(picker.evaluate("el => el.files[0]?.name"), "chosen.zip")
+
+            summary = page.locator("#dvrAdminClients summary")
+            summary.click()
+            refresh("clients", "clients", {"clients": [{"id": "a", "hostname": "Renamed"}]})
+            page.get_by_text("Renamed", exact=True).wait_for()
+            focused(summary)
+            row = page.locator('[data-dvrclient="a"]')
+            row.press("Enter")
+            page.locator('[data-dvrclienteditor="a"] [data-dvrf="key"]').wait_for()
+            alias = page.locator('[data-dvrclienteditor="a"] [data-dvrf="alias"]')
+            alias.fill("Draft")
+            refresh("clients", "clients", {"error": "offline"}, 503)
+            alias.wait_for(state="detached")
+            focused(page.locator('[data-dvradmin-refresh="clients"]'))
+            refresh("clients", "clients", clients)
+            alias.wait_for()
+            self.assertEqual(alias.input_value(), "Draft")
+            row.focus()
+            refresh("clients", "clients", {"clients": []})
+            row.wait_for(state="detached")
+            focused(page.locator('[data-dvradmin-refresh="clients"]'))
+
     def test_catalog_image_error_reaches_the_station_lookup(self):
         with chromium() as browser:
             page = browser.new_page()
