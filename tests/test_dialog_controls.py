@@ -150,11 +150,14 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     self.assertTrue(second.evaluate("row => row === document.activeElement"))
                     alias = page.locator('[data-dvrclienteditor="b"] [data-dvrf="alias"]')
                     alias.fill("Unsaved")
+                    alias.evaluate("input => input.setSelectionRange(1, 4, 'backward')")
                     # Trigger both redraws without moving keyboard focus onto the refresh button.
                     page.locator('[data-dvradmin-refresh="clients"]').evaluate("button => button.click()")
                     second.get_by_text("Updated", exact=True).wait_for()
                     self.assertEqual(alias.input_value(), "Unsaved")
                     self.assertTrue(alias.evaluate("input => input === document.activeElement"))
+                    self.assertEqual(alias.evaluate("s => [s.selectionStart, s.selectionEnd, s.selectionDirection]"),
+                                     [1, 4, "backward"])
                     refresh = page.locator('[data-dvradmin-refresh="clients"]')
                     refresh.press("Enter")
                     second.get_by_text("Refreshed", exact=True).wait_for()
@@ -294,11 +297,13 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 const alias = document.querySelector('[data-dvrf="alias"]');
                 alias.focus();
                 alias.value = "Early edit";
+                alias.setSelectionRange(3, 3);
                 alias.dispatchEvent(new Event("input", {bubbles: true}));
             }""")
             page.locator('[data-dvrf="key"]').wait_for()
             alias = page.locator('[data-dvrf="alias"]')
             self.assertEqual(alias.input_value(), "Early edit")
+            self.assertEqual(alias.evaluate("s => [s.selectionStart, s.selectionEnd]"), [3, 3])
             self.assertTrue(alias.evaluate("el => el === document.activeElement"))
             page.route("**/api/dvr/clients/a/settings?*", lambda route: route.fulfill(status=503, json={"error": "gone"}))
             page.locator('[data-dvract="setting"]').evaluate("""button => {

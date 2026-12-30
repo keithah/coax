@@ -580,7 +580,10 @@ function redrawDvrEditor(draw) {
   const key = (el) => el.dataset.dvrf || el.dataset.dvract || "side:" + el.value;
   const cid = before?.dataset.dvrclienteditor ?? dvrAdminDraft.cid;
   const edits = dvrAdminDraft?.cid === cid ? dvrAdminDraft.edits : new Map();
-  const focus = before?.contains(document.activeElement) ? key(document.activeElement) : null;
+  const active = before?.contains(document.activeElement) ? document.activeElement : null;
+  const focus = active && key(active);
+  const selection = active?.selectionStart == null ? null
+    : [active.selectionStart, active.selectionEnd, active.selectionDirection];
   for (const el of before ? fields(before) : []) {
     if (el.dataset.edited) edits.set(key(el), [el.dataset.edited, el.type === "checkbox" ? el.checked : el.value]);
   }
@@ -603,6 +606,7 @@ function redrawDvrEditor(draw) {
   }
   if (focus) {
     target?.focus({ preventScroll: true });
+    if (selection && target?.selectionStart != null) target.setSelectionRange(...selection);
     if (!after.contains(document.activeElement)) {
       root.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
     }
