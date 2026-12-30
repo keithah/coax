@@ -3485,7 +3485,7 @@ class SyncerTests(DvrTestCase):
             self.assertEqual(read.call_count, 3)
 
     def test_refused_refresh_warns_once_per_streak(self):
-        self.syncer.stop()
+        self.stop_background_sync()
         def warnings(*errors):
             with mock.patch.object(dvr, "force_guide", side_effect=errors), \
                     self.assertLogs("coax.dvr", "DEBUG") as logs:
@@ -3918,6 +3918,22 @@ class SyncerTests(DvrTestCase):
             self.xmltv_calls.clear()
             self.syncer.sync_all()
             self.assertEqual(self.xmltv_calls, [])
+
+    def test_tuner_limit_update_does_not_repeat_the_shared_guide_download(self):
+        self.stop_background_sync()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [1]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+
+        def edit(cfg):
+            cfg["lineups"][0]["dvr"]["limit"] = "3"
+            cfg["channels"][0]["guide"].update(mode="xmltv", xmltv_id="new.us")
+
+        self.store.update(edit)
+        self.syncer.sync_all()
+        self.assertEqual(self.store.get()["lineups"][0]["dvr"]["limit"], dvr.TUNERS)
+        self.assertTrue(self.syncer.last_result("sports")["ok"])
+        self.assertEqual(len(self.xmltv_calls), 1)
 
     def test_later_rebuild_uses_config_published_by_an_earlier_lineups_sync(self):
         self.stop_background_sync()

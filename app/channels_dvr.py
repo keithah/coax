@@ -733,6 +733,19 @@ def _default_m3u(cfg, lineup_id, part=None):
     return output.m3u(cfg, lineup_id, part)
 
 
+def _guide_config(cfg):
+    """Ignore the two source bookkeeping fields a sync can save between lineup downloads."""
+    lineups = []
+    for lineup in cfg.get("lineups") or []:
+        if lineup.get("dvr"):
+            settings = lineup["dvr"].copy()
+            settings.pop("limit", None)
+            settings.pop("hls_key", None)
+            lineup = dict(lineup, dvr=settings)
+        lineups.append(lineup)
+    return dict(cfg, lineups=lineups)
+
+
 def _default_xmltv_refresh(cfg):
     from app.guide import xmltv
     return xmltv.refresh(cfg, wait=False)       # the DVR is asked to download the guide next
@@ -941,9 +954,9 @@ class Syncer:
                 if current is not cfg:
                     if (current.get("channels_dvr") or {}).get("enabled", True) is False:
                         return
-                    if current != cfg:
+                    if rebuilt and _guide_config(current) != _guide_config(cfg):
                         rebuilt.clear()
-                        refreshed_ids = {l["id"] for l in current.get("lineups") or [] if l.get("dvr")}
+                    refreshed_ids = {l["id"] for l in current.get("lineups") or [] if l.get("dvr")}
                     cfg = current
                 if refreshed_ids is not None and lineup_id not in refreshed_ids:
                     continue
