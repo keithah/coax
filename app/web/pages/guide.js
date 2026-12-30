@@ -553,9 +553,10 @@ function onClick(e) {
     renderControls();
     load();
   } else if ("now" in d) {
+    const fromAirings = kept.view === "airings";
     kept.view = "grid";
     renderControls();
-    renderBody();
+    renderBody(fromAirings);
     $("#gdBox", root).scrollLeft = 0;
     goTo({});
   } else if (d.move) move(Number(d.move));
@@ -635,7 +636,7 @@ function renderTime() {
   const jump = $("[data-now]", root);
   if (jump) {
     jump.disabled = false;
-    jump.ariaPressed = String(!off && unpinned(S.when));
+    jump.setAttribute("aria-pressed", String(!off && unpinned(S.when)));
   }
   if (!list.some((d) => d.day === day)) list.unshift({ day, text: calendarText(at, S.info.zone) });   // midnight passed
   const set = (sel, options, value) => {
@@ -742,9 +743,10 @@ function rowHtml(row, start, stop) {
 function nowNextHtml(row, at) {
   const on = onNow(row, at), next = row.programs.find((p) => p.start > at);
   const later = !on?.hit && !next?.hit && row.programs.find((p) => p.hit && p.start > at);
-  const isNow = Math.abs(at - Date.now() / 1000) < 90;
+  const now = nowSec(), live = onNow(row, now);
+  const isNow = Math.abs(at - now) < 90;
   const when = (p) => [spanText(p), alsoText(row, p)].filter(Boolean).join(", ");
-  const line = (label, p) => `<div class="gd-nn${isNow && p && p === on ? " on-air" : ""}"><span class="gd-nn-when">${esc(label)}</span>${p
+  const line = (label, p) => `<div class="gd-nn${p && p === live ? " on-air" : ""}"><span class="gd-nn-when">${esc(label)}</span>${p
     ? `<button class="gd-nn-prog" ${programAttrs(row.key, p)} aria-label="${esc(`${titleText(p)}, ${when(p)}, ${channelText(row)}`)}"><span class="gd-title ellip">${esc(titleText(p))}</span><span class="gd-sub">${esc(when(p))}</span></button>`
     : `<span class="gd-nn-none">Nothing listed</span>`}</div>`;
   return `<li class="gd-item">${placeHtml(row)}${on || next

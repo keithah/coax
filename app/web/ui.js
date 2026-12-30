@@ -132,7 +132,7 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose, 
     },
   };
   const onKey = (e) => {
-    if (modalStack[modalStack.length - 1] !== m) return;
+    if (document.fullscreenElement || modalStack[modalStack.length - 1] !== m) return;
     if (e.key === "Escape") { e.stopPropagation(); if (!onEscape?.()) m.close(); }
     if (e.key === "Tab") {
       const f = $$('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', m.el).filter((x) => !x.disabled && x.offsetParent);

@@ -251,6 +251,24 @@ class LiveNavigation(unittest.TestCase):
             press("ArrowDown")
             self.assertTrue(page.locator("button:focus").count())
 
+    def test_tv_enters_settings_and_leaves_fullscreen_keys_to_browser(self):
+        with chromium() as browser:
+            page = browser.new_page(user_agent="SmartTV")
+            page.route("**/*", fixture)
+            page.goto("http://coax.test/login.html")
+            page.evaluate("""document.body.innerHTML = `<nav id="nav"><a href="#" aria-current="page">Settings</a></nav>
+                <nav class="set-rail"><button>General</button></nav>
+                <div id="sForm"><input hidden><button>Open</button><video controls></video></div>`""")
+            page.locator(".set-rail button").focus()
+            page.keyboard.press("ArrowRight")
+            self.assertTrue(page.locator("#sForm button:focus").count())
+            page.evaluate('Object.defineProperty(document, "fullscreenElement", {value: document.body, configurable: true})')
+            page.keyboard.press("ArrowRight")
+            self.assertTrue(page.locator("#sForm button:focus").count())
+            page.evaluate("delete document.fullscreenElement")
+            page.keyboard.press("ArrowRight")
+            self.assertTrue(page.locator("video:focus").count())
+
     def test_tv_keeps_navigation_through_expiry_and_sign_out(self):
         with chromium() as browser:
             page = browser.new_page()

@@ -1098,6 +1098,8 @@ function render() {
   $(".set-rail", root).addEventListener("keydown", (e) => {
     // Alt, Cmd or Ctrl with an arrow is the browser's own (Back, Forward).
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    // In TV mode Up and Down select sections. Right enters the panel, Left returns to navigation.
+    if (document.body.classList.contains("tv") && ["ArrowLeft", "ArrowRight"].includes(e.key)) return;
     const ids = TABS.map(([t]) => t), i = ids.indexOf(tab);
     const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
     const next = step ? ids[(i + step + ids.length) % ids.length] : e.key === "Home" ? ids[0] : e.key === "End" ? ids[ids.length - 1] : null;

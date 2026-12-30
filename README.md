@@ -2226,8 +2226,8 @@ Select a channel to switch. **Last channel** returns to the previous channel whe
 Escape closes Quick Guide and keeps the player open. Escape again closes Watch.
 
 A channel or stream that can play has a play button beside its name. It opens the *Watch* dialog and plays; clicking
-a program opens the same dialog without playing. The dialog shows the channel, what is on now and the channel's
-*Feeds*, then the player. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
+a program opens the same dialog without playing. The dialog groups the player with channel details, what is on now and the
+channel’s *Feeds*. *Prev* and *Next* go through the rows on the page without closing it. Click a feed to play it:
 
 | Row | Feeds | Where it plays from |
 | --- | --- | --- |
