@@ -125,8 +125,8 @@ def _summary_entry(summary, lineup_id):
 def _xmltv_summary_failed(summary, lineup_id):
     """True when an xmltv.refresh summary says this lineup's guide was not rebuilt.
 
-    xmltv.refresh never raises for a provider failure: it keeps the previous guide
-    file and reports the lineup as {"ok": False} in the summary's "lineups". A
+    xmltv.refresh never raises for a provider failure: it leaves any existing guide
+    unchanged and reports the lineup as {"ok": False} in the summary's "lineups". A
     summary that is absent or silent about the lineup is not a failure (older
     refresh callables return None, and a lineup the refresh did not write about
     kept whatever it had)."""
@@ -893,8 +893,8 @@ class LiveSyncer:
                             self.dest, lineup_id, exc)
                 self._owed.add(lineup_id)
             else:
-                # xmltv.refresh never raises for a provider failure: it keeps the previous
-                # guide file and reports the lineup as not ok in its summary. Same handling
+                # xmltv.refresh never raises for a provider failure: it leaves any existing
+                # guide unchanged and reports the lineup as not ok in its summary. Same handling
                 # as the exception path: log it, keep the lineup owed, still provision below.
                 if _xmltv_summary_failed(summary, lineup_id):
                     refresh_failed = True

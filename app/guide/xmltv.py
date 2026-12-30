@@ -758,6 +758,8 @@ def _refresh(config, sinks):
                             route.setdefault(key, []).append(stage)
                     available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
                     for lineup_id, stage in stages.items():
+                        if stage.damage_reason:
+                            continue  # reported in finally, even if parsing also failed
                         # The source was read successfully. A local copy failure belongs to
                         # one lineup, and a rolled-back bonus source can simply be omitted.
                         writer = writers[lineup_id]
@@ -771,8 +773,14 @@ def _refresh(config, sinks):
                             else:
                                 log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
                 finally:
-                    for stage in stages.values():
+                    for lineup_id, stage in stages.items():
                         stage.discard()
+                        if stage.damage_reason:
+                            reason = "incomplete guide fragment from staging: " + stage.damage_reason
+                            if pid in lineup_providers[lineup_id]:
+                                fragment_failures[lineup_id] = f"could not stage {pid}: {reason}"
+                            else:
+                                log.warning("Could not stage provider %s into lineup %s: %s", pid, lineup_id, reason)
                 with _source_file("save the XMLTV channel list"):
                     _write_json_atomic(ids_path(pid), {
                         "provider": pid,

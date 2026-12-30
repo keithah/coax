@@ -809,6 +809,26 @@ class RefreshTests(XmltvTestBase):
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertNotIn("private", str((summary, logs.output)))
 
+    def test_staging_error_survives_a_later_source_parse_failure(self):
+        parse = xmltv.parse_source
+
+        def fail(stream, wanted, route, sink):
+            stage = next((w for group in route.values() for w in group if w.lineup_id == "main"), None)
+            if not stage:
+                return parse(stream, wanted, route, sink)
+            with mock.patch.object(stage.channels, "write", side_effect=OSError(errno.ENOSPC, "private")):
+                return parse(stream, wanted, route, sink)
+
+        mapping = self.default_mapping() | {"http://p1.test/xmltv": b'<tv><channel id="cnn.us"/></broken>'}
+        with mock.patch.object(xmltv, "parse_source", fail), self.assertLogs(xmltv.log) as logs:
+            summary, _ = self.run_refresh(mapping)
+        reason = summary["lineups"]["main"]["error"]
+        self.assertIn("mismatched tag", reason)
+        self.assertIn(os.strerror(errno.ENOSPC), reason)
+        self.assertEqual(sum("could not stage p1" in line for line in logs.output), 1)
+        self.assertTrue(summary["lineups"]["uk"]["ok"])
+        self.assertEqual(self.leftovers(), [])
+
     def test_stage_write_failure_does_not_fail_a_shared_provider(self):
         cfg = make_config()
         cfg["lineups"][1]["channels"].append(1)
