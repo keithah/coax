@@ -16,7 +16,7 @@ export const st = {};
 let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a save landing after leaving touches no visit state
 
 function reset() {
-  Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, browse: null, browseError: null, browsePending: false, focus: null,
+  Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, dayInvalid: false, browse: null, browseInvalid: false, browseError: null, browsePending: false, focus: null,
     q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(["sport"]), teams: {}, leagues: {}, error: null });
 }
 reset();
@@ -155,6 +155,7 @@ const refreshError = (what, reason) => `Could not refresh ${what}. Saved setting
 async function loadDay(date, sport, refresh = false) {
   const visit = visitSeq, n = ++dayAsks;
   let day, error = null;
+  if (refresh) st.dayInvalid = true;
   if (st.error) st.error.pending = true;
   st.picking = date && st.day && date !== st.day.date ? date : null;
   if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
@@ -163,18 +164,20 @@ async function loadDay(date, sport, refresh = false) {
   st.picking = null;
   if (day) {
     st.day = day;
-    if (!refresh) st.sport = day.sport;
+    st.dayInvalid = false;
+    if (!refresh && (st.view === "schedule" || !st.sport)) st.sport = day.sport;
     st.counter = day.counter || st.counter;
     st.status = day.status || st.status;   // the index's last refresh and any source that failed
     st.error = null;
   } else {
-    // A missed pick leaves the old day usable unless a settings refresh already failed.
-    const stale = refresh || !!st.error?.stale;
+    // A pick can supersede a settings refresh before it finishes.
+    const stale = st.dayInvalid;
     if (st.view === "schedule" && st.day) st.sport = st.day.sport;
-    st.error = { date, sport, stale, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
+    st.error = { date, sport, message: stale ? refreshError("the schedule", error) : `Could not load the schedule. ${error || ""}`.trim() };
   }
   draw();
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
+  if (day && st.view === "browse" && !st.browse && !st.browsePending && !st.browseError) await loadBrowse(st.sport);
 }
 
 // Picks, retries and settings changes share one cache. A successful read can finish
@@ -182,6 +185,7 @@ async function loadDay(date, sport, refresh = false) {
 let browseAsks = 0;
 async function loadBrowse(sport, refresh = false) {
   const visit = visitSeq, n = ++browseAsks;
+  if (refresh) st.browseInvalid = !!st.browse;
   st.browsePending = true;
   if (!refresh) {
     if (st.browse?.sport !== sport) st.browse = st.browseError = null;
@@ -193,9 +197,10 @@ async function loadBrowse(sport, refresh = false) {
   st.browsePending = false;
   if (browse) {
     st.browse = browse;
+    st.browseInvalid = false;
     st.browseError = null;
   } else if (st.view === "browse") {
-    st.browseError = st.browse ? refreshError("Browse", error) : error || "Could not load this sport.";
+    st.browseError = st.browse && st.browseInvalid ? refreshError("Browse", error) : error || "Could not load this sport.";
   } else {
     st.browse = st.browseError = null;
   }
@@ -214,7 +219,7 @@ export async function pickSport(sport) {
 export async function showView(view) {
   st.view = view;
   st.focus = null;
-  if (view === "browse" && (st.browseError || st.browse?.sport !== st.sport)) return loadBrowse(st.sport);
+  if (view === "browse" && st.sport && (st.browseError || st.browse?.sport !== st.sport)) return loadBrowse(st.sport);
   draw();
   if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
 }
@@ -543,8 +548,8 @@ async function reload() {
 // ---------- drawing ----------
 
 export function bodyHtml() {
-  const failure = st.view === "schedule" && st.error ? retryHtml("day", st.error.message) : "";
-  if (failure && !st.day) return failure;
+  const failure = (st.view === "schedule" || !st.day) && st.error ? retryHtml("day", st.error.message) : "";
+  if (failure && !st.day && st.view !== "focus" && !st.sport) return failure;
   if (!failure && st.view !== "focus" && st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
   const tab = st.view === "focus" ? "browse" : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
@@ -637,7 +642,7 @@ export function sportsListHtml(sports, current) {
 }
 
 // Only a failed read makes settings unreliable. A normal refresh leaves switches usable.
-const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseError : st.error?.stale;
+const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseInvalid && st.browseError : st.dayInvalid && st.error;
 const lockAttr = () => settingsStale() ? ' disabled aria-disabled="true"' : "";
 
 // The Add to guide switch of a league or a team.

@@ -699,6 +699,53 @@ const fresh = modal.body.innerHTML.includes('checked data-guide="league"');
 return [before, enabled(), fresh, await modal.change(flip("team", "t:lee", true))];""")
         self.assertEqual(got, [True] * 4)
 
+    def test_failed_repick_supersedes_pending_settings_refresh(self):
+        got = self.run_js("""
+const checks = [];
+for (const method of ["sportsDay", "sportsBrowse"]) {
+  reset(); await pickDay();
+  if (method === "sportsBrowse") await showView("browse");
+  const read = api[method], old = method === "sportsDay" ? st.day : st.browse;
+  let release;
+  api[method] = () => new Promise(resolve => { release = resolve; });
+  const refresh = reload();
+  api[method] = async () => { throw Error("offline"); };
+  await pickSport(old.sport);
+  release(old); await refresh;
+  checks.push(!!settingsStale() && bodyHtml().includes("Saved settings") && bodyHtml().includes("disabled aria-disabled"));
+  api[method] = read;
+  await pickSport(old.sport);
+  checks.push(!settingsStale());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_failed_browse_repick_keeps_current_settings_usable(self):
+        got = self.run_js("""
+await pickDay(); await showView("browse");
+api.sportsBrowse = async () => { throw Error("offline"); };
+await pickSport(st.sport);
+const html = bodyHtml();
+return [html.includes("data-retrybrowse"), html.includes("offline"), !html.includes("Saved settings"), !settingsStale()];""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_missing_sports_list_retries_on_direct_browse_and_team_links(self):
+        got = self.run_js("""
+const checks = [], read = api.sportsDay;
+for (const team of [false, true]) {
+  reset(); location.hash = "#/sports/browse" + (team ? "?team=t:lee" : "");
+  api.sportsDay = async () => { throw Error("offline"); };
+  await loadDay(); await follow();
+  checks.push(bodyHtml().includes("data-retryday") && bodyHtml().includes("offline"));
+  api.sportsDay = async () => ({ ...await read(), sport: team ? "Cricket" : "Unamerican Football" });
+  const retry = { dataset: { retryday: "1" }, closest: q => q === "button" ? retry : null };
+  await onClick({target: retry});
+  checks.push(!bodyHtml().includes("data-retryday") && st.sport === "Unamerican Football" &&
+    (team ? st.focus?.data.team.name === "Leeds" : st.browse?.sport === st.sport));
+}
+return checks;""")
+        self.assertEqual(got, [True] * 4)
+
     def test_failed_picks_keep_the_old_schedule_usable_and_retry_the_requested_sport(self):
         got = self.run_js("""
 await pickDay();
