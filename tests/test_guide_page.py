@@ -524,7 +524,7 @@ return { asked: page.map((a) => a.p), have, then: asked.length };""")
     # The real renderTime, on elements that only keep what is set.
     MENUS = """
 renderBody = () => {}; renderControls = () => {}; watchEnd = () => {}; showState = () => {}; renderAges = () => {}; drawNow = () => {};
-const els = {}; root = { querySelector: (s) => (s === ".gd-now" ? null : els[s] ??= { innerHTML: "", value: "", disabled: true }), querySelectorAll: () => [] };
+const els = {}; root = { querySelector: (s) => (s === ".gd-now" ? null : els[s] ??= { innerHTML: "", value: "", disabled: true, setAttribute(name, value) { this[name] = value; } }), querySelectorAll: () => [] };
 const menus = () => [els["#gdDay"].value, els["#gdTime"].value];
 const answer = async (start) => { asked.pop().resolve({ rows: [{}], total: 1, start, stop: start + 10800 }); await new Promise(setImmediate); };
 load(); await answer(%d);
