@@ -449,7 +449,7 @@ class _LineupWriter:
                 self.listed.add(coax_id)
         except OSError as exc:
             self.damaged = True
-            self.damage_reason = _write_error(exc)
+            self.damage_reason = "incomplete guide fragment from staging: " + _write_error(exc)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.
@@ -457,7 +457,7 @@ class _LineupWriter:
         positions before re-raising: a partial fragment must never reach finish()."""
         try:
             if stage.damaged:
-                raise _DamagedFragment("incomplete guide fragment from staging: " + stage.damage_reason)
+                raise _DamagedFragment(stage.damage_reason or "incomplete guide fragment")
             try:
                 stage.channels.close()
                 stage.programmes.close()
@@ -687,6 +687,13 @@ def _refresh(config, sinks):
 
     writers = {}
     fragment_failures = {}   # lineup id -> safe reason a required fragment could not be created or copied
+
+    def fragment_failed(lineup_id, pid, action, reason):
+        if writers[lineup_id].damaged or pid in lineup_providers[lineup_id]:
+            fragment_failures[lineup_id] = f"could not {action} {pid}: {reason}"
+        else:
+            log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
+
     for lineup_id in lineup_providers:
         try:
             guide.check_id(lineup_id, "lineup id")
@@ -748,18 +755,19 @@ def _refresh(config, sinks):
                         try:
                             stage = stages[lineup_id] = _LineupWriter(folder, lineup_id)
                         except OSError as exc:
-                            reason = _write_error(exc)
-                            if pid in lineup_providers[lineup_id]:
-                                fragment_failures[lineup_id] = f"could not stage {pid}: {reason}"
-                            else:
-                                log.warning("Could not stage guide from provider %s for lineup %s: %s", pid, lineup_id, reason)
+                            fragment_failed(lineup_id, pid, "stage", _write_error(exc))
                             continue
                         for key in keys:
                             route.setdefault(key, []).append(stage)
-                    available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                    try:
+                        available, found = _fetch_and_parse(url, provider, wanted, route, folder, sinks)
+                    except Exception:
+                        # No absorb below. Keep any disk failures alongside the source failure.
+                        for lineup_id, stage in stages.items():
+                            if stage.damage_reason:
+                                fragment_failed(lineup_id, pid, "stage", stage.damage_reason)
+                        raise
                     for lineup_id, stage in stages.items():
-                        if stage.damage_reason:
-                            continue  # reported in finally, even if parsing also failed
                         # The source was read successfully. A local copy failure belongs to
                         # one lineup, and a rolled-back bonus source can simply be omitted.
                         writer = writers[lineup_id]
@@ -767,20 +775,10 @@ def _refresh(config, sinks):
                             writer.absorb(stage)
                         except Exception as exc:
                             action = "stage" if stage.damaged else "copy"
-                            reason = _write_error(exc)
-                            if writer.damaged or pid in lineup_providers[lineup_id]:
-                                fragment_failures[lineup_id] = f"could not {action} {pid}: {reason}"
-                            else:
-                                log.warning("Could not %s provider %s into lineup %s: %s", action, pid, lineup_id, reason)
+                            fragment_failed(lineup_id, pid, action, _write_error(exc))
                 finally:
-                    for lineup_id, stage in stages.items():
+                    for stage in stages.values():
                         stage.discard()
-                        if stage.damage_reason:
-                            reason = "incomplete guide fragment from staging: " + stage.damage_reason
-                            if pid in lineup_providers[lineup_id]:
-                                fragment_failures[lineup_id] = f"could not stage {pid}: {reason}"
-                            else:
-                                log.warning("Could not stage provider %s into lineup %s: %s", pid, lineup_id, reason)
                 with _source_file("save the XMLTV channel list"):
                     _write_json_atomic(ids_path(pid), {
                         "provider": pid,
@@ -1087,8 +1085,9 @@ def _add_events(config, lineup_id, writer, event_guide=None):
     try:
         channels, programs = events.entries(config, lineup_id, covered=writer.covered, listed=writer.listed,
                                             guide=event_guide, tv_excluded=writer.tv_excluded)
-    except Exception:  # noqa: BLE001
-        log.exception("event guide entries for lineup %s failed", lineup_id)
+    except Exception as exc:  # noqa: BLE001
+        log.error("event guide entries for lineup %s failed: %s (%s)",
+                  lineup_id, _write_error(exc), _error_trace(exc))
         return
     # A slot or team channel is in no output (output.source_only): no <channel> and no programs for it.
     hidden = {"coax-%s" % ch.get("id") for ch in config.get("channels") or [] if _is_event_channel(config, ch)}
@@ -1103,8 +1102,9 @@ def _add_events(config, lineup_id, writer, event_guide=None):
             continue   # its <channel> never landed: an orphan programme would reference nothing
         try:
             text = ET.tostring(elem, encoding="unicode")
-        except Exception:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
-            log.exception("event guide element for lineup %s could not be written; skipped", lineup_id)
+        except Exception as exc:  # noqa: BLE001 - one bad element must not abort the whole lineup guide
+            log.error("event guide element for lineup %s could not be written; skipped: %s (%s)",
+                      lineup_id, _write_error(exc), _error_trace(exc))
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue
@@ -1232,10 +1232,11 @@ def _add_games(config, lineup_id, writer, strict=False):
     rest of the guide, or with strict raises (the caller then keeps the old file)."""
     try:
         chans, programs = game_entries(config, lineup_id)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         if strict:
             raise
-        log.exception("game channel guide entries for lineup %s failed", lineup_id)
+        log.error("game channel guide entries for lineup %s failed: %s (%s)",
+                  lineup_id, _write_error(exc), _error_trace(exc))
         return
     _written_ch = _written_pr = 0
     _failed_ch = set()
@@ -1245,10 +1246,11 @@ def _add_games(config, lineup_id, writer, strict=False):
             continue   # its <channel> never landed: skip the orphan programme too
         try:
             text = ET.tostring(elem, encoding="unicode")
-        except Exception:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
+        except Exception as exc:  # noqa: BLE001 - strict callers keep their old file; others skip the one bad element
             if strict:
                 raise
-            log.exception("game guide element for lineup %s could not be written; skipped", lineup_id)
+            log.error("game guide element for lineup %s could not be written; skipped: %s (%s)",
+                      lineup_id, _write_error(exc), _error_trace(exc))
             if out is writer.channels:
                 _failed_ch.add(elem.get("id"))
             continue

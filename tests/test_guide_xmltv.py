@@ -574,7 +574,7 @@ class RefreshTests(XmltvTestBase):
                 with mock.patch.object(xmltv, "_LineupWriter", start), self.assertLogs(xmltv.log, "WARNING") as logs:
                     summary, _ = self.run_refresh(mapping, cfg)
                 context = {"destination": "create guide fragments", "required": "could not stage p1",
-                           "bonus": "stage guide from provider fc"}
+                           "bonus": "stage provider fc"}
                 self.assert_disk_full_warning(logs, context[fail])
                 result = summary["lineups"]["main"]
                 self.assertEqual(result["ok"], fail == "bonus")
@@ -808,6 +808,41 @@ class RefreshTests(XmltvTestBase):
                 self.assertIn(reason, summary["lineups"]["main"]["error"])
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
                 self.assertNotIn("private", str((summary, logs.output)))
+
+    def test_bonus_stage_write_failure_warns_once_and_keeps_required_programmes(self):
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        parse = xmltv.parse_source
+
+        def fail(stream, wanted, route, sink):
+            if "fubo.7" not in wanted:
+                return parse(stream, wanted, route, sink)
+            stage = next(w for group in route.values() for w in group if w.lineup_id == "main")
+            with mock.patch.object(stage.channels, "write", side_effect=OSError(errno.ENOSPC, "private path")):
+                return parse(stream, wanted, route, sink)
+
+        with mock.patch.object(xmltv, "parse_source", fail), self.assertLogs(xmltv.log) as logs:
+            summary, _ = self.run_refresh(mapping, cfg)
+        self.assert_disk_full_warning(logs, "stage provider fc into lineup main")
+        self.assertEqual(sum("stage provider fc into lineup main" in line for line in logs.output), 1)
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        self.assertTrue(summary["providers"]["fc"]["ok"])
+        root = ET.parse(xmltv.guide_path("main"))
+        self.assertIsNotNone(root.find("programme[@channel='coax-1']"))
+        self.assertIsNone(root.find("channel[@id='coax-4']"))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_full_refresh_omits_private_details_when_optional_entries_fail(self):
+        with (mock.patch("app.guide.events.entries", side_effect=ValueError("private path")),
+              mock.patch.object(xmltv, "game_entries", side_effect=KeyError("private path")),
+              self.assertLogs(xmltv.log, "ERROR") as logs):
+            summary, _ = self.run_refresh(self.default_mapping())
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        self.assertIn("app.guide.xmltv._add_events:", str(logs.output))
+        self.assertIn("app.guide.xmltv._add_games:", str(logs.output))
+        self.assertNotIn("private path", str(logs.output))
 
     def test_staging_error_survives_a_later_source_parse_failure(self):
         parse = xmltv.parse_source
