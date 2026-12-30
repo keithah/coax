@@ -205,7 +205,7 @@ class LimitInTheEnginesTest(unittest.TestCase):
 
         size = os.path.getsize(glob.glob(os.path.join(self.dir, os.path.dirname(path), "live5.*"))[0])
         old = self.engine("hlsloop", self.base + path)
-        old.wait(lambda: len(old.times) > 60 and part() and 0.4 < part()[1] / size < 0.7)
+        old.wait(lambda: len(old.times) > 60 and (current := part()) and 0.4 < current[1] / size < 0.7)
         old.proc.terminate()
         old.proc.wait(10)
         self.assertTrue(0.3 < part()[1] / size < 0.9)
@@ -251,8 +251,11 @@ class LimitInTheEnginesTest(unittest.TestCase):
         self.assertLess(max(b - a for a, b in zip(played.times, played.times[1:])), 0.1)
         self.assertFalse([x for x in played.log if "could not mark" in x])
 
-    def test_passthrough_cut_inside_a_segment(self):
+    def test_passthrough_cut_inside_a_segment_fmp4(self):
         self.assertLess(max(self.cut("fmp4/live.m3u8")), 2.5)       # from the next segment, of 2 s; sound comes in lumps of 0.3 s
+
+    def test_passthrough_cut_inside_a_segment(self):
+        # A separate test so cleanup stops the fMP4 engine and removes its state before cut() looks for ours.
         with open(os.path.join(self.dir, "ts", "live0.ts"), "rb") as f, open(os.path.join(self.dir, "ts", "tables.ts"), "wb") as out:
             out.write(f.read(188 * 3))
         with open(os.path.join(self.dir, "ts", "live.m3u8")) as f, open(os.path.join(self.dir, "ts", "map.m3u8"), "w") as out:
