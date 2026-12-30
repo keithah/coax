@@ -3463,6 +3463,24 @@ class SyncerTests(DvrTestCase):
         self.assertTrue(self.syncer.last_result("cable")["guide_forced"])
         self.assertEqual(self.syncer.guide_refresh_error("cable"), "")
 
+    def test_pending_refresh_uses_the_current_dvr_or_waits(self):
+        self.syncer.stop()
+        current = self.store.get()
+        old = {"channels_dvr": {"url": "http://old.invalid"}}
+        off = {"channels_dvr": dict(current["channels_dvr"], enabled=False)}
+        self.syncer._owed.add("cable")
+        with mock.patch.object(dvr, "force_guide") as send, \
+                mock.patch.object(self.store, "get", side_effect=[OSError(), off, current]) as read:
+            for _ in range(2):
+                self.syncer._force_guide(old)
+                send.assert_not_called()
+                self.assertEqual(self.syncer._owed, {"cable"})
+            self.syncer._force_guide(old)
+            send.assert_called_once_with(current)
+            self.assertFalse(self.syncer._owed)
+            self.syncer._force_guide(old)
+            self.assertEqual(read.call_count, 3)
+
     def test_refused_refresh_warns_once_per_streak(self):
         self.syncer.stop()
         def warnings(*errors):

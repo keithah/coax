@@ -980,6 +980,13 @@ class Syncer:
             owed = sorted(self._owed)
             if owed:
                 try:
+                    # A newer Sync now may have left work for a different DVR
+                    # since this pass released the lock after its last lineup.
+                    try:
+                        cfg = self.store.get()
+                    except Exception as exc:  # noqa: BLE001
+                        raise DvrError("Could not reload Channels DVR settings.") from exc
+                    require_on(cfg)
                     force_guide(cfg)
                     self._owed.clear()
                     self._freed.clear()      # the DVR guide is rewritten for the channels it has now
@@ -1581,7 +1588,7 @@ class Syncer:
             self.results[lineup_id] = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "ok": True,
                                        "error": "", "refreshed": True, "guide_started": result["guide_started"],
                                        "source_updated": True}
-            self._force_guide(self.store.get())
+            self._force_guide(None)
             self._fire_pushed()   # an Add pushes a source too: the lineup view's cache is stale now
             return result
 
