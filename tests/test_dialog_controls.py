@@ -144,6 +144,45 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
     def assert_focused(self, target):
         self.assertTrue(target.evaluate("el => el === document.activeElement"))
 
+    def test_dvr_keyboard_actions_restore_focus(self):
+        with chromium() as browser:
+            clients = iter([[{"id": "a", "hostname": name, "connected": True}] for name in ("One", "Renamed")] + [[]])
+            backups = iter([[{"name": "one.zip"}], []])
+            frames = iter([15, 29])
+            page, _ = self.dvr_outputs(
+                browser, clients=lambda: {"clients": next(clients)}, backups=lambda: {"backups": next(backups)},
+                frames=lambda: {"count": next(frames)})
+            page.get_by_text("15 frames detected").first.wait_for()
+
+            def activate(action, path, confirm=False):
+                button = page.locator(f'[data-dvract="{action}"]' if action != "scan" else '[data-action="scan"]')
+                with page.expect_request(f"**/api/dvr/{path}?*") as sent:
+                    button.press("Enter")
+                    if confirm:
+                        page.locator("#modalRoot [data-ok]").press("Enter")
+                self.assertEqual(sent.value.method, "POST")
+                return button
+
+            with self.subTest(action="scan"):
+                scan = activate("scan", "maintenance/scan")
+                page.get_by_text("29 frames detected").first.wait_for()
+                self.assert_focused(scan)
+            with self.subTest(action="delete"):
+                delete = activate("backup-delete", "backups/delete", confirm=True)
+                delete.wait_for(state="detached")
+                self.assert_focused(page.locator('[data-dvradmin-refresh="backups"]'))
+            page.locator('[data-dvrclient="a"]').press("Enter")
+            page.locator('[data-dvrf="key"]').wait_for()
+            with self.subTest(action="rename"):
+                page.locator('[data-dvrf="alias"]').fill("Renamed")
+                rename = activate("rename", "clients/rename")
+                page.locator('[data-dvrclient="a"]').get_by_text("Renamed", exact=True).wait_for()
+                self.assert_focused(rename)
+            with self.subTest(action="remove"):
+                activate("remove", "clients/remove", confirm=True)
+                page.locator('[data-dvrclient="a"]').wait_for(state="detached")
+                self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
+
     def test_dvr_settings_keep_client_focus_and_selected_backup_after_redraw(self):
         with chromium() as browser:
             for width in (390, 1440):

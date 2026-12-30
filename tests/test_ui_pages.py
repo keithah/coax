@@ -1899,7 +1899,7 @@ console.log(JSON.stringify(out));""" % (before, after))
                  "dvrAdminSettingRow", "dvrAdminListText", "dvrAdminKeyLine", "dvrAdminSettingsHtml",
                  "dvrAdminClientEditorHtml", "dvrAdminClientsHtml", "dvrAdminEditorCurrent",
                  "drawDvrAdminBackups", "drawDvrAdminMaintenance", "drawDvrAdminClients",
-                 "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
+                 "focusDvrRefresh", "replaceDvrSection", "replaceDvrClients", "drawDvrAdminClientList", "drawDvrAdminTrash"]
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in names)
         fns += "".join(re.search(r"^async function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("loadDvrAdminBackups", "loadDvrAdminMaintenance", "loadDvrAdminClients",

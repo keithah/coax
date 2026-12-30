@@ -146,6 +146,7 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
   $("#modalRoot").appendChild(back);
   modalStack.push(m);
   requestAnimationFrame(() => {
+    if (m.closed || modalStack[modalStack.length - 1] !== m) return;
     const auto = m.el.querySelector("[autofocus]") || m.el.querySelector(".modal-body input, .modal-body select, .modal-body button");
     (auto || m.el.querySelector("[data-close]")).focus();
   });
@@ -163,7 +164,7 @@ export function confirmDialog({ title, message, confirm = "Confirm", danger = fa
     });
     const b = m.el.querySelector("[data-ok]");
     b.onclick = () => { ok = true; m.close(); };
-    setTimeout(() => b.focus(), 30);
+    setTimeout(() => { if (!m.closed && modalStack[modalStack.length - 1] === m) b.focus(); }, 30);
   });
 }
 

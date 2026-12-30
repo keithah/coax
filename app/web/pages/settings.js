@@ -474,6 +474,9 @@ function dvrAdminEditorCurrent(c) {
   if (!cid || cid !== dvrAdminOpenCid) return "";
   return dvrAdminClientEditorHtml(c, dvrAdminSettings, dvrAdminGlobal, dvrAdminSettingsError, dvrAdminGlobalError, dvrAdminSettingsLoading, cid);
 }
+function focusDvrRefresh(section) {
+  section?.querySelector("[data-dvradmin-refresh]")?.focus({ preventScroll: true });
+}
 function replaceDvrSection(el, html, section = el) {
   // The user may have moved on since pressing Refresh. Capture focus at each redraw.
   const current = el.ownerDocument.activeElement;
@@ -493,7 +496,8 @@ function replaceDvrSection(el, html, section = el) {
   } else if (active.matches("summary")) {
     next = el.querySelector("summary");
   }
-  (next || section.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
+  if (next) next.focus({ preventScroll: true });
+  else focusDvrRefresh(section);
 }
 function drawDvrAdminBackups() {
   const el = $("#dvrAdminBackups", root);
@@ -508,7 +512,7 @@ function drawDvrAdminBackups() {
   replaceDvrSection(list, dvrBackupListHtml(dvrAdminBackups, dvrAdminBackupsError), el);
   if (actions) {
     const hide = !!dvrAdminBackupsError;
-    if (hide && actions.contains(document.activeElement)) el.querySelector("[data-dvradmin-refresh]").focus({ preventScroll: true });
+    if (hide && actions.contains(document.activeElement)) focusDvrRefresh(el);
     actions.hidden = hide;
   }
 }
@@ -533,7 +537,8 @@ function replaceDvrClients(el, html) {
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
     if (row && away?.contains(row)) away.open = true;
-    (row || root.querySelector('[data-dvradmin-refresh="clients"]'))?.focus({ preventScroll: true });
+    if (row) row.focus({ preventScroll: true });
+    else focusDvrRefresh(root?.querySelector("#dvrAdminClients"));
   }
 }
 function drawDvrAdminClients() {
@@ -591,7 +596,7 @@ function redrawDvrEditor(draw) {
   const after = editor();
   dvrAdminDraft = cid === dvrAdminOpenCid && edits.size ? { cid, edits } : null;
   if (after?.dataset.dvrclienteditor !== cid) {
-    if (focus) root?.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
+    if (focus) focusDvrRefresh(root?.querySelector("#dvrAdminClients"));
     return;
   }
   let target;
@@ -608,7 +613,7 @@ function redrawDvrEditor(draw) {
     target?.focus({ preventScroll: true });
     if (selection && target?.selectionStart != null) target.setSelectionRange(...selection);
     if (!after.contains(document.activeElement)) {
-      root.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
+      focusDvrRefresh(root?.querySelector("#dvrAdminClients"));
     }
   }
 }
@@ -1834,7 +1839,14 @@ function wire() {
     }
     const dact = e.target.closest("[data-dvract]");
     if (dact) {
-      busy(dact, () => dvrAdminAct(dact));
+      // Native disabled drops focus before a redraw can identify the action or a dialog can return to it.
+      if (dact.hasAttribute("aria-disabled")) return;
+      dact.setAttribute("aria-disabled", "true");
+      dact.classList.add("loading");
+      dvrAdminAct(dact).finally(() => {
+        dact.classList.remove("loading");
+        dact.removeAttribute("aria-disabled");
+      });
       return;
     }
     const dcl = e.target.closest("[data-dvrclient]");
