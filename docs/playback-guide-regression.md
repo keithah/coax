@@ -4,9 +4,9 @@ Use these checks when changing stream clocks, guide output or browser navigation
 
 ## Playback and ad timing
 
-A buffered viewer can be on a different clock from the live engine. A retune can also replace the segment store while requests are still in flight. The shared timeline follows the viewer and the store that produced the segment. A finite HLS scan keeps all timestamp runs and separates jumps longer than the segment or ten seconds. Continuous MPEG-TS retains four previous runs to bound memory. Repeated requests reuse the timeline only while the published engine snapshot is unchanged.
+A buffered viewer can be on a different clock from the live engine. A retune can also replace the segment store while requests are still in flight. The shared timeline follows the viewer and the store that produced the segment. A finite HLS scan keeps all timestamp runs and separates jumps longer than the segment or ten seconds. Continuous MPEG-TS retains four previous runs to bound memory. An unchanged engine snapshot avoids another state file read. When the snapshot changes, the timeline survives if the segment store ID stays the same.
 
-Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hub`. Include failed transfers, repeated timestamps, reordered pictures, late requests, shared viewers and warm restarts. Run `tests.test_quality_ffmpeg` with the image's FFmpeg to check that decoded audio and video continue across a switch.
+Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hub tests.test_hlsloop_store tests.test_hlscut`. Include failed transfers, repeated timestamps, reordered pictures, late requests, shared viewers and warm restarts. Run `tests.test_quality_ffmpeg` with the image's FFmpeg to check that decoded audio and video continue across a switch.
 
 ## DVR sync and XMLTV
 
@@ -18,7 +18,7 @@ Run `python3 -m unittest tests.test_dvr tests.test_guide_xmltv`. Compare each M3
 
 Delayed responses could overwrite a newer view, drop keyboard focus or leave failed actions looking available. The pages now track the active request and preserve focus through retries and redraws. Catalog rows can recover a failed station logo from a matching entry on the same provider.
 
-Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
+Run `python3 -m unittest tests.test_navigation_regression tests.test_mobile_navigation tests.test_dialog_controls tests.test_control_labels tests.test_sports_page` with Node and Playwright Chromium. In a browser, navigate away immediately after filtering, exercise the Guide by keyboard and retry a failed Sports request. Check the pending state, then the active element after recovery. Check light and dark modes at phone and desktop widths.
 
 ## Full regression
 

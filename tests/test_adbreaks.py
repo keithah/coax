@@ -178,6 +178,14 @@ class PictureClockTests(unittest.TestCase):
             reader.feed(tables() + picture(200) + picture(200 + step, key=False))
             self.assertEqual(bool(reader.previous), reset, step)
 
+    def test_hls_forward_jump_thresholds(self):
+        for seconds, limit in ((6, 6), (15, 10)):
+            for step, reset in ((limit, False), (limit + 0.01, True)):
+                with self.subTest(seconds=seconds, step=step):
+                    reader = adbreaks.Pictures(segment_seconds=seconds)
+                    reader.feed(tables() + picture(200) + picture(200 + step, key=False))
+                    self.assertEqual(bool(reader.previous), reset)
+
     def test_replayed_program_replaces_old_ad_even_after_plain_keyframes(self):
         stream = share.Share(mock.Mock())
         stream._keep(tables() + picture(100, more=adbreaks.admarks._sei("old", 6)) + picture(106) + picture(110))
