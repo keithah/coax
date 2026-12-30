@@ -383,8 +383,10 @@ class _LineupWriter:
                 self.channels.write(text)
                 self.channel_count += 1
                 self.listed.add(coax_id)
-        except OSError:
+        except OSError as exc:
             self.damaged = True
+            log.warning("Could not stage guide for lineup %s: %s", self.lineup_id,
+                        os.strerror(exc.errno) if exc.errno else type(exc).__name__)
 
     def absorb(self, stage):
         """Append a staging writer's fragments (one source's, read to its end) and its counts; discards the stage.

@@ -312,6 +312,10 @@ class RefreshTests(XmltvTestBase):
         self.assertEqual(programme.findtext("sub-title"), "Part <1>")
         self.assertEqual(programme.findtext("desc"), "This & that")
         self.assertEqual([e.text for e in programme.findall("category")], ["Drama", "News"])
+        # A failed bonus feed withdraws the declaration until the feed returns.
+        self.assertEqual(titles(b'<channel id="fubo.7"/> <broken>'), [])
+        self.assertIsNone(ET.parse(xmltv.guide_path("main")).find("channel[@id='coax-4']"))
+        self.assertEqual(titles(empty), ["A & B", "Movie"])
         self.assertEqual(titles(empty + b'<programme channel="fubo.7"><title>Own</title></programme>'), ["Own"])
         self.assertEqual(titles(b'<channel id="other"/>'), [])
         cfg["channels_dvr"]["url"] = "http://other.test"
