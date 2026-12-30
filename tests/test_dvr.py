@@ -3919,6 +3919,26 @@ class SyncerTests(DvrTestCase):
             self.syncer.sync_all()
             self.assertEqual(self.xmltv_calls, [])
 
+    def test_later_rebuild_uses_config_published_by_an_earlier_lineups_sync(self):
+        self.stop_background_sync()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        self.store.update(lambda cfg: cfg["channels"][1]["guide"].update(mode="xmltv", xmltv_id="sports.us"))
+        sync = self.syncer._sync
+
+        def overlap(cfg, lineup_id, **kwargs):
+            result = sync(cfg, lineup_id, **kwargs)
+            if lineup_id == "cable" and not kwargs["force"]:
+                self.store.update(lambda c: c["channels"][0]["guide"].update(mode="xmltv", xmltv_id="latest.us"))
+                self.syncer.sync_now("cable")
+            return result
+
+        with mock.patch.object(self.syncer, "_sync", overlap):
+            self.syncer.sync_all()
+        self.assertEqual(len(self.xmltv_calls), 2)
+        self.assertIs(self.xmltv_calls[-1], self.store.get())
+
     def test_failed_config_reload_after_overlapping_sync_stops_the_pass(self):
         self.stop_background_sync()
         cfg = self.store.get()

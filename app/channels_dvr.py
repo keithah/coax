@@ -900,9 +900,6 @@ class Syncer:
 
     def _sync_all(self, tick=False):
         with self.lock:
-            # Add can finish between reading the config and syncing any one lineup.
-            # Remember which baselines went with this config so a later Add wins.
-            baselines = self.baseline.copy()
             try:
                 cfg = self.store.get()
                 lineups = [l["id"] for l in cfg.get("lineups") or [] if l.get("dvr")]
@@ -934,21 +931,20 @@ class Syncer:
         refreshed_ids = None
         for lineup_id in lineups:
             with self.lock:
-                if self.baseline.get(lineup_id) is not baselines.get(lineup_id):
-                    # Another sync or Add won the lock. Compare against current settings
-                    # in either order: our pass may have the older or the newer config.
-                    try:
-                        current = self.store.get()
-                    except Exception:  # noqa: BLE001
-                        log.exception("Channels DVR sync could not reload the config")
+                # A rebuild writes every lineup. Even an intervening sync of a lineup
+                # already processed must not have its guide replaced using stale settings.
+                try:
+                    current = self.store.get()
+                except Exception:  # noqa: BLE001
+                    log.exception("Channels DVR sync could not reload the config")
+                    return
+                if current is not cfg:
+                    if (current.get("channels_dvr") or {}).get("enabled", True) is False:
                         return
                     if current != cfg:
                         rebuilt.clear()
-                        # Later lineups may have been unlinked without a baseline change.
                         refreshed_ids = {l["id"] for l in current.get("lineups") or [] if l.get("dvr")}
                     cfg = current
-                    if (cfg.get("channels_dvr") or {}).get("enabled", True) is False:
-                        return
                 if refreshed_ids is not None and lineup_id not in refreshed_ids:
                     continue
                 # Taken off before the pass, and only the pass adds to it: each new game channel is checked once.

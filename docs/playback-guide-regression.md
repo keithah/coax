@@ -10,7 +10,7 @@ Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hu
 
 ## DVR sync and XMLTV
 
-When another Add or Sync replaces a lineup’s baseline during a sync pass, the pass reloads the current configuration before processing that lineup. Ordinary edits schedule a later pass. Pending guide refreshes stay on the list until they succeed.
+A sync pass reads the current configuration under the DVR lock before each lineup. A shared XMLTV rebuild writes every lineup, so it must include changes already published by another Add or Sync. Edits also schedule a later pass. Pending guide refreshes stay on the list until they succeed.
 
 The XMLTV export includes season and episode numbers from Gracenote. Guide grouping ignores the DVR’s numbering because providers can split seasons differently. Conflicting episode numbers from two provider listings still keep their entries separate.
 
