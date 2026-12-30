@@ -3831,6 +3831,54 @@ class SyncerTests(DvrTestCase):
             self.assertFalse(self.syncer.last_result(key)["ok"])
             self.assertIs(self.syncer.baseline[key], before[key])
 
+    def test_game_change_can_use_local_rewrite_after_failed_shared_refresh(self):
+        self.stop_background_sync()
+        self.store.update(lambda cfg: cfg["lineups"].append(
+            {"id": "sports", "name": "Sports", "guide": "per-channel", "channels": [2]}))
+        self.syncer.add("sports", {"guide": "gracenote_xmltv"})
+        self.syncer.baseline["sports"]["games"] = [(5001, 1)]   # game has ended
+        before = self.syncer.baseline["sports"]
+        self.store.update(lambda cfg: cfg["channels"][0]["guide"].update(mode="xmltv", xmltv_id="new.us"))
+        self.fake.requests.clear()
+        failed = {"ok": False, "error": "offline"}
+        self.syncer.xmltv_refresh = mock.Mock(side_effect=[
+            OSError("offline"), {"lineups": {"cable": failed, "sports": failed}},
+        ])
+        self.syncer.events_refresh = mock.Mock(side_effect=[
+            {"lineups": {"sports": failed}}, {"lineups": {"sports": {"ok": True}}},
+        ])
+        download = ("PUT", "/dvr/lineups/X-coaxsports")
+        self.syncer.sync_all()
+        self.assertIs(self.syncer.baseline["sports"], before)
+        self.assertNotIn(download, self.fake.calls())
+        self.syncer.sync_all()
+        self.assertEqual(self.syncer.events_refresh.call_count, 2)
+        self.assertFalse(self.syncer.last_result("cable")["ok"])
+        self.assertTrue(self.syncer.last_result("sports")["ok"])
+        self.assertIn(download, self.fake.calls())
+        self.assertIsNot(self.syncer.baseline["sports"], before)
+
+    def test_failed_full_refresh_keeps_earlier_game_publication(self):
+        self.stop_background_sync()
+        for key, channel in (("middle", 2), ("last", 1)):
+            self.store.update(lambda cfg: cfg["lineups"].append(
+                {"id": key, "name": key, "guide": "per-channel", "channels": [channel]}))
+            self.syncer.add(key, {"guide": "gracenote_xmltv"})
+        for key in ("cable", "last"):
+            self.syncer.baseline[key]["games"] = [(5001, 1)]
+        self.store.update(lambda cfg: cfg["channels"][1]["guide"].update(mode="xmltv", xmltv_id="new.us"))
+        self.fake.requests.clear()
+        self.syncer.events_refresh = mock.Mock(return_value={
+            "lineups": {key: {"ok": True} for key in ("cable", "middle", "last")}})
+        self.syncer.xmltv_refresh = mock.Mock(return_value={
+            "lineups": {key: {"ok": False} for key in ("middle", "last")}})
+        self.syncer.sync_all()
+        self.assertEqual(self.syncer.events_refresh.call_count, 1)
+        self.assertEqual(self.syncer.xmltv_refresh.call_count, 1)
+        self.assertFalse(self.syncer.last_result("middle")["ok"])
+        self.assertTrue(self.syncer.last_result("last")["ok"])
+        self.assertIn(("PUT", "/dvr/lineups/X-coaxlast"), self.fake.calls())
+
     def test_overlapping_sync_reuses_xmltv_only_for_the_same_config(self):
         self.stop_background_sync()
         self.store.update(lambda cfg: cfg["lineups"].append(

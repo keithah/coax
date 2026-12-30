@@ -317,6 +317,17 @@ class RefreshTests(XmltvTestBase):
         cfg["channels_dvr"]["url"] = "http://other.test"
         self.assertEqual(titles(empty), [])
 
+    def test_disabled_dvr_channel_cannot_fill_an_empty_station(self):
+        from app.guide import dvrguide, index
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        now = int(time.time())
+        with index.Writer("dvr", origin=dvrguide._origin(cfg)) as out:
+            out.channel("a", {"station": "50000", "enabled": False})
+            out.program("a", now, now + 900, "Hidden", program_id="EP123")
+            out.commit()
+        self.assertEqual(dvrguide.schedules_for_xmltv(cfg, {"50000"}), {})
+
     def test_late_dvr_index_requests_one_full_xmltv_refresh(self):
         from app.guide import dvrguide, index
         cfg = make_config()

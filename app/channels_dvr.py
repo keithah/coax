@@ -1275,26 +1275,39 @@ class Syncer:
                 if rebuilt is None:
                     rebuilt = {}
 
-                def rebuild():
-                    if lineup.get("guide") == "gracenote":
-                        return
-                    # A full refresh also writes the events. Share the work, but check each
-                    # lineup's publication before downloading its file or advancing its baseline.
-                    kind = "full" if full_guide or "full" in rebuilt else "events"
+                def publication_error(kind):
                     if kind not in rebuilt:
+                        refresh = self.xmltv_refresh if kind == "full" else self.events_refresh
                         try:
-                            rebuilt[kind] = (self.xmltv_refresh if full_guide else self.events_refresh)(cfg)
+                            rebuilt[kind] = refresh(cfg)
                         except Exception as exc:  # noqa: BLE001
                             log.warning("XMLTV refresh before the DVR guide download failed: %s", exc)
                             rebuilt[kind] = False
                     summary = rebuilt[kind]
                     if summary is False:
-                        raise DvrError("XMLTV refresh failed")
+                        return "XMLTV refresh failed"
                     lineups = summary.get("lineups") if isinstance(summary, dict) else None
-                    entry = lineups.get(lineup_id) if isinstance(lineups, dict) else None
-                    if isinstance(entry, dict) and entry.get("ok") is False:
-                        raise DvrError("guide rebuild for lineup %s failed: %s"
-                                       % (lineup_id, entry.get("error") or "kept the previous guide"))
+                    if isinstance(lineups, dict):
+                        entry = lineups.get(lineup_id)
+                        if not entry:
+                            return "no guide published"
+                        if entry.get("ok") is False:
+                            return entry.get("error") or "kept the previous guide"
+                    return None
+
+                def rebuild():
+                    if lineup.get("guide") == "gracenote":
+                        return
+                    # Share the work, but check each lineup's publication before downloading
+                    # its file. A local game rewrite can still succeed during a provider outage.
+                    if full_guide:
+                        error = publication_error("full")
+                    elif "full" not in rebuilt or publication_error("full"):
+                        error = publication_error("events")
+                    else:
+                        return
+                    if error:
+                        raise DvrError("guide rebuild for lineup %s failed: %s" % (lineup_id, error))
                 # The game channels that came: Channels DVR must know them before it downloads their programs.
                 was = _game_ids(old.get("games"))
                 came = {dvr_id for key, dvr_id in _game_ids(new["games"]).items() if key not in was}
