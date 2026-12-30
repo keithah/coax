@@ -716,6 +716,19 @@ class RefreshTests(XmltvTestBase):
                 self.assertEqual("p1: no element found" in message, broken)
                 self.assertTrue(summary["lineups"]["uk"]["ok"])
 
+    def test_failed_download_file_close_removes_the_temporary_file(self):
+        def fail(fd):
+            os.close(fd)
+            raise OSError(errno.ENOSPC, "private path")
+
+        with mock.patch.object(xmltv, "os", wraps=os) as files, self.assertLogs(xmltv.log) as logs:
+            files.close.side_effect = fail
+            summary, _ = self.run_refresh(self.default_mapping())
+        self.assert_disk_full_warning(logs, "close the XMLTV temporary file")
+        self.assertIn("close the XMLTV temporary file", summary["lineups"]["main"]["error"])
+        self.assertNotIn("private", str(summary))
+        self.assertEqual(self.leftovers(), [])
+
     def test_provider_file_failures_name_the_operation_but_never_the_file(self):
         cfg = make_config()
         cfg["providers"] = cfg["providers"][:1]
@@ -1169,12 +1182,30 @@ class RefreshTests(XmltvTestBase):
                          "Raccoon Hour")
         self.assertTrue(fastchannels.load_state("fc")["plain_guide"])
         self.assertEqual(xmltv.provider_xmltv_url(fc), "http://fc.test/epg.xml")
-        # Another error is not a reason to read the plain guide.
         fastchannels.set_plain_guide(fc, False)
-        with mock.patch.object(fastchannels, "set_plain_guide", side_effect=OSError(errno.ENOSPC, "private")):
+        # Require this source for the lineup and prove a fresh programme is published.
+        config["channels"][0]["guide"].update(xmltv_provider="fc", xmltv_id="fubo.7")
+        plain = "http://fc.test/epg.xml"
+        mapping[plain] = mapping[plain].replace(b"Raccoon Hour", b"Fresh guide")
+        error = OSError(errno.ENOSPC, "private", "/private/path")
+        with (mock.patch.object(fastchannels, "set_plain_guide", side_effect=error),
+              self.assertLogs(xmltv.log, "WARNING") as logs):
             summary, _ = self.run_refresh(mapping, config)
-        self.assertIn("save the FastChannels guide preference", summary["providers"]["fc"]["error"])
-        self.assertNotIn("private", str(summary))
+        self.assert_disk_full_warning(logs, "save the FastChannels guide preference")
+        self.assertTrue(summary["providers"]["fc"]["ok"])
+        self.assertTrue(summary["lineups"]["main"]["ok"])
+        path = xmltv.guide_path("main")
+        self.assertEqual(ET.parse(path).findtext("programme[@channel='coax-1']/title"), "Fresh guide")
+        mapping[plain] = error
+        with self.assertLogs(xmltv.log, "WARNING") as logs:
+            summary, _ = self.run_refresh(mapping, config)
+        self.assert_disk_full_warning(logs, "write the plain XMLTV download")
+        self.assertNotIn("private", str((summary, logs.output)))
+        self.assertIn("write the plain XMLTV download", summary["lineups"]["main"]["error"])
+        self.assertFalse(summary["providers"]["fc"]["ok"])
+        self.assertEqual(ET.parse(path).findtext("programme[@channel='coax-1']/title"), "Fresh guide")
+        self.assertEqual(self.leftovers(), [])
+        # Another error is not a reason to read the plain guide.
         mapping["http://fc.test" + fastchannels.GUIDE + "/epg.xml"] = OSError("connection refused")
         summary, fake = self.run_refresh(mapping, config)
         self.assertFalse(summary["providers"]["fc"]["ok"], summary)

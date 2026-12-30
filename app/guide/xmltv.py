@@ -1364,8 +1364,12 @@ def _fetch_and_parse(url, provider, wanted, route, folder, sinks):
                 with _source_file("write the plain XMLTV download"):
                     download(plain, tmp, __import__("app").USER_AGENT, provider)
                 from app.providers import fastchannels
-                with _source_file("save the FastChannels guide preference"):
+                # Remembering which URL to try next time is optional. We already have the guide.
+                try:
                     fastchannels.set_plain_guide(provider, True)
+                except OSError as exc:
+                    log.warning("Could not save the FastChannels guide preference for %s: %s",
+                                provider.get("id"), _write_error(exc))
                 url = plain
         sink = index.provider_sink(str(provider.get("id")), url, provider, [s for _, s in sinks])
         try:
