@@ -77,7 +77,8 @@ class Output:
         self.kbps = None        # what the viewer's connection carries
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.reader.start()
-        threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True).start()
+        self.log_reader = threading.Thread(target=lambda: self.log.extend(x.decode() for x in proc.stderr), daemon=True)
+        self.log_reader.start()
 
     def read(self):
         while p := self.proc.stdout.read(188):
@@ -140,9 +141,24 @@ class LimitInTheEnginesTest(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if not k.startswith("COAX_")}, "COAX_CONFIG": self.config, **env}
         proc = subprocess.Popen([sys.executable, str(ENGINE_DIR / (name + ".py")), url, "test"], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
-        self.addCleanup(proc.communicate)
-        self.addCleanup(proc.terminate)
-        return Output(proc)
+        out = Output(proc)
+
+        def stop():
+            # Output owns both pipes. communicate() would race its readers during shutdown.
+            proc.terminate()
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            proc.stdin.close()
+            for thread, pipe in ((out.reader, proc.stdout), (out.log_reader, proc.stderr)):
+                thread.join(10)
+                self.assertFalse(thread.is_alive(), "engine pipe reader did not stop")
+                pipe.close()
+
+        self.addCleanup(stop)
+        return out
 
     def play(self, name, path, limit=None):
         Feed.begun = time.monotonic()
