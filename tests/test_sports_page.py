@@ -1423,6 +1423,14 @@ return { first, teams, found, picked, countries, asked, regions: st.filter.filte
         self.assertIn("JustWatch: Could not refresh 2 days", got)
         self.assertNotIn("resolver", got)
 
+    def test_justwatch_raw_failure_keeps_only_the_http_status(self):
+        got = self.run_js("""return statusHtml({ sources: {
+  justwatch: "JustWatch answered HTTP 502: resolver rpc error: Unavailable"
+} });""")
+        self.assertIn("JustWatch: Could not refresh the schedule (HTTP 502)", got)
+        self.assertNotIn("resolver", got)
+        self.assertNotIn("Unavailable", got)
+
     def test_disclosure_toggles_and_retry_uses_the_rows_full_key(self):
         got = self.run_js("""
 await pickDay(undefined); await showView("browse");
