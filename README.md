@@ -2316,6 +2316,9 @@ The page has two views and a list of sports on the left (a row of chips on a pho
   its games, then its clubs. Events without teams, such as a WWE show, a UFC card or a golf tournament, are listed
   too. An opened club lists all of its games.
 
+If coax can't refresh the games on the page, it keeps them in view and turns off the buttons that change
+your guide. Tap *Retry*. Once the games refresh, you can change your guide again.
+
 Tap a league's or a club's name, in either view or in the search results, to see it alone in Browse: all of its
 games, in every competition it plays in, so a club's cup game shows up next to its league games. The page's address
 names it (`#/sports/browse?league=...` or `?team=...`), so the browser's Back button returns to where you were and
