@@ -80,7 +80,7 @@ HTTPS_PORT = 7782    # the same app over TLS for the home network, while Setting
 TUNNEL_PORT = 7781   # cloudflared only; never published. Every request here must sign in, but for OPEN_PATHS and OPEN_PREFIXES
 # What a request from outside the home network may reach without signing in: the sign-in page and what it loads, and
 # static files the owner put into the data folder's tv folder (_serve_page).
-OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/remote.js", "/app.css", "/api/auth/login", "/api/auth/me", "/api/auth/logout",
               "/client/v1/server", "/client/v1/login", "/client/v1/link/start", "/client/v1/link/poll", "/tv", "/tv/",
               "/invite.html", "/invite.js", "/api/invite/look", "/api/invite/code",
               "/api/invite/accept")

@@ -3,7 +3,7 @@
 // A provider's stream can be added as a channel or as a backup from everywhere it shows. A row with something to play
 // has a play button: the Watch dialog plays it in the browser, and the dock keeps it playing in a corner of the page.
 import { api, routes } from "../api.js";
-import { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce, cached } from "../ui.js";
+import { $, $$, can, esc, icon, fmtInt, fmtAgo, emptyState, checkHtml, openModal, toast, toastError, busy, debounce, logo, cached } from "../ui.js";
 import { invalidate } from "../state.js";
 import { createPlayer, codecName, logoHtml, headHtml, providerOf, feedIdent } from "./watch.js";
 
@@ -53,10 +53,10 @@ const CHANNEL = { key: "coax.guide.channelWidth", min: 160, max: 480, base: 236,
 function channelWidth(px) {
   return Number.isFinite(px) ? Math.min(CHANNEL.max, Math.max(CHANNEL.min, Math.round(px))) : CHANNEL.base;
 }
-function readChannelWidth() {
+function readChannelWidth(base = CHANNEL.base) {
   try {
     const stored = localStorage.getItem(CHANNEL.key);
-    return stored == null ? CHANNEL.base : channelWidth(Number(stored));
+    return stored == null ? base : channelWidth(Number(stored));
   } catch { return CHANNEL.base; }
 }
 function applyChannelWidth() {
@@ -140,6 +140,9 @@ function freshState() {
     errorHtml: "",        // as drawn, to change them only when they differ
     agesHtml: "",
     player: null,         // the one player of the page (pages/watch.js), made at the first play
+    drawnStart: null,     // animate changes to the time window only once the new listings arrive
+    lastChannel: null,    // only channels that reached the playing state, for this Guide visit
+    previousChannel: null,
     playing: null,        // what it was last told to play: {key, feed, name}
     playerAt: null,       // where its element is: the Watch dialog's state, "dock", or null
     watch: null,          // the open Watch dialog's state
@@ -153,7 +156,7 @@ export function mount(el) {
   S.narrow = matchMedia("(max-width: 900px)");
   S.narrow.addEventListener("change", onWidth);
   S.clock = setInterval(tick, 60000);
-  S.channelWidth = readChannelWidth();
+  S.channelWidth = readChannelWidth(document.body.classList.contains("tv") ? 320 : CHANNEL.base);
   renderFrame();
   applyChannelWidth();
   loadInfo();             // not awaited: the router moves the focus after mount, and a search may be typed by then
@@ -463,7 +466,8 @@ function renderFrame() {
   root.innerHTML = `
   <div class="page-head gd-page-head">
     <div>
-      <h1>Guide</h1>
+      <div class="row gd-heading"><h1>Guide</h1>
+        <button class="btn btn-sm gd-jump" data-now disabled>On now</button></div>
       <p class="sub">What is on, across your channels, Channels DVR and your providers.</p>
     </div>
     <div class="page-actions gd-time" role="group" aria-label="Day and time">
@@ -547,6 +551,12 @@ function onClick(e) {
     kept[d.toggle] = !kept[d.toggle];
     renderControls();
     load();
+  } else if ("now" in d) {
+    kept.view = "grid";
+    renderControls();
+    renderBody();
+    $("#gdBox", root).scrollLeft = 0;
+    goTo({});
   } else if (d.move) move(Number(d.move));
   else if ("retry" in d || "more" in d) {
     $("#gdBox", root).focus({ preventScroll: true });       // the button goes away
@@ -606,6 +616,7 @@ function renderControls() {
   for (const b of $$(".seg [data-view]", root)) {
     b.setAttribute("aria-pressed", String(b.dataset.view === kept.view));
     if (b.dataset.view === "airings") b.textContent = airingsLabel();
+    if (b.dataset.view === "grid") b.textContent = S.narrow.matches ? "Now & next" : "Grid";
   }
 }
 // Where the hours asked for start, also before the answer and after a failure.
@@ -620,6 +631,11 @@ function renderTime() {
   if (!S.grid) return;
   const at = shownStart(), day = dayOf(at), list = days(), today = list[0].day, clock = clockOf(at), off = kept.view === "airings";
   S.today = today;
+  const jump = $("[data-now]", root);
+  if (jump) {
+    jump.disabled = false;
+    jump.ariaPressed = String(!off && unpinned(S.when));
+  }
   if (!list.some((d) => d.day === day)) list.unshift({ day, text: calendarText(at, S.info.zone) });   // midnight passed
   const set = (sel, options, value) => {
     const el = $(sel, root), html = options.map(([v, text]) => `<option value="${esc(v)}">${esc(text)}</option>`).join("");
@@ -668,7 +684,8 @@ const placeHtml = (row) => `<div class="gd-place" ${keyAttrs(row)}>${channelHtml
 function channelHtml(row, inGrid = false) {
   const on = row.channel_name, state = {       // of a provider's stream. The name can be cut off, so it is last
     added: on ? `Added to ${on}` : "Added", off: on ? `Added, turned off: ${on}` : "Added, turned off" }[row.state];
-  return `${logoHtml(rowLogo(row))}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
+  const src = rowLogo(row);
+  return `${src ? logoHtml(src) : logo("", row.name, "gd-logo")}<div class="gd-ch" data-pop="${esc(channelText(row))}" data-pop-sub="${esc([row.source_name, row.group, state].filter(Boolean).join(", "))}">
     <div class="gd-ch-name ellip">${row.number ? `<span class="num gd-num">${esc(row.number)}</span> ` : ""}${esc(row.name)}</div>
     <div class="gd-ch-meta"><span class="ellip">${esc(row.feed || (row.kind === "stream" && row.group ? `${row.fc ? "FC" : row.source_name} - ${row.group}` : row.source_name))}</span>${row.how === "name" ? `<span class="gd-tag">matched by name</span>` : row.how === "fastchannels" ? `<span class="gd-tag">guide from FastChannels</span>` : ""}${state ? `<span class="gd-tag gd-${row.state} ellip">${esc(state)}</span>` : ""}</div></div>${playHtml(row, inGrid)}${actionsHtml(row, inGrid)}`;
 }
@@ -707,7 +724,7 @@ function cellHtml(p, start, stop) {
   const also = alsoText(p.row, p), when = [spanText(p), also].filter(Boolean).join(", ");
   const label = [titleText(p), when, p.row && channelText(p.row)].filter(Boolean).join(", ");
   return `<div class="gd-cell" role="gridcell" style="left:${pct(from - start)}%;width:${pct(to - from)}%">
-    <button class="gd-prog" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(when)}">
+    <button class="gd-prog" data-stop="${esc(p.stop)}" tabindex="-1" ${programAttrs(p.row?.key, p)} aria-label="${esc(label)}" data-pop="${esc(titleText(p))}" data-pop-sub="${esc(when)}">
       ${p.start < start ? `<span class="gd-earlier">${icon("chevron")}</span>` : ""}<span class="gd-prog-text"><span class="gd-title ellip">${esc(p.title)}</span><span class="gd-sub ellip">${esc(also || p.subtitle || spanText(p))}</span></span></button></div>`;
 }
 function rowHtml(row, start, stop) {
@@ -875,7 +892,10 @@ const watchBody = () => `<div class="gd-w"><div class="gd-w-steps" data-part="st
   <div class="gd-w-cols"><div class="gd-w-main"><div class="gd-w-slot" data-slot></div>
   <p class="gd-w-how small"><span data-how></span><button class="btn btn-ghost btn-sm" data-stats aria-expanded="false">Stats</button></p>
   <div class="gd-w-stats small" data-panel role="status" hidden></div></div>
-  <div class="gd-w-side">${WATCH_PARTS.map((name) => `<div class="gd-w-${name}" data-part="${name}"></div>`).join("")}</div></div>
+  <div class="gd-w-side">
+  <button class="btn gd-browse" data-browse aria-expanded="false">${icon("guide")}Quick Guide</button>
+  <div class="gd-quick" role="group" aria-label="Quick Guide" hidden></div>
+  ${WATCH_PARTS.map((name) => `<div class="gd-w-${name}" data-part="${name}"></div>`).join("")}</div></div>
   <div class="gd-w-more" data-part="more"></div></div>`;
 const part = (W, name) => $(`[data-part="${name}"]`, W.m.body);
 const isLive = () => !!S.player && ["loading", "playing"].includes(S.player.state);
@@ -951,19 +971,91 @@ function statsHtml(s) {
 function watchDialog(key, program = null, { play = false, from = key, fromDock = false } = {}) {
   S.watch?.m.close();
   const W = { key: null, from, program: null, info: null, feed: 0, stats: false, infoTurn: 0, detailTurn: 0, also: [] };
-  W.m = openDialog({ title: "Watch", wide: true, body: watchBody(), onClose: () => closedWatch(W) });
+  W.m = openDialog({
+    title: "Watch", wide: true, body: watchBody(), onClose: () => closedWatch(W),
+    onEscape() {
+      if ($(".gd-quick", W.m.body).hidden) return false;
+      browse(W, false);
+      return true;
+    },
+  });
   S.watch = W;
+  const toggle = $("[data-browse]", W.m.body);
+  if (toggle) toggle.hidden = !S.grid?.rows.some((r) => r.plays);
   $("[data-close]", W.m.el).setAttribute("autofocus", "");       // not an action, however soon they come
   W.m.el.addEventListener("click", (e) => onWatchClick(W, e));
   showRow(W, key, program, { play, from, fromDock });
   return W;
 }
+// Browse the loaded grid without tuning a preview or reserving another provider line.
+function quickHtml(W) {
+  const now = nowSec(), rows = (S.grid?.rows || []).filter((r) => r.plays);
+  const last = rows.find((r) => r.key === S.previousChannel && r.key !== W.key);
+  const pick = (row) => {
+    const p = onNow(row), next = row.programs?.find((x) => x.start > now);
+    const progress = p ? Math.floor(100 * (now - p.start) / (p.stop - p.start)) : 0;
+    return `<button data-tune="${esc(row.key)}" aria-current="${row.key === W.key}">
+      <strong>${esc(channelText(row))}</strong>
+      ${p ? `<span>${esc(titleText(p))} · ${Math.ceil((p.stop - now) / 60)} min left</span>
+        <span class="gd-progress" aria-hidden="true" style="--elapsed:${progress}%"></span>` : ""}
+      ${next ? `<small>${esc(timeText(next.start, S.info.zone))} · ${esc(titleText(next))}</small>` : ""}
+    </button>`;
+  };
+  return (last ? `<div class="stat-label">Last channel</div>${pick(last)}` : "") +
+    `<div class="stat-label">Channels in view</div>` + rows.filter((r) => r !== last).map(pick).join("");
+}
+function browse(W, open) {
+  const toggle = $("[data-browse]", W.m.body), list = $(".gd-quick", W.m.body);
+  toggle.setAttribute("aria-expanded", String(open));
+  W.pendingTune = null;
+  list.removeAttribute("aria-busy");
+  W.browsing = open;
+  list.hidden = !open;
+  if (open) {
+    list.innerHTML = quickHtml(W);
+    list.querySelector("button")?.focus();
+  } else {
+    list.innerHTML = "";
+    toggle.focus();
+  }
+}
+
+// Resolve the new channel before leaving the current one. A later choice or Escape cancels the switch.
+async function tuneFromGuide(W, key) {
+  if (W.key === key) {
+    browse(W, false);
+    showRow(W, key, null, { play: true });
+    return;
+  }
+  if (W.pendingTune?.key === key) return;
+  const pending = { key };
+  W.pendingTune = pending;
+  const list = $(".gd-quick", W.m.body);
+  list.setAttribute("aria-busy", "true");
+  let info;
+  try { info = await api.guideWatch(key); } catch { /* the current stream remains open */ }
+  if (S?.watch !== W || W.pendingTune !== pending) return;
+  if (!info?.feeds?.length) {
+    W.pendingTune = null;
+    list.removeAttribute("aria-busy");
+    toast("Could not switch channels", "No feed was available. Try again.", "bad");
+    return;
+  }
+  browse(W, false);
+  if (S.playerAt === W) stopPlayer();
+  showRow(W, key, null, { play: true, info });
+}
+
 function onWatchClick(W, e) {
   const find = (sel) => e.target.closest(sel);
   let b;
-  if ((b = find("[data-also]"))) showRow(W, W.key, W.also[b.dataset.also], { from: W.from });
-  else if ((b = find("[data-step]"))) step(W, Number(b.dataset.step));
-  else if ((b = find("[data-feed]"))) startPlay(W, Number(b.dataset.feed));
+  if ((b = find("[data-browse]"))) browse(W, b.getAttribute("aria-expanded") !== "true");
+  else if ((b = find("[data-tune]"))) tuneFromGuide(W, b.dataset.tune);
+  else if ((b = find("[data-also]"))) showRow(W, W.key, W.also[b.dataset.also], { from: W.from });
+  else if ((b = find("[data-step]"))) {
+    if (W.browsing) browse(W, false);
+    step(W, Number(b.dataset.step));
+  } else if ((b = find("[data-feed]"))) startPlay(W, Number(b.dataset.feed));
   else if ((b = find("[data-stats]"))) {
     W.stats = !W.stats;
     b.setAttribute("aria-expanded", String(W.stats));
@@ -986,7 +1078,7 @@ function onWatchClick(W, e) {
   }
 }
 // Show another row, or another program of the row, in the open dialog.
-function showRow(W, key, program, { play = false, from = key, fromDock = false } = {}) {
+function showRow(W, key, program, { play = false, from = key, fromDock = false, info = null } = {}) {
   const same = W.key === key, row = rowOf(key);
   Object.assign(W, { key, from, program: program || (from === key ? onNow(row) : null) });
   W.also = W.program && kept.view === "grid" ? alsoAt(S.grid?.rows.find((r) => r.key === from), W.program) : [];
@@ -999,7 +1091,8 @@ function showRow(W, key, program, { play = false, from = key, fromDock = false }
     part(W, "buttons").innerHTML = buttonsHtml(W);
   }
   if (fromDock && S.playerAt === "dock" && S.playing?.key === key) placePlayer(W);        // back from the dock: it plays on
-  if (!same) loadWatch(W);
+  if (info) { W.infoTurn++; showFeeds(W, info); }
+  else if (!same) loadWatch(W);
   else if (play && W.info) startPlay(W, W.feed);
   loadDetails(W);
   watchClock();
@@ -1023,6 +1116,10 @@ async function loadWatch(W) {
   });
   const info = await askFor(W.m, request, "Could not load what this row plays.", (html) => html, feeds, () => W.infoTurn === turn && W.key === key);
   if (info === undefined) return;
+  showFeeds(W, info);
+}
+function showFeeds(W, info) {
+  const key = W.key;
   W.info = info || { gone: true, feeds: [] };
   if (info) part(W, "head").innerHTML = headHtml({ ...info, logo: rowLogo({ key, logo: info.logo }) });
   W.feed = Math.min(W.feed, Math.max(0, W.info.feeds.length - 1));
@@ -1088,7 +1185,7 @@ function startPlay(W, index) {
     S.playing = { key: W.key, feed: index, name: W.info.name };
     S.player.play({ row: W.key, feed: feedIdent(feed), provider: providerOf(feeds, feed) });
     // On a phone the player sits below the row and its feeds: bring it on screen.
-    if (S.narrow.matches) $("[data-slot]", W.m.body)?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    if (S.narrow.matches) $("[data-slot]", W.m.body)?.scrollIntoView?.({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   }
   drawFeeds(W);
   $('[data-do="vlc"]', part(W, "buttons"))?.setAttribute("href", routes.watchM3u({ row: W.key, ...feedIdent(feed) }));
@@ -1142,6 +1239,10 @@ function stopPlayer() {
   if (S.watch) drawFeeds(S.watch);
 }
 function onPlayerState() {
+  if (S?.player?.state === "playing" && S.playing && S.lastChannel !== S.playing.key) {
+    S.previousChannel = S.lastChannel;
+    S.lastChannel = S.playing.key;
+  }
   if (!S?.watch) return;
   drawFeeds(S.watch);
   watchClock();
@@ -1404,7 +1505,14 @@ function render(kind, toTop = false) {
 }
 function renderBody(toTop = false) {
   const box = $("#gdBox", root), had = box.contains(document.activeElement) && document.activeElement !== box;
+  const start = kept.view === "grid" ? S.grid?.start : null;
+  const previous = S.drawnStart;
+  S.drawnStart = start;
   box.innerHTML = (kept.view === "grid" ? gridHtml() : airingsHtml()) + `<div class="gd-end" id="gdEnd"></div>`;
+  if (previous && start && previous !== start) {
+    box.classList.toggle("earlier", start < previous);
+    box.firstElementChild?.classList.add("gd-shift");
+  }
   box.tabIndex = S.narrow.matches ? -1 : 0;       // there the page scrolls, not the box
   if (toTop) box.scrollTop = 0;
   if (had) box.focus({ preventScroll: true });
@@ -1495,6 +1603,7 @@ function placeAges() {
   else box.after(el);
 }
 function onWidth() {
+  renderControls();
   placeAges();
   renderAges();
   renderBody();
@@ -1503,6 +1612,13 @@ function onWidth() {
 
 // ---------- The time it is ----------
 function drawNow() {
+  const now = nowSec();
+  for (const button of $$(".gd-prog[data-stop]", root)) {
+    const { start, stop } = button.dataset;
+    if (button.classList.toggle("on-air", start <= now && now < stop)) {
+      button.style.setProperty("--elapsed", `${100 * (now - start) / (stop - start)}%`);
+    }
+  }
   const line = $(".gd-now", root);
   if (!line) return;
   const { start } = S.grid, stop = shownStop(), at = (nowSec() - start) / (stop - start);
@@ -1515,6 +1631,13 @@ function tick() {
   if (!S.info) return;
   renderAges();
   drawNow();
+  if (S.watch?.browsing && !S.watch.pendingTune) {
+    const list = $(".gd-quick", S.watch.m.body), focused = document.activeElement?.dataset.tune;
+    const top = list.scrollTop;
+    list.innerHTML = quickHtml(S.watch);
+    list.scrollTop = top;
+    if (focused) $$("[data-tune]", list).find((b) => b.dataset.tune === focused)?.focus({ preventScroll: true });
+  }
   if (S.grid && S.today !== dayOf(nowSec()) && !document.activeElement?.closest(".gd-time select")) {    // not under an open menu
     renderTime();
     const corner = $(".gd-corner [data-day]", root);
@@ -1554,16 +1677,16 @@ function onGridKey(e) {
   const el = e.target.closest(".gd-table button");
   const [across, down] = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key] || [];
   if (!el || across === undefined || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-  e.preventDefault();
   const step = (x) => (down > 0 ? x.nextElementSibling : x.previousElementSibling);
   let row = el.closest(".gd-row");
   if (across) {
     const all = $$("button", row), to = all[all.indexOf(el) + across];
-    if (to) focusOn(to, true);
+    if (to) { e.preventDefault(); focusOn(to, true); }
     return;
   }
   do row = step(row); while (row && !$("button", row));
   if (!row) return;
+  e.preventDefault();
   // The program that is on at the same time, or the nearest. From an action to an action, if the row has one.
   const alike = $$(el.matches(".gd-act") ? ".gd-act" : ".gd-prog", row);
   const left = el.getBoundingClientRect().left + 1;

@@ -37,10 +37,16 @@ export function setBadge(id, text) {
 
 let routeTurn = 0;   // counts page loads; a load finishing after a newer one started is dropped
 async function route() {
-  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "channels").toLowerCase();
+  const id = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] || "guide").toLowerCase();
   const page = pages().find((p) => p.id === id) || HIDDEN.find((p) => p.id === id) || pages()[0];
   document.body.classList.toggle("watch-only", page.id === "watch");
-  renderNav(page.id);
+  const nav = $("#nav");
+  if (!nav.children.length) renderNav(page.id);
+  for (const link of nav.children) {
+    if (link.hash === "#/" + page.id) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  revealNav();
   // Same page, another part of its address (Settings' #/settings/<section>, or the sidebar's plain #/settings while
   // there): a page that can follow the address itself does, instead of a remount that would drop its unsaved edits.
   // reroute() returns false when a fresh load is better (nothing unsaved), and then the page remounts as before.
@@ -70,8 +76,32 @@ async function route() {
   } catch (e) {
     console.error(e);
   }
-  main.focus({ preventScroll: true });
+  if (turn !== routeTurn || document.querySelector(".modal") || main.contains(document.activeElement)) return;
+  if (document.body.classList.contains("tv") && page.id !== "watch") {
+    nav.querySelector("[aria-current]")?.focus();
+  } else main.focus({ preventScroll: true });
 }
+
+// Scroll only the rail. Moving the document here would lose the Guide's place.
+function revealNav() {
+  const nav = $("#nav"), link = nav.querySelector("[aria-current]");
+  if (!link || !nav.clientWidth) return;
+  if (nav.scrollWidth > nav.clientWidth) {
+    nav.scrollTo({ left: link.offsetLeft + (link.offsetWidth - nav.clientWidth) / 2,
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  } else link.scrollIntoView({ block: "nearest" });
+}
+window.addEventListener("resize", revealNav);
+$("#nav").addEventListener("keydown", (event) => {
+  const horizontal = matchMedia("(max-width: 900px)").matches;
+  const keys = horizontal ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
+  if (event.altKey || event.metaKey || event.ctrlKey || !keys.includes(event.key)) return;
+  const link = event.target.closest("a");
+  const next = event.key === keys[0] ? link.previousElementSibling : link.nextElementSibling;
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+});
 
 // ---------- Theme ----------
 function applyThemeIcon() {

@@ -2130,6 +2130,12 @@ Channels DVR, which is not affected. coax does not come with an app, and this wo
 
 ## Guide
 
+The browser opens on *Guide*. Select **On now** to return from a different time or a search's Airings view.
+The copper bar under a current program shows how much has aired. On phones, swipe the navigation row to reach more pages.
+
+TV browsers can use the remote's arrow keys and Select. On a living-room PC, open `/?tv=1` on your coax server
+for the same controls. From *Guide* in the sidebar, press Right to enter the grid. Escape returns to the sidebar.
+
 The *Guide* page answers "where is this on?" in one place. It shows three kinds of channels together:
 
 - your coax channels that are turned on
@@ -2214,6 +2220,10 @@ automatic sync sends the change to Channels DVR like any other. Adding a stream 
 pick the group.
 
 ### Watching in the browser
+
+**Quick Guide** in the Watch dialog lists playable channels from the loaded guide rows. You can browse while watching.
+Select a channel to switch. **Last channel** returns to the previous channel when it is still in the list.
+Escape closes Quick Guide and keeps the player open. Escape again closes Watch.
 
 A channel or stream that can play has a play button beside its name. It opens the *Watch* dialog and plays; clicking
 a program opens the same dialog without playing. The dialog shows the channel, what is on now and the channel's
