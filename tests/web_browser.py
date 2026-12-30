@@ -30,7 +30,7 @@ def chromium():
 def fixture(route):
     path = urlsplit(route.request.url).path
     if path == "/":
-        return route.fulfill(content_type="text/html", body='<body data-role="admin"><main></main><div id="modalRoot"></div></body>')
+        return route.fulfill(content_type="text/html", body='<body data-role="admin"><main></main><div id="modalRoot"></div><div id="toasts"></div></body>')
     if path == "/app.js":
         return route.fulfill(content_type="text/javascript", body="export const refreshNetwork = () => {}, placeName = String;")
     if path.endswith(".js"):

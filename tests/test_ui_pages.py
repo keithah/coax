@@ -1910,7 +1910,7 @@ const esc = (s) => String(s ?? "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const icon = () => ""; const fmtAgo = (v) => "ago(" + v + ")";
 let root = { querySelector: () => null }; const els = {};
 let cfg = { channels_dvr: { url: "http://dvr-a:8089" } };   // the list's DVR, bound into download links
-const $ = (sel) => (els[sel] ??= { innerHTML: "", querySelector: () => null });
+const $ = (sel) => (els[sel] ??= { innerHTML: "", ownerDocument: {}, querySelector: () => null });
 const $$ = (sel) => els[sel] || [];
 let admin = false, confirmAnswer = true; const asked = [], toasts = [];
 const can = () => admin;
@@ -1979,7 +1979,7 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   dvrAdminClients = CLIENTS;
   let details;
   els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : null,
+    ownerDocument: {}, querySelector: (sel) => sel === "details" ? details : null,
     set innerHTML(html) {
       details = { querySelector: () => null, open: html.includes("<details open"), editor: html.includes("data-dvrclienteditor") };
     }
@@ -2002,7 +2002,7 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
 (async () => {
   let details;
   els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : null,
+    ownerDocument: {}, querySelector: (sel) => sel === "details" ? details : null,
     set innerHTML(html) { details = html.includes("<details") ? { open: false, querySelector: () => null } : null; }
   };
   await loadDvrAdminClients();
@@ -2038,16 +2038,18 @@ Promise.all([api.dvrBackups(dest), api.dvrClients(dest), api.dvrClientSettings("
   dvrAdminClients = CLIENTS;
   let details, focused, rows;
   els["#dvrAdminClients"] = els["#dvrAdminClientList"] = {
-    querySelector: (sel) => sel === "details" ? details : sel === "[data-dvrclient]:focus" ? focused : null,
+    ownerDocument: { get activeElement() { return focused; } },
+    contains: row => rows.includes(row),
+    querySelector: (sel) => sel === "details" ? details : null,
     querySelectorAll: () => rows,
     set innerHTML(html) {
       focused = null;
       const away = html.split("<details")[1];
       const cid = away?.match(/data-dvrclienteditor="([^"]+)"/)?.[1];
-      details = away && { open: away.startsWith(" open"),
+      details = away && { open: away.startsWith(" open"), contains: row => away.includes(row.dataset.dvrclient),
         querySelector: () => cid && { dataset: { dvrclienteditor: cid } } };
       rows = Array.from(html.matchAll(/data-dvrclient="([^"]+)"/g), ([_, dvrclient]) => ({
-        dataset: { dvrclient }, focus() { focused = this; }
+        dataset: { dvrclient }, closest() { return this; }, focus() { focused = this; }
       }));
     }
   };

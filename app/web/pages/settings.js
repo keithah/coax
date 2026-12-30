@@ -476,7 +476,8 @@ function dvrAdminEditorCurrent(c) {
 }
 function replaceDvrSection(el, html, section = el) {
   // The user may have moved on since pressing Refresh. Capture focus at each redraw.
-  const active = el.querySelector(":focus");
+  const current = el.ownerDocument.activeElement;
+  const active = current && el.contains(current) ? current : null;
   el.innerHTML = html;
   // Client rows and editor fields have their own restoration after the disclosure opens.
   if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
@@ -506,8 +507,8 @@ function drawDvrAdminBackups() {
   }
   replaceDvrSection(list, dvrBackupListHtml(dvrAdminBackups, dvrAdminBackupsError), el);
   if (actions) {
-    const hide = !dvrAdminBackups || !!dvrAdminBackupsError;
-    if (hide && actions.contains(document.activeElement)) el.querySelector("[data-dvradmin-refresh]").focus();
+    const hide = !!dvrAdminBackupsError;
+    if (hide && actions.contains(document.activeElement)) el.querySelector("[data-dvradmin-refresh]").focus({ preventScroll: true });
     actions.hidden = hide;
   }
 }
@@ -522,7 +523,8 @@ function replaceDvrClients(el, html) {
   const oldEditor = editorId(previous);
   // Search results and read errors temporarily remove the disclosure.
   if (previous) dvrAdminAwayOpen = previous.open;
-  const focused = el.querySelector("[data-dvrclient]:focus")?.dataset.dvrclient;
+  const current = el.ownerDocument.activeElement;
+  const focused = current && el.contains(current) && current.dataset.dvrclient;
   replaceDvrSection(el, html);
   const away = el.querySelector("details");
   // Reveal an editor entering this group, but respect a collapse around the same editor.
@@ -530,6 +532,7 @@ function replaceDvrClients(el, html) {
   if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
+    if (row && away?.contains(row)) away.open = true;
     (row || el.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
   }
 }
@@ -588,6 +591,7 @@ function redrawDvrEditor(draw) {
     if (focus) root?.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
     return;
   }
+  let target;
   for (const el of fields(after)) {
     if (edits.has(key(el))) {
       const [edited, value] = edits.get(key(el));
@@ -595,7 +599,13 @@ function redrawDvrEditor(draw) {
       edits.delete(key(el));  // fields still hidden by a failed read stay in the draft
       el.dataset.edited = edited;
     }
-    if (focus === key(el)) el.focus({ preventScroll: true });
+    if (focus === key(el)) target = el;
+  }
+  if (focus) {
+    target?.focus({ preventScroll: true });
+    if (!after.contains(document.activeElement)) {
+      root.querySelector('[data-dvradmin-refresh="clients"]')?.focus({ preventScroll: true });
+    }
   }
 }
 async function loadDvrAdminClients() {
@@ -642,8 +652,7 @@ async function openDvrAdminClient(cid, again) {   // again: read the open client
   if ("e" in got) dvrAdminSettingsError = got.e?.message || String(got.e); else dvrAdminSettings = got.v || {};
   if ("e" in glob) dvrAdminGlobalError = glob.e?.message || String(glob.e); else dvrAdminGlobal = glob.v || {};
   if (root !== mine) return;
-  if (again) redrawDvrEditor(drawDvrAdminClientList);
-  else drawDvrAdminClientList();
+  redrawDvrEditor(drawDvrAdminClientList);
 }
 // What a restore answers ({ok, state, path}): Channels DVR is back, or it is not known to be.
 function dvrAdminRestored(r) {

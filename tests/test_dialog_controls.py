@@ -221,6 +221,9 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             picker = page.locator("#dvrAdminBackups input[type=file]")
             picker.wait_for()
             original = picker.element_handle()
+            with page.expect_file_chooser() as opening:
+                picker.click()
+            chooser = opening.value
             for selector, label in (('a[download]', "Download"), ('[data-dvract="backup-delete"]', "Delete")):
                 target = page.locator("#dvrAdminBackups " + selector)
                 target.focus()
@@ -228,7 +231,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 page.get_by_text(label + " done", exact=True).wait_for()
                 focused(target)
             self.assertTrue(original.evaluate("el => el.isConnected"))
-            picker.set_input_files({"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
+            chooser.set_files({"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
             picker.focus()
             refresh("backups", "backups", {"error": "offline"}, 503)
             picker.wait_for(state="hidden")
@@ -237,6 +240,17 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             picker.wait_for()
             self.assertTrue(original.evaluate("el => el.isConnected"))
             self.assertEqual(picker.evaluate("el => el.files[0]?.name"), "chosen.zip")
+            page.evaluate("document.body.dataset.role = 'manager'")
+            refresh("backups", "backups", {"backups": [{"name": "manager.zip"}]})
+            page.get_by_text("manager.zip", exact=True).wait_for()
+            self.assertEqual(page.locator("[data-backup-actions]").count(), 0)
+            refresh("backups", "backups", {"backups": [{"name": "next.zip"}]})
+            page.get_by_text("next.zip", exact=True).wait_for()
+            self.assertEqual(page.locator("[data-backup-actions]").count(), 0)
+            page.evaluate("document.body.dataset.role = 'admin'")
+            refresh("backups", "backups", {"backups": []})
+            picker.wait_for()
+            self.assertEqual(picker.evaluate("el => el.files.length"), 0)
 
             summary = page.locator("#dvrAdminClients summary")
             summary.click()
@@ -258,6 +272,41 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             refresh("clients", "clients", {"clients": []})
             row.wait_for(state="detached")
             focused(page.locator('[data-dvradmin-refresh="clients"]'))
+
+    def test_focused_client_moves_offline_and_early_alias_edits_survive(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(6000)
+            page.route("**/*", fixture)
+            states = iter([{"id": "a", "hostname": "Active TV", "connected": True},
+                           {"id": "a", "hostname": "Offline TV"}])
+            page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={"clients": [next(states)]}))
+            page.goto("http://coax.test/")
+            page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
+            page.click("#sTab-outputs")
+            row = page.locator('[data-dvrclient="a"]')
+            row.focus()
+            page.locator('[data-dvradmin-refresh="clients"]').evaluate("button => button.click()")
+            page.get_by_text("Offline TV", exact=True).wait_for()
+            self.assertTrue(row.evaluate("el => el === document.activeElement"))
+            row.evaluate("""row => {
+                row.click();
+                const alias = document.querySelector('[data-dvrf="alias"]');
+                alias.focus();
+                alias.value = "Early edit";
+                alias.dispatchEvent(new Event("input", {bubbles: true}));
+            }""")
+            page.locator('[data-dvrf="key"]').wait_for()
+            alias = page.locator('[data-dvrf="alias"]')
+            self.assertEqual(alias.input_value(), "Early edit")
+            self.assertTrue(alias.evaluate("el => el === document.activeElement"))
+            page.route("**/api/dvr/clients/a/settings?*", lambda route: route.fulfill(status=503, json={"error": "gone"}))
+            page.locator('[data-dvract="setting"]').evaluate("""button => {
+                button.click();
+                document.querySelector('[data-dvrf="value"]').focus();
+            }""")
+            page.locator('[data-dvrf="key"]').wait_for(state="detached")
+            self.assertTrue(page.locator('[data-dvradmin-refresh="clients"]').evaluate("el => el === document.activeElement"))
 
     def test_catalog_image_error_reaches_the_station_lookup(self):
         with chromium() as browser:
