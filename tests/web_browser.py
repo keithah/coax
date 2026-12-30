@@ -5,6 +5,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from tests.web_node import WEB
+
 
 @contextmanager
 def chromium():
@@ -23,9 +25,6 @@ def chromium():
             yield browser
         finally:
             browser.close()
-
-
-WEB = Path(__file__).resolve().parents[1] / "app" / "web"
 
 
 def fixture(route):
