@@ -16,7 +16,7 @@ export const st = {};
 let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a save landing after leaving touches no visit state
 
 function reset() {
-  Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, browse: null, browseError: null, focus: null,
+  Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, browse: null, browseError: null, browsePending: false, focus: null,
     q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(["sport"]), teams: {}, leagues: {}, error: null });
 }
 reset();
@@ -95,12 +95,14 @@ function onClick(e) {
   else if (d.tab) go(d.tab === "browse" ? "#/sports/browse" : "#/sports");
   else if (d.date) pickDay(d.date);
   else if (d.pin) pin(d.pin, t.getAttribute("aria-pressed") !== "true");
-  else if (d.fav && !focusLocked()) favorite(d.fav, d.key, t.getAttribute("aria-pressed") !== "true");
+  else if (d.fav && !t.disabled && !st.focus?.error) favorite(d.fav, d.key, t.getAttribute("aria-pressed") !== "true");
   else if (d.sport) pickSport(d.sport);
   else if (d.team) openTeam(d.team);
   else if (d.league) openLeague(d.league);
-  else if (d.retryfocus && st.focus?.error) return loadFocus(st.focus);
-  else if (d.retrybrowse) return loadBrowse(st.sport);
+  else if (d.retryfocus && st.focus?.error && !st.focus.refreshing) return loadFocus(st.focus);
+  else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport);
+  else if (d.retryday && st.error && !st.error.pending) return loadDay(st.error.date, st.error.sport);
+  else if (d.retrysearch && st.found?.error) return search(st.q);
   else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
 }
 
@@ -129,6 +131,7 @@ function loadNode(row, retry) {
 
 function draw() {
   hideRefused();
+  panel?.redraw();
   if (!root) return;
   // the day strip and the phone's sport chips scroll sideways: keep where they were across a redraw
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
@@ -141,9 +144,16 @@ function draw() {
 
 // ---------- loading ----------
 
-async function loadDay(date, sport) {
+function retryHtml(which, message) {
+  return `<p class="sp-err small" role="alert">${esc(message)} <button type="button" class="btn btn-sm" data-retry${which}="1">Retry</button></p>`;
+}
+
+const refreshError = (what, reason) => `Could not refresh ${what}. Saved settings may be out of date. ${reason || ""}`.trim();
+
+async function loadDay(date, sport, refresh = false) {
   const visit = visitSeq, n = ++dayAsks;
   let day, error = null;
+  if (st.error) st.error.pending = true;
   st.picking = date && st.day && date !== st.day.date ? date : null;
   if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
@@ -151,11 +161,11 @@ async function loadDay(date, sport) {
   st.picking = null;
   if (day) {
     st.day = day;
-    st.sport = day.sport;
-    st.counter = day.counter;
+    if (!refresh) st.sport = day.sport;
+    st.counter = day.counter || st.counter;
     st.status = day.status || st.status;   // the index's last refresh and any source that failed
   }
-  st.error = error;
+  st.error = day ? null : { date, sport, message: st.day ? refreshError("the schedule", error) : error || "Could not load the schedule." };
   draw();
   drawFilter(true);   // the Filters button's count, also for a filter saved on another device
 }
@@ -165,19 +175,20 @@ async function loadDay(date, sport) {
 let browseAsks = 0;
 async function loadBrowse(sport, refresh = false) {
   const visit = visitSeq, n = ++browseAsks;
+  st.browsePending = true;
   if (!refresh) {
-    st.error = st.browseError = null;
-    if (st.browse?.sport !== sport) st.browse = null;
+    if (st.browse?.sport !== sport) st.browse = st.browseError = null;
     draw();
   }
   let browse = null, error = null;
   try { browse = await api.sportsBrowse(sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== browseAsks) return;
+  st.browsePending = false;
   if (browse) {
     st.browse = browse;
     st.browseError = null;
   } else if (st.view === "browse") {
-    st.browseError = error || "Could not load this sport.";
+    st.browseError = st.browse ? refreshError("Browse", error) : error || "Could not load this sport.";
   } else {
     st.browse = st.browseError = null;
   }
@@ -219,19 +230,20 @@ export async function openFocus(kind, key) {
 }
 
 // Each retry or refresh supersedes the previous read. Keep any games already shown during a refresh.
-async function loadFocus({ kind, key, data: previous = null }) {
-  const visit = visitSeq, focus = { kind, key, data: previous, refreshing: !!previous, error: null };
+async function loadFocus({ kind, key, data: previous = null, error: failed }) {
+  const visit = visitSeq, focus = { kind, key, data: previous, refreshing: !!failed, error: previous && failed };
   st.focus = focus;
-  draw();
+  if (!previous || failed) draw();
   let data = null, error = null;
   try { data = await (kind === "league" ? api.sportsLeague(key) : api.sportsTeam(key)); } catch (e) { error = e.message; }
   if (visit !== visitSeq || st.focus !== focus) return;     // another address since
   focus.refreshing = false;
   if (data?.[kind]) {
+    focus.error = null;
     focus.data = data;
     st.sport = data[kind].sport || st.sport;
   } else focus.error = previous
-    ? `Could not refresh this ${kind}. Saved settings may be out of date. ${error || ""}`.trim()
+    ? refreshError(`this ${kind}`, error)
     : error || `Could not load this ${kind}.`;
   draw();
 }
@@ -239,10 +251,11 @@ async function loadFocus({ kind, key, data: previous = null }) {
 // Teams and leagues are searched on the server; only the newest answer is drawn.
 export async function search(text) {
   const visit = visitSeq, n = ++asks;
+  if (st.q !== text || st.found?.error) st.found = null;
   st.q = text;
   let ans = null;
   if (text) {
-    try { ans = await api.sportsSearch(text, st.offseason); } catch (e) { ans = { error: e.message }; }
+    try { ans = await api.sportsSearch(text, st.offseason); } catch (e) { ans = { error: refreshError("search results", e.message) }; }
     if (visit !== visitSeq || n !== asks) return;
   }
   st.found = ans;
@@ -451,7 +464,7 @@ export function onChange(e) {
   if (fd.pick) return pick(fd.pick, fd.item, e.target.checked);
   const i = e.target.closest("input[data-guide], input[data-session]");
   if (!i) return null;
-  if (focusLocked() || i.getAttribute?.("aria-disabled") === "true") {
+  if (st.focus?.error || i.disabled) {
     i.checked = !i.checked;
     return false;
   }
@@ -497,39 +510,33 @@ function showRefused(anchor, text) {
 }
 
 // After a switch: everything on screen again, so the switches and each game's guide note agree with the server.
+let reloadAsks = 0;
 async function reload() {
-  const visit = visitSeq, day = st.day;
-  const askedAt = asks;   // a newer search supersedes this reload's search answer (CodeRabbit review)
+  const visit = visitSeq, day = st.day, n = ++reloadAsks;
   if (st.view !== "browse") {
     browseAsks++;
     st.browse = st.browseError = null;
   }
-  const [d, f] = await Promise.all([
-    day ? api.sportsDay(day.date, day.sport, st.offseason).then((x) => ({ day: x, fresh: true }), () => ({ day, fresh: false })) : null,
-    st.q ? api.sportsSearch(st.q, st.offseason).catch(() => st.found) : null,
+  await Promise.all([
+    day ? loadDay(st.picking || day.date, st.view === "schedule" ? st.sport : day.sport, true) : null,
+    st.q ? search(st.q) : null,
     st.focus ? loadFocus(st.focus) : null,
     st.view === "browse" ? loadBrowse(st.sport, true) : null,
   ]);
-  if (visit !== visitSeq) return;
-  // a day or sport picked while this was asking stays: the answer here is of the old one. A day that failed to
-  // load keeps the counter and status as they are: the limit saved a moment ago is the server's, not the answer's.
-  if (d && st.day === day) {
-    st.day = d.day;
-    if (d.fresh) { st.counter = d.day.counter || st.counter; st.status = d.day.status || st.status; }
-  }
-  if (f && askedAt === asks) st.found = f;
+  if (visit !== visitSeq || n !== reloadAsks) return;
   const open = Object.keys(st.teams), openLeagues = Object.keys(st.leagues);
   st.teams = {};
   st.leagues = {};
   await Promise.all([...open.map((k) => fillTeam(k)), ...openLeagues.map((k) => fillLeague(k))]);
-  if (visit === visitSeq) draw();
+  if (visit === visitSeq && n === reloadAsks) draw();
 }
 
 // ---------- drawing ----------
 
 export function bodyHtml() {
-  if (st.view !== "focus" && st.error && !st.day) return `<p class="faint small sp-pad">${esc(st.error)}</p>`;
-  if (st.view !== "focus" && st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
+  const failure = st.view === "schedule" && st.error ? retryHtml("day", st.error.message) : "";
+  if (failure && !st.day) return failure;
+  if (!failure && st.view !== "focus" && st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
   const tab = st.view === "focus" ? "browse" : st.view;
   const tabs = ["schedule", "browse"].map((v) => `<button role="tab" data-tab="${v}" aria-selected="${v === tab}">${v === "schedule" ? "Schedule" : "Browse"}</button>`).join("");
   const view = st.view === "focus" ? focusHtml(st.focus) : searchedHtml();
@@ -537,7 +544,7 @@ export function bodyHtml() {
   return `<div class="sp-bar"><div class="tabs" role="tablist">${tabs}</div><label class="sp-limit small">Game channels a day <input class="input" type="number" min="1" max="300" step="1" data-limit value="${esc(cap)}" aria-label="Game channels a day"></label><span class="sp-counter small">${counterHtml(st.counter)}${statusHtml(st.status)}</span></div>
   <div class="sp-help small"><p>${icon("pin")}<b>Pin</b> keeps a sport, a league or a club at the top of this page. It adds nothing to your guide.</p><p><b>Add to guide</b> gives each game its own channel in Channels DVR, from 24 h before kickoff until it ends.</p></div>
   <div class="sp-layout"><nav class="sp-sports" aria-label="Sports">${sportsListHtml(st.day?.sports || [], st.sport)}</nav>
-  <div class="sp-view">${st.view !== "focus" && st.error ? `<p class="sp-err small">${esc(st.error)}</p>` : ""}${view}</div></div>`;
+  <div class="sp-view">${failure}${view}</div></div>`;
 }
 
 // ---------- the search box ----------
@@ -620,13 +627,13 @@ export function sportsListHtml(sports, current) {
     + `${rest.length ? `<div class="sp-label" data-group="all">All sports</div>${rest.map(row).join("")}` : ""}`;
 }
 
-// Keep stale controls focusable while reload replaces the page, including switches in the game panel.
-const focusLocked = () => st.focus?.data && (st.focus.refreshing || st.focus.error);
-const lockAttr = () => focusLocked() ? ' aria-disabled="true"' : "";
+// Only a failed read makes settings unreliable. A normal refresh leaves switches usable.
+const settingsStale = () => st.view === "focus" ? st.focus?.error : st.view === "browse" ? st.browseError : st.error;
+const lockAttr = () => settingsStale() ? ' disabled aria-disabled="true"' : "";
 
 // The Add to guide switch of a league or a team.
-export function guideSwitch(kind, key, on) {
-  return switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"${lockAttr()}`).replace('class="switch"', 'class="switch sp-switch"');
+export function guideSwitch(kind, key, on, attrs = lockAttr()) {
+  return switchHtml("", on, on ? "In guide" : "Add to guide", `data-guide="${kind}" data-key="${esc(key)}"${attrs}`).replace('class="switch"', 'class="switch sp-switch"');
 }
 
 // Under a motorsport league that is in the guide: the sessions it is followed for. sessions is the picked list, and
@@ -716,16 +723,20 @@ export function openGame(key) {
   const g = findGame(key);
   if (!g) return;
   panel?.close();
-  const m = panel = openModal({ title: gameName(g), body: panelHtml(g), onClose: () => { if (panel === m) panel = null; } });
+  let shown = panelHtml(g);
+  const m = panel = openModal({ title: gameName(g), body: shown, onClose: () => { if (panel === m) panel = null; } });
   m.el.classList.add("sp-modal");
   // the panel lives outside the page: its switches save and then draw the panel again from the fresh answer
-  const redraw = () => { const fresh = findGame(key); if (fresh && !m.closed) m.body.innerHTML = panelHtml(fresh); };
-  m.el.addEventListener("change", async (e) => {
-    if (await onChange(e)) redraw();   // not a switch, or refused: the switch flipped back
-  });
+  m.redraw = () => {
+    const fresh = findGame(key), html = fresh && panelHtml(fresh);
+    if (!html || shown === html || m.closed) return;
+    shown = html;
+    keepFocus(m.body, () => { m.body.innerHTML = html; });
+  };
+  m.el.addEventListener("change", onChange);
   m.el.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-record]");
-    if (b && await setRecord(b.dataset.record, b.dataset.on === "1", b)) redraw();
+    if (b) await setRecord(b.dataset.record, b.dataset.on === "1", b);
   });
 }
 
@@ -786,7 +797,7 @@ export function panelHtml(g) {
     ...teams.map((t) => `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<span class="sp-name">${esc(t.name)}</span>${guideSwitch("team", t.key, !!t.in_guide)}</div>`)].join("");
   return `<div class="sp-panel">${head}${meta}<div class="sp-now">${now}</div>
     ${artwork}${description ? `<div class="sp-desc">${description}</div>` : ""}
-    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${focusLocked() ? '<p class="sp-err small">Close this game and refresh before changing guide settings.</p>' : ""}${follow}</div></div>`;
+    <div class="sp-plabel">Sources, best first</div>${srcs}<div class="sp-plabel">Every game of</div><div class="sp-follow">${settingsStale() ? '<p class="sp-err small">Close this game and refresh before changing guide settings.</p>' : ""}${follow}</div></div>`;
 }
 
 // Under the teams: the game's channel and when it appears, or why it has none.
@@ -856,7 +867,7 @@ function node(id, name, summary, kids, attrs = "", cls = "") {
 // league or cup > its games, then its clubs (fetched when opened; an event with no teams, a WWE show or a golf
 // tournament, is a game here too), each club opening in place to its games in every competition. A name opens it alone.
 export function browseHtml(b) {
-  const failure = st.browseError ? `<p class="sp-err small">${esc(st.browseError)} <button type="button" class="btn btn-sm" data-retrybrowse="1">Retry</button></p>` : "";
+  const failure = st.browseError ? retryHtml("browse", st.browseError) : "";
   if (!b) return failure || '<p class="faint small sp-pad">Loading...</p>';
   const cs = b.countries || [];
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
@@ -893,7 +904,7 @@ export function browseHtml(b) {
 }
 
 // The pin of a league or club: it shows first, under Favorites.
-export const favHtml = (kind, x) => `<button type="button" class="sp-pin" data-fav="${kind}"${lockAttr()} data-key="${esc(x.key)}" aria-pressed="${!!x.pinned}" aria-label="${x.pinned ? "Unpin" : "Pin"} ${esc(x.name)}" title="${x.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
+export const favHtml = (kind, x, attrs = lockAttr()) => `<button type="button" class="sp-pin" data-fav="${kind}"${attrs} data-key="${esc(x.key)}" aria-pressed="${!!x.pinned}" aria-label="${x.pinned ? "Unpin" : "Pin"} ${esc(x.name)}" title="${x.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 const pinHtml = (s) => `<button type="button" class="sp-pin" data-pin="${esc(s.sport)}" aria-pressed="${!!s.pinned}" aria-label="${s.pinned ? "Unpin" : "Pin"} ${esc(s.sport)}" title="${s.pinned ? "Unpin" : "Pin"}">${icon("pin")}</button>`;
 
 // An open row can appear under Favorites and its league. Both share one read, even across
@@ -914,14 +925,14 @@ function fill(bucket, key, retry, read) {
 export const fillTeam = (key, retry = true) => fill("teams", key, retry, api.sportsTeam);
 export const fillLeague = (key, retry = true) => fill("leagues", key, retry, api.sportsLeague);
 
-function teamRowHtml(t, where = "") {
-  return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</div>`;
+function teamRowHtml(t, where = "", attrs = lockAttr()) {
+  return `<div class="sp-row">${logo(t.logo, t.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-team="${esc(t.key)}">${esc(t.name)}</button>${where ? `<span class="faint small sp-where">${esc(where)}</span>` : ""}${favHtml("team", t, attrs)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide, attrs)}</div>`;
 }
 
 // One league or club alone: Browse (back to its sport's tree), its name, the switch, its games and a league's clubs.
 export function focusHtml(f) {
-  const notice = f?.error ? `<p class="sp-err small" role="alert">${esc(f.error)} <button type="button" class="btn btn-sm" data-retryfocus="1">Retry</button></p>`
-    : f?.refreshing ? '<p class="faint small sp-pad" tabindex="-1" data-retryfocus="1">Refreshing...</p>' : "";
+  const notice = f?.refreshing ? '<p class="faint small sp-pad" tabindex="-1" data-retryfocus="1">Refreshing...</p>'
+    : f?.error ? retryHtml("focus", f.error) : "";
   const x = f?.data?.league || f?.data?.team;
   if (!x) return notice || '<p class="faint small sp-pad" tabindex="-1" data-retryfocus="1">Loading...</p>';
   const league = f.kind === "league", d = f.data;
@@ -934,9 +945,9 @@ export function focusHtml(f) {
 // Search results under the box: leagues (open Browse at the league), then teams (open the team's games).
 export function resultsHtml(f) {
   if (!f) return '<p class="faint small sp-pad">Searching...</p>';
-  if (f.error) return `<p class="faint small sp-pad">${esc(f.error)}</p>`;
-  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${favHtml("league", l)}${count(l.games)}${guideSwitch("league", l.key, l.in_guide)}</div>`).join("");
-  const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "))).join("");
+  if (f.error) return retryHtml("search", f.error);
+  const ls = (f.leagues || []).map((l) => `<div class="sp-row">${logo(l.logo, l.name, "logo-sm")}<button type="button" class="sp-link sp-name" data-league="${esc(l.key)}">${esc(l.name)}</button>${kindMark(l.kind)}<span class="faint small sp-where">${esc(`${l.sport} · ${l.country || "International"}`)}</span>${favHtml("league", l, "")}${count(l.games)}${guideSwitch("league", l.key, l.in_guide, "")}</div>`).join("");
+  const ts = (f.teams || []).map((t) => teamRowHtml(t, [t.sport, ...(t.league_names || [])].join(" · "), "")).join("");
   if (!ls && !ts) return '<p class="faint small sp-pad">No team or league matches.</p>';
   return `<div class="card sp-results">${ls ? `<div class="sp-label">Leagues</div>${ls}` : ""}${ts ? `<div class="sp-label">Teams</div>${ts}` : ""}</div>`;
 }

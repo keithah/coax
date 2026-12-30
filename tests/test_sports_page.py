@@ -660,10 +660,67 @@ for (const [kind, key] of [["league", "l:efl"], ["team", "t:lee"]]) {
   await onClick({ target: retry });
   await reading;
   checks.push(asked.length === before + 1 && st.focus.data.in_guide !== data.in_guide &&
-    !bodyHtml().includes("data-retryfocus") && !focusLocked());
+    !bodyHtml().includes("data-retryfocus") && !settingsStale());
 }
 return checks;""")
         self.assertEqual(got, [True] * 6)
+
+    def test_focus_refresh_accepts_session_changes_and_ignores_a_late_reply(self):
+        got = self.run_js(self.SESSION_BOX + """
+const league = { league: { key: "l:f1", name: "Formula 1" }, in_guide: true, sessions: ["race"] };
+api.sportsLeague = async () => league;
+await openFocus("league", "l:f1");
+let release;
+api.sportsLeague = () => new Promise(resolve => { release = resolve; });
+const older = reload();
+api.sportsLeague = async () => ({ ...league, sessions: ["sprint", "qualifying", "race"] });
+const saved = await onChange({ target: sprint });
+const guide = { dataset: { guide: "league", key: "l:f1" }, checked: false, closest: () => guide };
+const changed = await onChange({ target: guide });
+release(league); await older;
+return [saved && changed, st.focus.data.sessions, asked.filter(a => a.startsWith("POST")).length];""")
+        self.assertEqual(got, [True, ["sprint", "qualifying", "race"], 2])
+
+    def test_game_opened_during_focus_refresh_gets_fresh_usable_switches(self):
+        got = self.run_js(self.PANEL + """
+await openFocus("league", "l:efl");
+const league = st.focus.data;
+let release;
+api.sportsLeague = () => new Promise(resolve => { release = resolve; });
+const pending = reload();
+openGame("g2");
+const enabled = () => !modal.body.innerHTML.includes("disabled");
+const before = enabled();
+const updated = JSON.parse(JSON.stringify(league));
+updated.games[0].league.in_guide = true;
+release(updated); await pending;
+api.sportsLeague = async () => updated;
+const fresh = modal.body.innerHTML.includes('checked data-guide="league"');
+return [before, enabled(), fresh, await modal.change(flip("team", "t:lee", true))];""")
+        self.assertEqual(got, [True] * 4)
+
+    def test_failed_settings_refresh_warns_and_retries_only_the_failed_view(self):
+        got = self.run_js("""
+ROUTES["GET /api/sports/search?q=efl"] = { teams: [{ key: "t:other", name: "EFL United" }] };
+await pickDay(); await search("efl");
+const checks = [];
+for (const [which, method] of [["day", "sportsDay"], ["search", "sportsSearch"], ["browse", "sportsBrowse"]]) {
+  if (which === "browse") await showView("browse");
+  const read = api[method];
+  api[method] = async () => { throw Error("<offline>"); };
+  await setGuide("league", "l:efl", true);
+  const html = bodyHtml();
+  checks.push(html.includes("Could not refresh") && html.includes("&lt;offline&gt;") && html.includes("data-retry" + which));
+  checks.push(which === "search" ? !html.includes('data-team="t:other"') :
+    html.includes('disabled aria-disabled="true"') && html.includes('data-team="t:other"'));
+  api[method] = read;
+  const button = { dataset: { ["retry" + which]: "1" }, closest: q => q === "button" ? button : null };
+  const before = asked.length;
+  await Promise.all([onClick({target: button}), onClick({target: button})]);
+  checks.push(asked.length === before + 1 && !bodyHtml().includes("offline") && !settingsStale());
+}
+return checks;""")
+        self.assertEqual(got, [True] * 9)
 
     def test_browse_failure_retry_and_navigation(self):
         got = self.run_js("""
