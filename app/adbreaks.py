@@ -124,13 +124,17 @@ class Talk(captions.Quiet):
 class Pictures:
     """Read marks once, on the clock of the outgoing video. A remux can change the source timestamps."""
 
-    def __init__(self):
+    def __init__(self, *, segment_seconds=None):
         self.reader = admarks.Marks()
         self.first = self.last = self.frame = self.prior = None
         self.rest = b""
         self.events = collections.deque(maxlen=2000)
-        self.previous = collections.deque(maxlen=4)
-        self.evicted_duration = 0.0
+        # A finite HLS segment needs every run to place marks on its program date.
+        # A continuous TS viewer only needs the most recent buffered clocks.
+        self.previous = collections.deque(maxlen=4 if segment_seconds is None else None)
+        # A gap cannot exceed the entire segment. Allow sparse video but
+        # never count more than ten seconds without pictures as elapsed video.
+        self.forward_gap = admarks.NEAR if segment_seconds is None else min(segment_seconds, 10)
         self.failed = False
 
     def feed(self, chunk):
@@ -157,7 +161,7 @@ class Pictures:
             # B pictures can arrive out of order. A keyframe repeating or crossing
             # the latest PTS starts a new clock, even on a short replay.
             step = admarks.elapsed(at, self.last) if self.last is not None else None
-            if step is not None and (step > admarks.NEAR or step < -1 or (key and step <= 0)):
+            if step is not None and (step > self.forward_gap or step < -1 or (key and step <= 0)):
                 self._archive()
             elif self.prior is not None:
                 # Reordered pictures can be closer to their decode neighbor than to the highest PTS.
@@ -197,10 +201,7 @@ class Pictures:
     def _archive(self):
         # A player may still be displaying buffered pictures from before a switch.
         if self.first is not None:
-            if len(self.previous) == self.previous.maxlen:
-                # Retained pictures still start this far into the HLS segment.
-                self.evicted_duration += self.previous[0][-1]
-            self.previous.append((time.monotonic(), self.first, self.last, self.events, self._length()))
+            self.previous.append((time.monotonic(), self.first, self.last, tuple(self.events), self._length()))
             self.events = collections.deque(maxlen=2000)
             self.first = self.last = self.frame = self.prior = None
 
@@ -212,7 +213,7 @@ class Pictures:
 
     def parts(self):
         """Each timestamp run in one segment, with its offset from the program date."""
-        offset = self.evicted_duration
+        offset = 0.0
         for _, first, _, events, length in self.previous:
             yield offset, first, events, length
             offset += length
@@ -356,7 +357,10 @@ class Clear:
 
     def scan(self, seq, send):
         """Supply an observer only for new segments. Publish only complete transfers."""
-        pictures = None if self.has_segment(seq) else Pictures()
+        with self.lock:
+            # A cut or late segment can arrive before its playlist.
+            duration = self.windows.get(seq, (None, 10))[1]
+            pictures = None if seq in self.segments else Pictures(segment_seconds=duration)
         if send(pictures.feed if pictures else None) and pictures:
             self.segment(seq, pictures)
 

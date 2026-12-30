@@ -248,15 +248,26 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
                                                {"start": 2.04, "end": 5.04, "by": "source"}])
 
-    def test_evicted_clocks_still_count_toward_hls_dates(self):
+    def test_forward_jump_inside_hls_dates_the_mark_after_the_last_frame(self):
+        clear = adbreaks.Clear()
+        clear.window([[1, 6]], dated=True)
+        clear.sent(1, tables() + picture(100) + picture(100.04, key=False)
+                   + picture(160.04, more=adbreaks.admarks._sei("a", 3)))
+        self.assertEqual(clear.during(0, clear.dates[1]), [{"start": 0.08, "end": 3.08, "by": "source"}])
+        self.assertEqual(clear.during(161, pts=True), [{"start": 160.04, "end": 163.04, "by": "source"}])
+
+    def test_all_clocks_of_one_hls_segment_keep_their_marks(self):
         clear = adbreaks.Clear()
         clear.dates[1] = NOON
-        data = tables()
-        for start in (60, 50, 40, 30, 20, 10):
+        clear.window([[1, 9]])
+        data = tables() + picture(60, more=adbreaks.admarks._sei("early", 1)) + picture(61, key=False)
+        for start in (50, 40, 30, 20, 10):
             data += picture(start) + picture(start + 1, key=False)
         clear.sent(1, data + picture(0, more=adbreaks.admarks._sei("a", 3)))
-        self.assertEqual([part[0] for part in clear.segments[1]], [2, 3, 4, 5, 6])
-        self.assertEqual(clear.during(0, NOON), [{"start": 6, "end": 9, "by": "source"}])
+        self.assertEqual([part[0] for part in clear.segments[1]], list(range(7)))
+        self.assertEqual(clear.during(60, pts=True), [{"start": 60, "end": 61, "by": "source"}])
+        self.assertEqual(clear.during(0, NOON), [{"start": 0, "end": 1, "by": "source"},
+                                               {"start": 6, "end": 9, "by": "source"}])
 
     def test_reordered_frames_set_the_duration_before_an_hls_restart(self):
         clear = adbreaks.Clear()
