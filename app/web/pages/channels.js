@@ -2903,10 +2903,12 @@ function stationLogos(st, provider, call) {
   return lookup;
 }
 async function recoverCatalogLogo(st, span, img) {
-  if (S !== st || img.dataset.retried) return;
+  if (S !== st) return;
   const row = span.closest("[data-k]");
   const stream = row && st.cat.items[row.dataset.idx];
-  if (!stream || row.dataset.k !== refKey(stream) || st.cat.recoveredLogos?.has(stream)) return;
+  if (!stream || row.dataset.k !== refKey(stream)) return;
+  // A replacement failed. Keep initials now and try the original on the next redraw.
+  if (st.cat.recoveredLogos?.delete(stream) || img.dataset.retried) return;
   const call = localCall(stream);
   if (!call) return;
   const matches = await stationLogos(st, stream.provider, call);

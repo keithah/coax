@@ -191,7 +191,7 @@ export function logo(src, name, size = "") {
   const h = hue(name);
   const style = `style="background: linear-gradient(135deg, hsl(${h} 45% 30% / .55), hsl(${h} 45% 20% / .35)); color: hsl(${h} 70% 82%)"`;
   const fb = esc(initials(name));
-  if (src && /^(https?:|data:image)/.test(src)) {
+  if (src && /^(https?:|data:image)/i.test(src)) {
     return `<span class="logo ${size}" ${style}><img src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fb="${fb}"></span>`;
   }
   return `<span class="logo ${size}" ${style} aria-hidden="true">${fb}</span>`;
