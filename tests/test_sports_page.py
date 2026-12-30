@@ -1044,7 +1044,7 @@ const cached = bodyHtml();
 const late = pickSport("American Football");
 await showView("schedule"); await late;
 return [failed.includes("Not found") && failed.includes("data-retrybrowse") && !failed.includes("Loading..."),
-        loading.includes("Loading...") && !loading.includes("Not found"),
+        loading.includes('data-retrybrowse="1" aria-disabled="true">Retrying...') && loading.includes("Not found"),
         ready.includes("No Cricket games") && !ready.includes("data-retrybrowse"),
         cached.includes("No Cricket games") && cached.includes("data-retrybrowse"),
         !st.browseError && !bodyHtml().includes("data-retrybrowse")];""")

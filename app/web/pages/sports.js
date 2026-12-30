@@ -101,7 +101,7 @@ function onClick(e) {
   else if (d.team) openTeam(d.team);
   else if (d.league) openLeague(d.league);
   else if (d.retryfocus && st.focus?.error && !st.focus.refreshing) return loadFocus(st.focus);
-  else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport);
+  else if (d.retrybrowse && st.browseError && !st.browsePending) return loadBrowse(st.sport, false, true);
   else if (d.retryday && st.error && !st.error.pending) return loadDay(st.error.date, st.error.sport);
   else if (d.retrysearch && st.found?.error && !st.found.pending) return search(st.q, st.found.refresh);
   else if (d.retryfill) return loadNode(t.closest(".sp-node"), true);
@@ -203,12 +203,12 @@ async function loadDay(date, sport, refresh = false) {
 // Picks, retries and settings changes share one cache. A successful read can finish
 // on another tab. A failure there leaves the next visit to fetch the tree again.
 let browseAsks = 0;
-async function loadBrowse(sport, refresh = false) {
+async function loadBrowse(sport, refresh = false, retry = false) {
   const visit = visitSeq, n = ++browseAsks;
   if (refresh) st.browseInvalid = !!st.browse;
   st.browsePending = true;
   if (!refresh) {
-    if (st.browse?.sport !== sport) st.browse = st.browseError = null;
+    if (!retry && st.browse?.sport !== sport) st.browse = st.browseError = null;
     draw();
   }
   let browse = null, error = null;
