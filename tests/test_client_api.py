@@ -359,13 +359,15 @@ class BellTests(ClientApiCase):
         with mock.patch.object(self.app.health, "undo", return_value={"id": sent}):
             self.assertEqual(call("POST", "/%s/undo" % sent, {})[0], 200)
         self.assertEqual(call("DELETE", "/" + sent)[0], 200)
-        # The handler audits changes in finally, after the response reaches the client.
+        # Each handler audits in finally after sending its response. The threads can finish in any order.
+        expected = ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent]
         deadline = time.monotonic() + 2
-        while time.monotonic() < deadline and not any(
-                r.get("path") == "/api/notifications/" + sent for r in self.events()):
+        while True:
+            changes = [r["path"] for r in self.events() if r["event"] == "change"]
+            if len(changes) >= len(expected) or time.monotonic() >= deadline:
+                break
             time.sleep(0.01)
-        self.assertEqual([r["path"] for r in self.events() if r["event"] == "change"],
-                         ["/api/notifications", "/api/notifications/%s/undo" % sent, "/api/notifications/" + sent])
+        self.assertCountEqual(changes, expected)
 
     def test_a_note_for_a_profile_or_for_everyone(self):
         def main_profile(name):
