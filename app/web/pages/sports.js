@@ -157,8 +157,9 @@ function draw() {
 
 // ---------- loading ----------
 
-function retryHtml(which, message) {
-  return `<p class="sp-err small" role="alert">${esc(message)} <button type="button" class="btn btn-sm" data-retry${which}="1">Retry</button></p>`;
+function retryHtml(which, message, pending = false) {
+  // Keep the button focusable through the redraw. onClick ignores repeated attempts.
+  return `<p class="sp-err small" role="alert">${esc(message)} <button type="button" class="btn btn-sm" data-retry${which}="1"${pending ? ' aria-disabled="true"' : ""}>${pending ? "Retrying..." : "Retry"}</button></p>`;
 }
 
 const refreshError = (what, reason) => `Could not refresh ${what}. Saved settings may be out of date. ${reason || ""}`.trim();
@@ -169,7 +170,7 @@ async function loadDay(date, sport, refresh = false) {
   if (refresh) st.dayInvalid = true;
   if (st.error) st.error.pending = true;
   st.picking = date && st.day && date !== st.day.date ? date : null;
-  if (st.picking) draw();         // the tapped date moves at once; its games follow when the answer lands
+  if (st.picking || st.error) draw();   // show the picked date or retry progress while waiting
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== dayAsks) return;      // a later day (or another mount) owns the view
   st.picking = null;
@@ -561,7 +562,7 @@ async function reload() {
 // ---------- drawing ----------
 
 export function bodyHtml() {
-  const failure = (st.view === "schedule" || !st.day) && st.error ? retryHtml("day", st.error.message) : "";
+  const failure = (st.view === "schedule" || !st.day) && st.error ? retryHtml("day", st.error.message, st.error.pending) : "";
   if (failure && !st.day && st.view !== "focus" && !st.sport) return failure;
   if (!failure && st.view !== "focus" && st.day && !(st.day.sports || []).length) return emptyState({ title: "No games yet", text: "coax has not found any games in the next 14 days yet. The schedules refresh on their own.", art: "tv" });
   const tab = st.view === "focus" ? "browse" : st.view;

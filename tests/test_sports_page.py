@@ -857,6 +857,33 @@ const html = bodyHtml();
 return [html.includes("data-retrybrowse"), html.includes("offline"), !html.includes("Saved settings"), !settingsStale()];""")
         self.assertEqual(got, [True] * 4)
 
+    def test_same_day_retry_shows_progress_and_keeps_keyboard_focus(self):
+        got = self.run_js("""
+await pickDay();
+api.sportsDay = async () => { throw Error("offline"); };
+await pickDay(st.day.date);
+let finish, calls = 0;
+api.sportsDay = () => new Promise(resolve => { calls++; finish = resolve; });
+globalThis.CSS = { escape: String };
+const focused = [];
+const retry = { dataset: { retryday: "1" }, attributes: [{name:"data-retryday", value:"1"}],
+  closest: q => q === "button" ? retry : null };
+document.activeElement = retry;
+const body = { innerHTML: bodyHtml(), contains: () => true, querySelectorAll: () => [],
+  querySelector(q) {
+    if (q.includes("retryday") && this.innerHTML.includes("data-retryday")) return {focus: () => focused.push("retry")};
+    if (q.includes("data-date")) return {focus: () => focused.push("day")};
+  } };
+root = { querySelector: q => q === "#spBody" ? body : null };
+const pending = onClick({target: retry});
+onClick({target: retry});
+const loading = body.innerHTML;
+finish(st.day);
+await pending;
+return [calls, loading.includes("Retrying"), loading.includes('aria-disabled="true"'),
+  !body.innerHTML.includes("data-retryday"), focused];""")
+        self.assertEqual(got, [1, True, True, True, ["retry", "day"]])
+
     def test_missing_sports_list_retries_on_direct_browse_and_team_links(self):
         got = self.run_js("""
 const checks = [], read = api.sportsDay;
