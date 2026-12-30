@@ -1,33 +1,25 @@
 """Accessibility of the collapsed sidebar and checked lineup presets."""
-import shutil
-import subprocess
 import unittest
 import xml.etree.ElementTree as ET
-from pathlib import Path
 
 from tests.web_browser import chromium
+from tests.web_node import NODE, WEB, run_node, script_source
 
-WEB = Path(__file__).resolve().parents[1] / "app" / "web"
 
-
-@unittest.skipUnless(shutil.which("node"), "needs Node")
+@unittest.skipUnless(NODE, "needs Node")
 class MobileNavigation(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Run the sidebar renderer without starting the router or polling the server.
         script = r"""
-const fs = require("node:fs");
-const read = name => fs.readFileSync(name, "utf8").replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const nav = {};
 const document = { body: {dataset: {role: "admin"}}, addEventListener() {},
     querySelector: selector => selector === "#nav" ? nav : null };
-eval(read("ui.js") + "\n" + read("app.js").split("function setBadge")[0] + '\nrenderNav("guide");');
+""" + script_source("../ui.js") + "\n" + script_source("../app.js").split("function setBadge")[0] + """
+renderNav("guide");
 process.stdout.write(nav.innerHTML);
 """
-        result = subprocess.run(["node", "-e", script], cwd=WEB, text=True, capture_output=True, timeout=10)
-        if result.returncode:
-            raise AssertionError(result.stderr)
-        cls.nav = f'<nav class="nav" id="nav">{result.stdout}</nav>'
+        cls.nav = f'<nav class="nav" id="nav">{run_node(script, timeout=10)}</nav>'
 
     def test_rendered_links_have_text_and_mark_the_current_page(self):
         links = ET.fromstring(self.nav).findall("a")

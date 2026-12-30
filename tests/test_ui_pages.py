@@ -4,25 +4,14 @@ import json
 import os
 import re
 import time
-import shutil
 import subprocess
 import unittest
 
-PAGES = os.path.join(os.path.dirname(__file__), "..", "app", "web", "pages")
-NODE = shutil.which("node") or ("/usr/local/bin/node" if os.path.exists("/usr/local/bin/node") else None)
-
-
-def source(page):
-    with open(os.path.join(PAGES, page), encoding="utf-8") as f:
-        return f.read()
+from tests.web_node import NODE, PAGES, run_node, source
 
 
 def run(script):
-    # the script on stdin: Linux refuses one argument over 128 KB
-    out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
-    if out.returncode:
-        raise AssertionError(out.stderr)
-    return json.loads(out.stdout)
+    return json.loads(run_node(script))
 
 
 def ui_esc():   # ui.js's own escaping

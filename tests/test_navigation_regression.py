@@ -1,34 +1,30 @@
 """Exercise page handlers with Node and small DOM stubs."""
-from pathlib import Path
-import shutil
-import subprocess
 import unittest
+
+from tests.web_node import NODE, run_node, script_source
 
 
 def run_page(case, page, test):
-    script = r"""
+    script = """
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const document = {addEventListener() {}, removeEventListener() {}};
-const read = file => fs.readFileSync("app/web/" + file + ".js", "utf8")
-    .replace(/^import .*$/gm, "").replace(/^export /gm, "");
 const timers = [];
 const setTimeout = fn => timers.push(fn);
 const newDraft = options => ({...options}), logoHtml = () => "";
-const test = eval(read("ui") + "\n(async () => {\n" + read("pages/" + process.argv[1]) + "\n" + process.argv[2] + "\n})();");
-test.then(() => console.log("finished"), error => {
+""" + script_source("../ui.js") + """
+(async () => {
+""" + script_source(page + ".js") + "\n" + test + """
+})().then(() => console.log("finished"), error => {
     console.error(error);
     process.exitCode = 1;
 });
 """
-    result = subprocess.run(["node", "-e", script, page, test], capture_output=True,
-                            cwd=Path(__file__).resolve().parents[1], text=True, timeout=10)
-    case.assertEqual(result.returncode, 0, result.stderr)
+    result = run_node(script, timeout=10)
     # Node exits successfully with a pending promise if the event loop empties.
-    case.assertIn("finished", result.stdout.splitlines(), f"{page} test did not finish")
+    case.assertIn("finished", result.splitlines(), f"{page} test did not finish")
 
 
-@unittest.skipUnless(shutil.which("node"), "needs Node")
+@unittest.skipUnless(NODE, "needs Node")
 class NavigationRegression(unittest.TestCase):
     def test_filters_belong_to_the_visit(self):
         run_page(self, "channels", """
