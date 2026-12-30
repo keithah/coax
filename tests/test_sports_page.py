@@ -1473,6 +1473,46 @@ await reload();
 return [first, expanded()];""")
         self.assertEqual(got, [True, False])
 
+    def test_browse_announces_only_visible_errors_and_keeps_them_during_retry(self):
+        got = self.run_js(r"""
+await pickDay(); await showView("browse");
+const league = st.browse.countries[1].leagues[0];
+league.pinned = true;
+const live = {textContent: ""};
+let hidden = true;
+const body = { querySelectorAll(q) {
+  if (q !== "[data-retry-message]") return [];
+  return Array.from(this.innerHTML.matchAll(/<span data-retry-message>([^<]+)<\/span>/g),
+    m => ({textContent: m[1], closest: sel => sel === "[hidden]" && hidden}));
+} };
+root = { querySelector: q => q === "#spBody" ? body : q === "#spErrors" ? live : null };
+const checks = [];
+for (const [cache, key, load, apiKey] of [
+    [st.leagues, league.key, fillLeague, "sportsLeague"], [st.teams, "t:lee", fillTeam, "sportsTeam"]]) {
+  hidden = true;
+  cache[key] = {error: "Offline"};
+  draw();
+  checks.push(live.textContent === "");
+  hidden = false;
+  draw();
+  checks.push(live.textContent === "Offline");
+  const reads = [];
+  api[apiKey] = () => new Promise((resolve, reject) => reads.push({resolve, reject}));
+  const retry = load(key);
+  load(key);
+  checks.push(reads.length === 1 && live.textContent === "" && body.innerHTML.includes("Offline")
+    && body.innerHTML.includes('aria-disabled="true">Retrying...'));
+  reads.shift().reject(new Error("Offline"));
+  await retry;
+  checks.push(live.textContent === "Offline");
+  const again = load(key);
+  reads.shift().resolve({games: []});
+  await again;
+  checks.push(live.textContent === "");
+}
+return checks;""")
+        self.assertEqual(got, [True] * 10)
+
     def test_retry_focus_distinguishes_favorites_and_repeated_clubs(self):
         got = self.run_js("""
 await pickDay(); await showView("browse");

@@ -81,6 +81,7 @@ function onClick(e) {
       st.open.add(id);
       loadNode(row, true);
     } else st.open.delete(id);
+    if (root) announceErrors($("#spBody", root));
     return;
   }
   const t = e.target.closest("button");
@@ -151,23 +152,30 @@ function draw() {
   const kept = [".sp-days", ".sp-sports"].map((s) => $(s, root)?.scrollLeft || 0);
   const body = $("#spBody", root);
   keepFocus(body, () => { body.innerHTML = bodyHtml(); });
-  // Keep one live region outside the replaced rows. A pending retry clears its error
-  // here so another failure is announced even if the server gives the same reason.
-  const live = $("#spErrors", root);
-  if (live) {
-    const errors = Array.from(body.querySelectorAll("[data-retry-message]"), el => el.textContent).join(" ");
-    if (live.textContent !== errors) live.textContent = errors;
-  }
+  announceErrors(body);
   // Search opens matching leagues. Only an explicit reopen or Retry retries a failed read.
   for (const row of body.querySelectorAll(".sp-node[data-open]")) loadNode(row, false);
   [".sp-days", ".sp-sports"].forEach((s, i) => { const el = $(s, root); if (el) el.scrollLeft = kept[i]; });
 }
 
+// A failed club can appear in Favorites and in several leagues. Announce it once,
+// ignoring collapsed branches. Clear pending messages so repeated failures are heard.
+function announceErrors(body) {
+  const live = $("#spErrors", root);
+  if (!live) return;
+  const messages = new Set();
+  for (const el of body.querySelectorAll("[data-retry-message]")) {
+    if (!el.closest?.("[hidden]")) messages.add(el.textContent);
+  }
+  const errors = [...messages].join(" ");
+  if (live.textContent !== errors) live.textContent = errors;
+}
+
 // ---------- loading ----------
 
-function retryHtml(which, message, pending = false) {
+function retryHtml(which, message, pending = false, id = "1") {
   // Keep the button focusable through the redraw. onClick ignores repeated attempts.
-  return `<p class="sp-err small"><span${pending ? "" : " data-retry-message"}>${esc(message)}</span> <button type="button" class="btn btn-sm" data-retry${which}="1"${pending ? ' aria-disabled="true"' : ""}>${pending ? "Retrying..." : "Retry"}</button></p>`;
+  return `<p class="sp-err small"><span${pending ? "" : " data-retry-message"}>${esc(message)}</span> <button type="button" class="btn btn-sm" data-retry${which}="${esc(id)}"${pending ? ' aria-disabled="true"' : ""}>${pending ? "Retrying..." : "Retry"}</button></p>`;
 }
 
 const refreshError = (what, reason) => `Could not refresh ${what}. Saved settings may be out of date. ${reason || ""}`.trim();
@@ -934,8 +942,7 @@ export function browseHtml(b) {
   const sum = (ls) => ls.reduce((n, l) => n + (l.games || 0), 0);
   const sp = (st.day?.sports || []).find((x) => x.sport === b.sport) || { sport: b.sport };
   const status = (entry, id) => {
-    if (entry?.error) return `<p class="faint small sp-pad">${esc(entry.error)} <button type="button" class="btn btn-sm" data-retryfill="${esc(id)}">Retry</button></p>`;
-    if (entry?.retrying) return `<p class="faint small sp-pad"><button type="button" class="btn btn-sm" data-retryfill="${esc(id)}" aria-disabled="true">Retrying...</button></p>`;
+    if (entry?.error || entry?.retrying) return retryHtml("fill", entry.error || entry.retrying, !!entry.retrying, id);
     return '<p class="faint small sp-pad">Loading...</p>';
   };
   const team = (t, id) => node(id, t.name, `${logo(t.logo, t.name, "logo-sm")}<span class="sp-name" title="${esc(t.name)}"><button type="button" class="sp-link" data-team="${esc(t.key)}">${esc(t.name)}</button></span><span class="sp-end">${favHtml("team", t)}${count(t.games)}${guideSwitch("team", t.key, t.in_guide)}</span>`,
@@ -978,7 +985,7 @@ function fill(bucket, key, retry, read) {
     cache[key] = data;
     draw();
   });
-  cache[key] = { pending, retrying: !!entry?.error };
+  cache[key] = { pending, retrying: entry?.error };
   if (entry?.error) draw();
   return pending;
 }
