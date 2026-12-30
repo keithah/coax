@@ -860,7 +860,7 @@ def _refresh(config, sinks):
                         "programmes": writer.programme_count}
                 except Exception as e:
                     reason = "guide not updated: could not publish XMLTV: " + _safe_error(e)
-                    log.warning("Could not write XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
+                    log.warning("XMLTV for lineup %s: %s (%s)", lineup_id, reason, _error_trace(e))
                     summary["lineups"][lineup_id] = {"ok": False, "error": reason}
     finally:
         for writer in writers.values():
