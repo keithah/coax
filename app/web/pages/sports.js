@@ -111,8 +111,12 @@ function keepFocus(el, redraw) {
   const a = document.activeElement;
   const twin = a && el.contains(a) ? [...a.attributes].filter((x) => x.name.startsWith("data-")).map((x) => `[${x.name}="${CSS.escape(x.value)}"]`).join("") : "";
   const id = twin && a.closest?.(".sp-node")?.dataset.id;
+  const inResults = twin && a.closest?.(".sp-results");
   redraw();
   if (!twin) return;
+  // Failed searches replace the results card. A matching control elsewhere belongs to another list.
+  const retrySearch = inResults && el.querySelector("[data-retrysearch]");
+  if (retrySearch) return retrySearch.focus({ preventScroll: true });
   // Favorites and other leagues can contain the same controls. Prefer the original path.
   const row = id && el.querySelector(`.sp-node[data-id="${CSS.escape(id)}"]`);
   const scope = row || el;

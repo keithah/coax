@@ -785,6 +785,24 @@ keepFocus(body, () => {});
 return focused;""")
         self.assertEqual(got, ["[data-retryday]", "[data-retrybrowse]", "[data-retryfocus]", "[data-close]"])
 
+    def test_failed_search_refresh_keeps_focus_with_the_removed_results(self):
+        got = self.run_js("""
+globalThis.CSS = { escape: String };
+const focused = [];
+const target = name => ({ focus: () => focused.push(name) });
+for (const source of ["results", "missing", "schedule", "outside"]) {
+  let attached = true;
+  document.activeElement = { attributes: [{ name: "data-team", value: "club" }],
+    closest: q => attached && q === ".sp-results" && source !== "schedule" ? {} : null };
+  const body = { contains: () => source !== "outside", querySelector: q => {
+    if (!attached && q === "[data-retrysearch]") return target("retry");
+    if (q === '[data-team="club"]' && source !== "missing") return target("schedule");
+  }};
+  keepFocus(body, () => { attached = false; });
+}
+return focused;""")
+        self.assertEqual(got, ["retry", "retry", "schedule"])
+
     def test_successful_retry_focus_targets(self):
         got = self.run_js("""
 globalThis.CSS = { escape: String };
