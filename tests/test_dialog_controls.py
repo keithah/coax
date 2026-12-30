@@ -176,17 +176,45 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             self.assertEqual(len(pending), 1)
             self.assert_focused(delete)
 
+    def test_dvr_full_render_preserves_pending_backup_actions(self):
+        with chromium() as browser:
+            page, _ = self.dvr_outputs(browser, backups=lambda: {"backups": [{"name": "one.zip"}]})
+            for action, path in (("create", "create"), ("upload", "restore/upload")):
+                with self.subTest(action=action):
+                    pending = []
+                    url = f"**/api/dvr/backups/{path}?*"
+                    page.route(url, lambda route: pending.append(route))
+                    button = page.locator(f'[data-dvract="backup-{action}"]')
+                    if action == "upload":
+                        page.locator('[data-dvrf="file"]').set_input_files(
+                            {"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
+                    with page.expect_request(url):
+                        button.press("Enter")
+                        if action == "upload":
+                            page.locator("#modalRoot [data-ok]").press("Enter")
+                    page.evaluate("""async () => (await import('/pages/settings.js')).redrawSettings()""")
+                    self.assertEqual(button.get_attribute("aria-disabled"), "true")
+                    button.press("Enter")
+                    pending[0].fulfill(status=503, json={"error": "offline"})
+                    page.locator(f'[data-dvract="backup-{action}"]:not([aria-disabled])').wait_for()
+                    self.assertEqual(len(pending), 1)
+                    self.assert_focused(button)
+
     def test_dvr_restore_closes_the_editor_and_focuses_client_refresh(self):
         with chromium() as browser:
             names = iter(["Before", "After"])
-            page, _ = self.dvr_outputs(
+            page, refresh = self.dvr_outputs(
                 browser, backups=lambda: {"backups": [{"name": "one.zip"}]},
                 clients=lambda: {"clients": [{"id": "a", "hostname": next(names), "connected": True}]})
             pending = []
             page.route("**/api/dvr/backups/restore?*", lambda route: pending.append(route))
-            page.locator('[data-dvract="backup-restore"]').press("Enter")
+            restore = page.locator('[data-dvract="backup-restore"]')
+            restore.press("Enter")
+            refresh("backups", "backups", {"last_backup": "Changed", "backups": [{"name": "one.zip"}]})
+            page.get_by_text("Changed", exact=True).wait_for()
             with page.expect_request("**/api/dvr/backups/restore?*"):
-                page.locator("#modalRoot [data-ok]").press("Enter")
+                page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]").press("Enter")
+            self.assert_focused(restore)
             page.locator('[data-dvrclient="a"]').press("Enter")
             page.locator('[data-dvrf="key"]').wait_for()
             page.locator('[data-dvrf="alias"]').focus()
@@ -223,7 +251,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 with page.expect_request(f"**/api/dvr/{path}?*") as sent:
                     button.press("Enter")
                     if confirm:
-                        page.locator("#modalRoot [data-ok]").press("Enter")
+                        page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]").press("Enter")
                 self.assertEqual(sent.value.method, "POST")
                 return button
 

@@ -494,19 +494,28 @@ async function runDvrAction(button) {
   const key = dvrActionKey(button);
   if (dvrPending.has(key)) return;
   const section = button.closest("[data-dvradmin]");
+  const owner = root, dest = dvrAdminDest();
   const focused = document.activeElement === button;
+  const returnFocus = () => {
+    if (!focused || root !== owner || dvrAdminDest() !== dest || document.activeElement !== document.body) return;
+    const current = root.querySelector("#" + section.id);
+    if (!current) return;
+    const next = [...current.querySelectorAll("[data-dvract]")].find((el) => dvrActionKey(el) === key);
+    next?.focus({ preventScroll: true });
+    if (document.activeElement === document.body) focusDvrRefresh(current);
+  };
   dvrPending.add(key);
   syncDvrActions(section);
   try {
-    await dvrAdminAct(button);
+    await dvrAdminAct(button, async (options) => {
+      const answer = await confirmDialog(options);
+      returnFocus();
+      return answer;
+    });
   } finally {
     dvrPending.delete(key);
     if (root) syncDvrActions(root);
-    if (focused && section.isConnected && document.activeElement === document.body) {
-      const next = [...section.querySelectorAll("[data-dvract]")].find((el) => dvrActionKey(el) === key);
-      next?.focus({ preventScroll: true });
-      if (document.activeElement === document.body) focusDvrRefresh(section);
-    }
+    returnFocus();
   }
 }
 function focusDvrRefresh(section) {
@@ -714,7 +723,7 @@ function dvrAdminRestored(r) {
 }
 // Every button that changes Channels DVR (data-dvract). Each asks first where it destroys something, makes one
 // call, says what the DVR answered and reads its own section again. A maintenance button only starts a job.
-async function dvrAdminAct(btn) {
+async function dvrAdminAct(btn, askFirst = confirmDialog) {
   const owner = dvrAdminTurns;
   const dvr = cfg?.channels_dvr?.url;
   if (!dvr) return;
@@ -749,7 +758,7 @@ async function dvrAdminAct(btn) {
       const action = d.action;
       if (action === "prune-deleted") {
         const ids = dvrAdminMissingIds(dvrAdminMissing);
-        if (!ids.length || !await confirmDialog({ title: "Move missing content to Trash?", message: `${plural(ids.length, "item")} whose file is gone will move to the Channels DVR Trash. A file that is back on disk is left alone.`, confirm: "Move to Trash", danger: true })) return;
+        if (!ids.length || !await askFirst({ title: "Move missing content to Trash?", message: `${plural(ids.length, "item")} whose file is gone will move to the Channels DVR Trash. A file that is back on disk is left alone.`, confirm: "Move to Trash", danger: true })) return;
         const r = await api.dvrMaintenance(action, { ids }, dvr);
         const back = (r?.not_pruned || []).length;
         toast(`${plural((r?.pruned || []).length, "item")} moved to Trash`, back ? `${plural(back, "file")} back on disk, left alone.` : "", "ok");
@@ -759,7 +768,7 @@ async function dvrAdminAct(btn) {
       const label = (DVR_MAINT.find(([a]) => a === action) || [])[1] || action;
       const ask = { "guide-force": "Channels DVR throws away the guide it has and downloads all of it again. The guide can be empty until that is done.",
         "clear-cache": "Channels DVR deletes its streaming cache. A stream that is playing from it can stop." }[action];
-      if (ask && !await confirmDialog({ title: `${label}?`, message: ask, confirm: label, danger: true })) return;
+      if (ask && !await askFirst({ title: `${label}?`, message: ask, confirm: label, danger: true })) return;
       await api.dvrMaintenance(action, ask ? { confirm: true } : {}, dvr);
       toast(`${label}: started`, "Channels DVR does the work. Its own activity shows the progress.", "ok");
       loadDvrAdminMaintenance();
@@ -768,18 +777,18 @@ async function dvrAdminAct(btn) {
       toast("Backup made", "", "ok");
       loadDvrAdminBackups();
     } else if (act === "backup-delete") {
-      if (!await confirmDialog({ title: "Delete this backup?", message: `${d.name} is deleted from Channels DVR. This cannot be undone.`, confirm: "Delete", danger: true })) return;
+      if (!await askFirst({ title: "Delete this backup?", message: `${d.name} is deleted from Channels DVR. This cannot be undone.`, confirm: "Delete", danger: true })) return;
       await api.dvrBackupDelete(d.name, dvr);
       toast("Backup deleted", d.name, "ok");
       loadDvrAdminBackups();
     } else if (act === "backup-restore") {
-      if (!await confirmDialog({ title: "Restore this backup?", message: `${d.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
+      if (!await askFirst({ title: "Restore this backup?", message: `${d.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
       const result = await api.dvrBackupRestore(d.name, dvr);
       if (owner === dvrAdminTurns && dvr === cfg?.channels_dvr?.url) dvrAdminRestored(result);
     } else if (act === "backup-upload") {
       const file = $(`[data-dvrf="file"]`, root)?.files?.[0];
       if (!file) { toast("Pick a backup file first", "", "warn"); return; }
-      if (!await confirmDialog({ title: "Restore from this file?", message: `${file.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
+      if (!await askFirst({ title: "Restore from this file?", message: `${file.name}: ${RESTART}`, confirm: "Restore", danger: true })) return;
       const fd = new FormData();
       fd.append("confirm", "true"); fd.append("file", file, file.name);
       const result = await api.dvrBackupUpload(fd, dvr);
@@ -792,7 +801,7 @@ async function dvrAdminAct(btn) {
       toast("Client renamed", "", "ok");
       loadDvrAdminClients();
     } else if (act === "remove") {
-      if (!await confirmDialog({ title: "Remove this client?", message: `${who()} is removed from the Channels DVR registry, with its settings. A device that connects again is listed as new.`, confirm: "Remove", danger: true })) return;
+      if (!await askFirst({ title: "Remove this client?", message: `${who()} is removed from the Channels DVR registry, with its settings. A device that connects again is listed as new.`, confirm: "Remove", danger: true })) return;
       await api.dvrRemoveClient(cid, dvr);
       toast("Client removed", "", "ok");
       if (dvrAdminOpenCid === cid) dvrAdminOpenCid = "";
@@ -808,7 +817,7 @@ async function dvrAdminAct(btn) {
       else if (act === "copy" || act === "reset") {
         const src = field("src");
         const copy = act === "copy";
-        if (!await confirmDialog(copy
+        if (!await askFirst(copy
           ? { title: "Copy settings to this client?", message: `Every setting that ${src === "global" ? "the global settings have" : "the other client has"} is written over the same setting of ${who()}.`, confirm: "Copy" }
           : { title: "Reset this client's settings?", message: `Reset the settings in the catalog for ${who()} to their defaults. Other settings, the sidebar and channel collections stay as they are.`, confirm: "Reset", danger: true })) return;
         const r = copy ? await api.dvrCopyClientSettings(src, cid, dvr) : await api.dvrResetClientSettings(cid, dvr);
@@ -1198,6 +1207,7 @@ function render() {
     goTab(next);
     $(`#sTab-${next}`, root)?.focus();
   });
+  if (dvrPending.size) syncDvrActions(root);
   wire();
   wireExtra();
   // The menu's badges follow the form as it is edited. Added after wire() and wireExtra() on the same element, so
