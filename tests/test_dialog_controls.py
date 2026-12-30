@@ -176,6 +176,21 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             self.assertEqual(len(pending), 1)
             self.assert_focused(delete)
 
+    def test_dvr_cancel_upload_returns_to_refresh_when_the_picker_is_hidden(self):
+        with chromium() as browser:
+            page, refresh = self.dvr_outputs(browser, backups=lambda: {"backups": []})
+            picker = page.locator('[data-dvrf="file"]')
+            picker.set_input_files({"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
+            page.locator('[data-dvract="backup-upload"]').press("Enter")
+            dialog = page.locator("#modalRoot [role=dialog]")
+            dialog.wait_for()
+            refresh("backups", "backups", {"error": "offline"}, 503)
+            picker.wait_for(state="hidden")
+            dialog.get_by_text("Cancel", exact=True).press("Enter")
+            dialog.wait_for(state="detached")
+            self.assert_focused(page.locator('[data-dvradmin-refresh="backups"]'))
+            self.assertEqual(picker.evaluate("el => el.files[0]?.name"), "chosen.zip")
+
     def test_dvr_full_render_preserves_pending_backup_actions(self):
         with chromium() as browser:
             page, _ = self.dvr_outputs(browser, backups=lambda: {"backups": [{"name": "one.zip"}]})

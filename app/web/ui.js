@@ -127,7 +127,8 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
       // Focus the opener only if it is still in the document: a redraw while the dialog was up (the common
       // save-then-render flow) detached it, and focusing a detached node drops keyboard focus to <body>.
       if (prevFocus && prevFocus.focus && prevFocus.isConnected) prevFocus.focus();
-      else if (back.contains(document.activeElement)) document.activeElement.blur();
+      // A connected opener may be hidden. Release focus if it stayed in the closing dialog.
+      if (back.contains(document.activeElement)) document.activeElement.blur();
     },
   };
   const onKey = (e) => {
