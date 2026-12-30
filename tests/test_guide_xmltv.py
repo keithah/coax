@@ -533,11 +533,97 @@ class RefreshTests(XmltvTestBase):
             xmltv._fill_empty_stations(cfg, writers)
             tell.assert_called_once_with()
             write.assert_not_called()
-        with self.assertRaises(OSError):
+        stage = xmltv._LineupWriter(self.tmp.name, "main")
+        self.addCleanup(stage.discard)
+        stage.stage_fragment("new", 1, programme=False)
+        mark = main.checkpoint()
+        with self.assertRaises(xmltv._DamagedFragment) as caught:
+            main.absorb(stage)
+        self.assertIn("lineup", xmltv._write_error(caught.exception))
+        self.assertEqual(main.checkpoint(), mark)
+        with self.assertRaises(xmltv._DamagedFragment):
             main.finish(xmltv.guide_path("main"))
         self.assertFalse(os.path.exists(xmltv.guide_path("main")))
         writers["uk"].finish(xmltv.guide_path("uk"))
         self.assertEqual(len(ET.parse(xmltv.guide_path("uk")).findall("programme")), 2)
+
+    def test_fragment_creation_failure_cleans_the_pair_and_isolates_the_lineup(self):
+        cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
+        cfg["channels"][3]["guide"].pop("xmltv_id")
+        cfg["lineups"][1]["channels"].append(1)
+        mapping = self.default_mapping()
+        mapping["http://fc.test/native.xml"] = b'<tv><channel id="fubo.7"/></tv>'
+        writer = xmltv._LineupWriter
+        create = tempfile.NamedTemporaryFile
+
+        def fail_programmes(**kwargs):
+            if kwargs["prefix"] == ".tmp-pr-":
+                raise OSError(errno.ENOSPC, "private path")
+            return create(**kwargs)
+
+        def start(folder, lineup, *args):
+            if lineup == "main" and next(openings) == fail:
+                with mock.patch.object(tempfile, "NamedTemporaryFile", fail_programmes):
+                    return writer(folder, lineup, *args)
+            return writer(folder, lineup, *args)
+
+        for fail in ("destination", "required", "bonus"):
+            # Main needs p1 and also takes optional stations from the last source.
+            openings = iter(("destination", "required", "bonus"))
+            with self.subTest(fail=fail):
+                with mock.patch.object(xmltv, "_LineupWriter", start), self.assertLogs(xmltv.log, "WARNING") as logs:
+                    summary, _ = self.run_refresh(mapping, cfg)
+                self.assert_disk_full_warning(logs, "Could not start" if fail == "destination" else "Could not stage")
+                self.assertEqual(summary["lineups"]["main"]["ok"], fail == "bonus")
+                self.assertNotIn("private path", str(summary))
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                self.assertTrue(all(p["ok"] for p in summary["providers"].values()))
+                self.assertIsNotNone(ET.parse(xmltv.guide_path("uk")).find("programme[@channel='coax-1']"))
+                self.assertEqual(self.leftovers(), [])
+
+    def test_lineup_write_failures_keep_old_guide_and_hide_private_paths(self):
+        path = xmltv.guide_path("main")
+        finish, games = xmltv._LineupWriter.finish, xmltv._add_games
+
+        def publish(writer, final_path):
+            if writer.lineup_id != "main":
+                return finish(writer, final_path)
+            fragment = getattr(writer, part)
+            close = fragment.close
+
+            def failed_flush():
+                close()
+                raise error
+
+            with mock.patch.object(fragment, "close", side_effect=failed_flush):
+                return finish(writer, final_path)
+
+        def add_games(config, lineup_id, writer, **kwargs):
+            if lineup_id == "main":
+                raise error
+            return games(config, lineup_id, writer, **kwargs)
+
+        for part in ("channels", "programmes", "games", "events"):
+            with self.subTest(part=part):
+                self.run_refresh(self.default_mapping())
+                with open(path, "rb") as previous:
+                    before = previous.read()
+                error = OSError(errno.ENOSPC, "private message", "/private/path")
+                patch = (mock.patch.object(xmltv._LineupWriter, "finish", publish) if part in ("channels", "programmes")
+                         else mock.patch.object(xmltv, "_add_games", add_games))
+                with patch, self.assertLogs(xmltv.log, "WARNING") as logs:
+                    if part == "events":
+                        summary = xmltv.refresh_events(make_config())
+                    else:
+                        summary, _ = self.run_refresh(self.default_mapping())
+                self.assertEqual(summary["lineups"]["main"]["error"], os.strerror(errno.ENOSPC))
+                self.assertFalse(summary["lineups"]["main"]["ok"])
+                self.assertTrue(summary["lineups"]["uk"]["ok"])
+                self.assertNotIn("private", str(logs.output))
+                self.assertTrue(any(os.strerror(errno.ENOSPC) in line and "main" in line for line in logs.output))
+                with open(path, "rb") as previous:
+                    self.assertEqual(previous.read(), before)
+                self.assertEqual(self.leftovers(), [])
 
     def assert_disk_full_warning(self, logs, context):
         self.assertTrue(any(context in line and os.strerror(errno.ENOSPC) in line for line in logs.output),
