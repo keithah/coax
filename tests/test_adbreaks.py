@@ -196,6 +196,26 @@ class PictureClockTests(unittest.TestCase):
         clear.pictures.feed(picture(2100))
         self.assertFalse(clear.during(100))
 
+    def test_final_picture_ends_at_the_next_frame_across_wrap(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(-0.06, more=adbreaks.admarks._sei("old", 4))
+                            + picture(-0.02, key=False) + picture(500))
+        self.assertTrue(clear.during(0.01))
+        self.assertFalse(clear.during(0.02))
+
+    def test_active_final_picture_takes_precedence_until_it_ends(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(100, more=adbreaks.admarks._sei("old", 4))
+                            + picture(102, key=False) + picture(100) + picture(100.04, key=False))
+        self.assertFalse(clear.during(100.07))
+        self.assertTrue(clear.during(100.08))
+
+    def test_unknown_frame_length_covers_only_the_last_timestamp(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(100, more=adbreaks.admarks._sei("old", 4)) + picture(500))
+        self.assertTrue(clear.during(100))
+        self.assertFalse(clear.during(100.001))
+
     def test_buffered_ad_survives_a_clock_change_until_the_old_clock_expires(self):
         clear = adbreaks.Clear()
         with mock.patch.object(adbreaks.time, "monotonic", return_value=10):

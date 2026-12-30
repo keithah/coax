@@ -190,11 +190,13 @@ class Pictures:
                     continue    # a bridge can mark every frame
             self.events.append((at, mark))
 
+    def _length(self):
+        return admarks.elapsed(self.last, self.first) + (self.frame or 0)
+
     def _archive(self):
         # A player may still be displaying buffered pictures from before a switch.
         if self.first is not None:
-            length = admarks.elapsed(self.last, self.first) + (self.frame or 0)
-            self.previous.append((time.monotonic(), self.first, self.last, self.events, length))
+            self.previous.append((time.monotonic(), self.first, self.last, self.events, self._length()))
             self.events = collections.deque(maxlen=2000)
             self.first = self.last = self.frame = self.prior = None
 
@@ -215,13 +217,17 @@ class Pictures:
 
     def events_at(self, pts):
         """Prefer the newest clock containing this picture, including when timestamps repeat."""
+        def contains(first, last, length):
+            # Compare in ticks to exclude the exact end. An unmeasured frame still owns its PTS.
+            return pts % admarks.WRAP == last or (pts - first) % admarks.WRAP < round(length * admarks.TICKS)
+
         if self.previous:
             now = time.monotonic()
             while self.previous and now - self.previous[0][0] > 60:
                 self.previous.popleft()
-            if self.first is None or admarks.elapsed(pts, self.first) < 0 or admarks.elapsed(pts, self.last) > 0:
-                for _, first, last, events, _ in reversed(self.previous):
-                    if admarks.elapsed(pts, first) >= 0 and admarks.elapsed(pts, last) <= 0:
+            if self.first is None or not contains(self.first, self.last, self._length()):
+                for _, first, last, events, length in reversed(self.previous):
+                    if contains(first, last, length):
                         return events
         return self.events
 
