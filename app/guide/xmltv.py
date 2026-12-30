@@ -430,7 +430,8 @@ class _LineupWriter:
                     self.programmes.write(line)
                     self.programme_count += 1
         except Exception as exc:  # noqa: BLE001 - a failed write leaves this channel whole or not at all
-            log.warning("%s listings not added for channel %s: %s", source, coax_id, type(exc).__name__)
+            log.warning("%s listings not added for channel %s (%s) in lineup %s: %s",
+                        source, coax_id, ch.get("name"), self.lineup_id, type(exc).__name__)
             return False
         self.covered.add(coax_id)
         return True

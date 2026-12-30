@@ -369,6 +369,20 @@ class RefreshTests(XmltvTestBase):
             refresh()
             self.assertEqual(writer.programme_count, 1)
 
+    def test_removed_lineup_stops_waiting_for_its_station(self):
+        from app.guide import dvrguide
+        cfg = make_config()
+        cfg["channels_dvr"] = {"url": "http://dvr.test"}
+        with mock.patch.object(dvrguide, "_fill_pending", None), \
+                mock.patch.object(dvrguide, "_station_schedules", return_value={"50000": [1]}), \
+                mock.patch("app.providers.scheduler.request_guide") as ask:
+            with dvrguide.xmltv_publication(cfg, {"main", "gone"}) as waiting:
+                waiting["gone"] = {"50000"}
+            with dvrguide.xmltv_publication(cfg, {"main"}):
+                pass
+            dvrguide._resume_xmltv(cfg)
+            ask.assert_not_called()
+
     def test_waiting_station_before_setup_and_after_dvr_change(self):
         from app.guide import dvrguide, index
         cfg = self.fc_catalog([{"stream_id": "7", "name": "BBC One", "tvg_id": "fubo.7", "station_id": "50000"}])
