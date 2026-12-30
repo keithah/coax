@@ -1223,6 +1223,9 @@ class MediaTokenTests(ClientApiCase, BridgeHlsCase, PvrCase):
             self.assertEqual(read.call_count, 2)
             self.assertEqual(self.session.share.store_id, "two")
             self.assertIsNot(self.session.share.ads, first)
+            self.session.spawned_at += 1
+            self.assertEqual(self.get(url), (200, "SEG104"))
+            self.assertEqual(read.call_count, 3)  # respawned before publishing a replacement file
 
     def test_marks_follow_the_served_discontinuity_sequence(self):
         from app import share
