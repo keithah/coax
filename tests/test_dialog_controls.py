@@ -226,11 +226,17 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             self.assertEqual(alias.evaluate("el => [el.value, el.selectionStart, el.selectionEnd]"),
                              ["Later edit", 1, 3])
             self.assertEqual(rename.get_attribute("aria-disabled"), "true")
+            clients[0]["hostname"] = "Saved"
+            pending[0].fulfill(json={})
+            page.locator('[data-dvrclient="a"]').get_by_text("Saved", exact=True).wait_for()
+            self.assertEqual(alias.input_value(), "Later edit")
+            self.assert_focused(alias)
+            with page.expect_request("**/api/dvr/clients/rename?*"):
+                rename.press("Enter")
             page.locator('[data-dvrclient="b"]').press("Enter")
             page.locator('[data-dvrclienteditor="b"] [data-dvrf="key"]').wait_for()
             self.assertIsNone(rename.get_attribute("aria-disabled"))
-            pending[0].fulfill(json={})
-            page.get_by_text("Client renamed", exact=True).wait_for()
+            pending[1].fulfill(json={})
 
     def test_dvr_restore_closes_the_editor_and_focuses_client_refresh(self):
         with chromium() as browser:
