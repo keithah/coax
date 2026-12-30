@@ -533,7 +533,7 @@ function replaceDvrClients(el, html) {
   if (focused) {
     const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
     if (row && away?.contains(row)) away.open = true;
-    (row || el.querySelector("[data-dvradmin-refresh]"))?.focus({ preventScroll: true });
+    (row || root.querySelector('[data-dvradmin-refresh="clients"]'))?.focus({ preventScroll: true });
   }
 }
 function drawDvrAdminClients() {

@@ -123,48 +123,62 @@ assert.equal((await lookup("KXYZ"))[0].logo, "https://img.example/KXYZ");
 assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 """)
 
+    def dvr_outputs(self, browser, width=1280, **responses):
+        page = browser.new_page(viewport={"width": width, "height": 844})
+        page.set_default_timeout(6000)
+        page.route("**/*", fixture)
+        for path, response in responses.items():
+            page.route(f"**/api/dvr/{path}?*", lambda route, _request, get=response: route.fulfill(json=get()))
+        page.goto("http://coax.test/")
+        page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
+        page.click("#sTab-outputs")
+
+        def refresh(section, path=None, body=None, status=200):
+            if path:
+                page.route(f"**/api/dvr/{path}?*", lambda route: route.fulfill(status=status, json=body), times=1)
+            # Simulate a pending refresh without moving keyboard focus.
+            page.locator(f'[data-dvradmin-refresh="{section}"]').evaluate("button => button.click()")
+
+        return page, refresh
+
+    def assert_focused(self, target):
+        self.assertTrue(target.evaluate("el => el === document.activeElement"))
+
     def test_dvr_settings_keep_client_focus_and_selected_backup_after_redraw(self):
         with chromium() as browser:
             for width in (390, 1440):
                 with self.subTest(width=width):
-                    page = browser.new_page(viewport={"width": width, "height": 844})
-                    page.set_default_timeout(6000)
-                    page.route("**/*", fixture)
                     names = iter(["Two", "Updated", "Refreshed", "Refreshing"])
-                    page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={
-                        "clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": next(names)}]}))
                     backups = iter(["first", "second", "third"])
-                    page.route("**/api/dvr/backups?*", lambda route: route.fulfill(
-                        json={"backups": [{"name": next(backups)}]}))
-                    page.goto("http://coax.test/")
-                    page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
-                    page.click("#sTab-outputs")
+                    page, refresh = self.dvr_outputs(browser, width,
+                        clients=lambda: {"clients": [{"id": "a", "hostname": "One"}, {"id": "b", "hostname": next(names)}]},
+                        backups=lambda: {"backups": [{"name": next(backups)}]})
                     page.click("#dvrAdminClients summary")
                     page.keyboard.press("Tab")
                     page.keyboard.press("Tab")
                     second = page.locator('[data-dvrclient="b"]')
-                    self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    self.assert_focused(second)
                     page.keyboard.press("Enter")
                     page.locator('[data-dvrclienteditor="b"] [data-dvrf="key"]').wait_for()
                     self.assertTrue(second.is_visible())
-                    self.assertTrue(second.evaluate("row => row === document.activeElement"))
+                    self.assert_focused(second)
                     alias = page.locator('[data-dvrclienteditor="b"] [data-dvrf="alias"]')
                     alias.fill("Unsaved")
                     alias.evaluate("input => input.setSelectionRange(1, 4, 'backward')")
                     # Trigger both redraws without moving keyboard focus onto the refresh button.
-                    page.locator('[data-dvradmin-refresh="clients"]').evaluate("button => button.click()")
+                    refresh("clients")
                     second.get_by_text("Updated", exact=True).wait_for()
                     self.assertEqual(alias.input_value(), "Unsaved")
-                    self.assertTrue(alias.evaluate("input => input === document.activeElement"))
+                    self.assert_focused(alias)
                     self.assertEqual(alias.evaluate("s => [s.selectionStart, s.selectionEnd, s.selectionDirection]"),
                                      [1, 4, "backward"])
-                    refresh = page.locator('[data-dvradmin-refresh="clients"]')
-                    refresh.press("Enter")
+                    button = page.locator('[data-dvradmin-refresh="clients"]')
+                    button.press("Enter")
                     second.get_by_text("Refreshed", exact=True).wait_for()
-                    self.assertTrue(refresh.evaluate("button => button === document.activeElement"))
+                    self.assert_focused(button)
                     self.assertEqual(alias.input_value(), "Unsaved")
                     # Move into search before the pending response replaces the card.
-                    refresh.evaluate("""button => {
+                    button.evaluate("""button => {
                         button.click();
                         const input = document.querySelector("#dvrAdminClientSearch");
                         input.focus();
@@ -183,9 +197,9 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
                     self.assertEqual(page.locator('[data-dvradmin-refresh="backups"]:focus').count(), 1)
                     picker.focus()
-                    page.locator('[data-dvradmin-refresh="backups"]').evaluate("button => button.click()")
+                    refresh("backups")
                     page.locator("#dvrAdminBackups").get_by_text("third", exact=True).wait_for()
-                    self.assertTrue(picker.evaluate("input => input === document.activeElement"))
+                    self.assert_focused(picker)
                     self.assertEqual(picker.evaluate("input => input.files[0]?.name"), "chosen.db")
                     page.route("**/api/dvr/frames?*", lambda route: route.fulfill(json={"count": 42}))
                     page.route("**/api/dvr/trash?*", lambda route: route.fulfill(json=[{"name": "Archived show"}]))
@@ -193,33 +207,20 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                         button = page.locator(f'[data-dvradmin-refresh="{section}"]')
                         button.press("Enter")
                         page.get_by_text(text).first.wait_for()
-                        self.assertTrue(button.evaluate("el => el === document.activeElement"))
+                        self.assert_focused(button)
                     page.route("**/api/dvr/frames?*", lambda route: route.fulfill(json={"count": 43}))
                     action = page.locator('[data-dvract="maint"]').nth(1)
                     action.focus()
-                    page.locator('[data-dvradmin-refresh="maintenance"]').evaluate("button => button.click()")
+                    refresh("maintenance")
                     page.get_by_text("43 frames detected").first.wait_for()
-                    self.assertTrue(action.evaluate("el => el === document.activeElement"))
+                    self.assert_focused(action)
                     page.close()
 
     def test_dvr_refresh_failure_and_retry_keep_a_safe_focus_target(self):
         with chromium() as browser:
-            page = browser.new_page()
-            page.set_default_timeout(6000)
-            page.route("**/*", fixture)
             clients = {"clients": [{"id": "a", "hostname": "One"}]}
-            page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json=clients))
-            page.route("**/api/dvr/backups?*", lambda route: route.fulfill(json={"backups": [{"name": "one.zip"}]}))
-            page.goto("http://coax.test/")
-            page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
-            page.click("#sTab-outputs")
-
-            def refresh(section, path, body, status=200):
-                page.route(f"**/api/dvr/{path}?*", lambda route: route.fulfill(status=status, json=body), times=1)
-                page.locator(f'[data-dvradmin-refresh="{section}"]').evaluate("button => button.click()")
-
-            def focused(target):
-                self.assertTrue(target.evaluate("el => el === document.activeElement"))
+            page, refresh = self.dvr_outputs(browser, clients=lambda: clients,
+                                             backups=lambda: {"backups": [{"name": "one.zip"}]})
 
             picker = page.locator("#dvrAdminBackups input[type=file]")
             picker.wait_for()
@@ -232,13 +233,18 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 target.focus()
                 refresh("backups", "backups", {"last_backup": label + " done", "backups": [{"name": "one.zip"}]})
                 page.get_by_text(label + " done", exact=True).wait_for()
-                focused(target)
+                self.assert_focused(target)
             self.assertTrue(original.evaluate("el => el.isConnected"))
+            delete = page.locator('[data-dvract="backup-delete"]')
+            delete.focus()
+            refresh("backups", "backups", {"backups": []})
+            delete.wait_for(state="detached")
+            self.assert_focused(page.locator('[data-dvradmin-refresh="backups"]'))
             chooser.set_files({"name": "chosen.zip", "mimeType": "application/zip", "buffer": b"qa"})
             picker.focus()
             refresh("backups", "backups", {"error": "offline"}, 503)
             picker.wait_for(state="hidden")
-            focused(page.locator('[data-dvradmin-refresh="backups"]'))
+            self.assert_focused(page.locator('[data-dvradmin-refresh="backups"]'))
             refresh("backups", "backups", {"backups": []})
             picker.wait_for()
             self.assertTrue(original.evaluate("el => el.isConnected"))
@@ -259,7 +265,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             summary.click()
             refresh("clients", "clients", {"clients": [{"id": "a", "hostname": "Renamed"}]})
             page.get_by_text("Renamed", exact=True).wait_for()
-            focused(summary)
+            self.assert_focused(summary)
             row = page.locator('[data-dvrclient="a"]')
             row.press("Enter")
             page.locator('[data-dvrclienteditor="a"] [data-dvrf="key"]').wait_for()
@@ -267,31 +273,25 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             alias.fill("Draft")
             refresh("clients", "clients", {"error": "offline"}, 503)
             alias.wait_for(state="detached")
-            focused(page.locator('[data-dvradmin-refresh="clients"]'))
+            self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
             refresh("clients", "clients", clients)
             alias.wait_for()
             self.assertEqual(alias.input_value(), "Draft")
             row.focus()
             refresh("clients", "clients", {"clients": []})
             row.wait_for(state="detached")
-            focused(page.locator('[data-dvradmin-refresh="clients"]'))
+            self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
 
     def test_focused_client_moves_offline_and_early_alias_edits_survive(self):
         with chromium() as browser:
-            page = browser.new_page()
-            page.set_default_timeout(6000)
-            page.route("**/*", fixture)
             states = iter([{"id": "a", "hostname": "Active TV", "connected": True},
                            {"id": "a", "hostname": "Offline TV"}])
-            page.route("**/api/dvr/clients?*", lambda route: route.fulfill(json={"clients": [next(states)]}))
-            page.goto("http://coax.test/")
-            page.evaluate("""async () => (await import('/pages/settings.js')).mount(document.querySelector('main'))""")
-            page.click("#sTab-outputs")
+            page, refresh = self.dvr_outputs(browser, clients=lambda: {"clients": [next(states)]})
             row = page.locator('[data-dvrclient="a"]')
             row.focus()
-            page.locator('[data-dvradmin-refresh="clients"]').evaluate("button => button.click()")
+            refresh("clients")
             page.get_by_text("Offline TV", exact=True).wait_for()
-            self.assertTrue(row.evaluate("el => el === document.activeElement"))
+            self.assert_focused(row)
             row.evaluate("""row => {
                 row.click();
                 const alias = document.querySelector('[data-dvrf="alias"]');
@@ -304,14 +304,14 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             alias = page.locator('[data-dvrf="alias"]')
             self.assertEqual(alias.input_value(), "Early edit")
             self.assertEqual(alias.evaluate("s => [s.selectionStart, s.selectionEnd]"), [3, 3])
-            self.assertTrue(alias.evaluate("el => el === document.activeElement"))
+            self.assert_focused(alias)
             page.route("**/api/dvr/clients/a/settings?*", lambda route: route.fulfill(status=503, json={"error": "gone"}))
             page.locator('[data-dvract="setting"]').evaluate("""button => {
                 button.click();
                 document.querySelector('[data-dvrf="value"]').focus();
             }""")
             page.locator('[data-dvrf="key"]').wait_for(state="detached")
-            self.assertTrue(page.locator('[data-dvradmin-refresh="clients"]').evaluate("el => el === document.activeElement"))
+            self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
 
     def test_catalog_image_error_reaches_the_station_lookup(self):
         with chromium() as browser:
