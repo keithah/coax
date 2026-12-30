@@ -854,7 +854,7 @@ def _add_plex(config, writers):
         log.warning("Plex guide not added: %s", type(e).__name__)
 
 
-def _stamp(ts):
+def stamp(ts):
     """XMLTV timestamp: YYYYMMDDHHMMSS +0000."""
     return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
@@ -864,8 +864,8 @@ def index_programme(p, coax_id, *, dvr_fill=False):
     from app.guide import index
 
     attrs = {
-        "start": _stamp(p.start),
-        "stop": _stamp(p.stop),
+        "start": stamp(p.start),
+        "stop": stamp(p.stop),
         "channel": coax_id,
     }
     elem = ET.Element("programme", attrs)
