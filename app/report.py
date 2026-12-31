@@ -27,7 +27,7 @@ _MODULES = {f.stem for f in pathlib.Path(__file__).parent.rglob("*") if f.suffix
 _COMMON_TLD = {"com", "net", "org", "tv", "io", "live", "me", "cc", "to", "xyz", "uk", "de", "nl", "co", "pro", "info",
                "app", "cloud", "site", "online", "us", "ca", "fr", "so", "md", "biz", "eu"}
 # The app in a protected play's line (server._log_viewer): people name a device after themselves. Its kind stays. Bounded, as _EMAIL.
-_DEVICE = re.compile(r"(\b(?:ready|failed|gave up) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
+_DEVICE = re.compile(r"(\b(?:ready|failed|gave up|fallback to (?:ts|hls)) for \S+) \(.{1,120}, (%s)\)" % "|".join(DEVICE_KINDS))
 _POSTAL = re.compile(r"\b(USA |CAN )(?:\d{5}|[A-Z]\d[A-Z] ?\d[A-Z]\d)\b")
 # A path after a hidden host still carries its tokens ("cdn.tv:8080/token/1.ts").
 _HOST_PATH = re.compile(r"(<(?:host|ip|private)>\]?(?::\d{1,5})?)/[^\s'\")<]+")

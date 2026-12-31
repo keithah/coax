@@ -46,6 +46,23 @@ def read(body, text):
             "quality": {k: v for k, v in quality.items() if v is not None}}
 
 
+# The client sends codes only. Never accept a free-form player message in an automatic fallback log.
+_FALLBACK = re.compile(
+    r"(?:direct|warp) (?:manifest|certificate|challenge|license|key-session|playback|timeout|ended|unreachable)"
+    r"(?: (?:HTTP|NSURLErrorDomain|AVFoundationErrorDomain|NSOSStatusErrorDomain|CoreMediaErrorDomain|NSCocoaErrorDomain|other)"
+    r" -?[0-9]{1,19}){0,2}")
+
+
+def fairplay_fallback(body, report):
+    """Up to two FairPlay attempts, in the order the viewer tried them."""
+    attempts = body.get("fairplay_fallback")
+    if (report["kind"] != "channel" or report["stream"] not in ("ts", "hls")
+            or report["state"] not in ("starting", "playing", "rebuffering")
+            or not isinstance(attempts, list) or not 1 <= len(attempts) <= 2):
+        return ""
+    return ", ".join(a for a in attempts if isinstance(a, str) and _FALLBACK.fullmatch(a))
+
+
 class Plays:
     def __init__(self):
         self._lock = threading.Lock()

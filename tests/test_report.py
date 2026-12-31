@@ -73,6 +73,7 @@ class ReportScrubTest(unittest.TestCase):
         scrub = report.scrubber({})
         for line in ("[Bravo] widevine license ready for 10.0.0.5 (Grandma Jo's Fire Stick, app)",
                      "[Bravo] fairplay license failed for 10.0.0.5 (Grandma Jo's Fire Stick, tv): HTTP 403",
+                     "[Bravo] FairPlay fallback to ts for 10.0.0.5 (Grandma Jo's Fire Stick, tv): direct timeout",
                      "[Bravo] the player gave up for 10.0.0.5 (Grandma Jo's Fire Stick, app): err"):
             self.assertNotIn("Grandma", scrub(line), line)
 

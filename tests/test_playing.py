@@ -68,6 +68,29 @@ class ReportTests(RelayCase):
         row, = self.rows()
         self.assertEqual((row["quality"], "height" in row), ({"dfa": 3}, False))
 
+    def test_fairplay_fallback_logs_codes_once_and_the_play_continues(self):
+        codes = ["direct playback AVFoundationErrorDomain -11800 NSOSStatusErrorDomain -1234", "warp license HTTP 403"]
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.send(report("s"))
+            for sta in "srp":
+                self.assertEqual(self.send(report(sta, stream="ts", fairplay_fallback=codes))[0], 204)
+        line, = [r.getMessage() for r in logs.records]
+        self.assertIn("FairPlay fallback to ts for 127.0.0.1 (Den TV, app): " + ", ".join(codes), line)
+        self.assertEqual(self.rows()[0]["state"], "playing")
+        self.assertNotIn("fairplay_fallback", self.rows()[0])
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.send(report("f", stream="ts"))
+        self.assertIn("the player gave up", logs.output[0])
+
+    def test_fallback_ignores_untrusted_text_and_late_reports(self):
+        with self.assertNoLogs("coax.server", "WARNING"):
+            for bad in ("secret", {}, [None], ["warp license https://secret"], ["direct playback secret 1"],
+                        ["warp challenge HTTP 403\nsecret"], ["warp ended"] * 3):
+                self.assertEqual(self.send(report("s", stream="hls", fairplay_fallback=bad))[0], 204)
+            self.send(report("s", fairplay_fallback=["direct timeout"]))
+            self.send(report("q", stream="hls"))
+            self.send(report("s", stream="hls", fairplay_fallback=["warp timeout"]))
+
     def test_an_error_is_logged_once_without_an_address(self):
         with self.assertLogs("coax.server", "WARNING") as logs:
             for sta in "fsf":   # the app tries again
