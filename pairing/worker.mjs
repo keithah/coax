@@ -9,7 +9,7 @@ const invalid = () => reply({}, 400);
 function origin(url) {
   try {
     const u = new URL(url);
-    return u.protocol === "https:" && u.origin === url && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(u.hostname)
+    return u.protocol === "https:" && u.origin === url && /^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59})$/.test(u.hostname)
       && !/\.(local|internal|lan|home|localhost)$/.test(u.hostname);
   } catch { return false; }
 }
@@ -51,7 +51,12 @@ async function api(path, b, db) {
   if (!valid(b.key)) return invalid();
   const handle = await digest(b.key);
   if (path === "/register" && origin(b.url) && typeof b.id === "string" && /^[a-f0-9-]{36}$/.test(b.id)) {
-    await query("INSERT OR REPLACE INTO servers VALUES(?,?,?,?)", handle, b.id, b.url, now + 300).run();
+    // A renewal may keep approvals only for the same registered address.
+    await db.batch([
+      query("DELETE FROM pairs WHERE handle=? AND NOT EXISTS (SELECT 1 FROM servers WHERE handle=? AND url=?)",
+        handle, handle, b.url),
+      query("INSERT OR REPLACE INTO servers VALUES(?,?,?,?)", handle, b.id, b.url, now + 300)
+    ]);
     return reply();
   }
   if (path === "/remove") {

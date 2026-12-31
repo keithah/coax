@@ -1055,14 +1055,15 @@ class Links:
             link["ready"] = True
             return link["name"], link["kind"]
 
-    def cancel_remote(self, proof=None, link=None):
+    def cancel_remote(self, proof, link):
         with self.lock:
-            if proof:
-                key = "remote:" + proof
-                if link is None or self.items.get(key) is link:
-                    self.items.pop(key, None)
-            else:
-                self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
+            key = "remote:" + proof
+            if self.items.get(key) is link:
+                self.items.pop(key, None)
+
+    def cancel_all_remote(self):
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
 
     def poll(self, device_code, create, active_url=lambda: ""):
         """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,

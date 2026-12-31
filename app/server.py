@@ -3993,6 +3993,8 @@ class Handler(BaseHTTPRequestHandler):
             except lazy("app.discovery").Unavailable as exc:
                 log.warning("Remote TV approval unavailable (%s).", exc)
                 fails.refund(address)
+                if isinstance(exc, lazy("app.discovery").LostRegistration):
+                    raise ApiError(503, "Renewing remote discovery. Try the same code again in a few seconds.") from None
                 raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None
         else:
             device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)

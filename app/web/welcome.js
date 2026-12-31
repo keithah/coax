@@ -2,6 +2,8 @@
 import { APPLE_APP_URL, ANDROID_APP_URL, KODI_ADDON_URL } from "./applinks.js";
 import { copyText } from "./ui.js";
 
+import { isAwayCode, awayWarning, approvalMessage } from "./pairing.js";
+
 const $ = (id) => document.getElementById(id);
 
 function show(id, message) {
@@ -60,9 +62,12 @@ $("tvCode").addEventListener("submit", async (e) => {
   $("codeBtn").disabled = true;
   try {
     const body = { user_code: $("code").value, own: true };
-    if (/^[0-9]{6}$/.test(body.user_code.replace(/[\s-]/g, ""))) body.role = "viewer";
+    if (isAwayCode(body.user_code)) {
+      if (!window.confirm(awayWarning)) return;
+      body.role = "viewer";
+    }
     const done = await ask("/client/v1/link/approve", "POST", body);
-    show("codeDone", done.away ? `Approved ${done.device_name}. Choose Connect only if the TV shows ${done.away_url}.` : `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    show("codeDone", approvalMessage(done));
     $("code").value = "";
   } catch (err) {
     show("codeError", err.message);

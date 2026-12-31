@@ -382,6 +382,7 @@ class LinkApiTests(ClientApiCase):
             service.run()
         self.assertEqual(sync.call_count, 2)
         self.assertNotIn("private", str(logs.output))
+        self.assertIn("recovered", logs.output[-1])
 
     def discovery(self):
         service = self.app.discovery
@@ -395,13 +396,34 @@ class LinkApiTests(ClientApiCase):
         service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
         return service
 
+    def test_registration_renewal_and_expiry(self):
+        with mock.patch.object(discovery.time, "monotonic", return_value=1000) as now:
+            service = self.discovery()
+            now.return_value = 1114
+            service.sync()
+            service.call.assert_not_called()
+            now.return_value = 1115
+            service.sync()
+            service.call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
+            service.call.side_effect = discovery.Unavailable()
+            for instant in (1230, 1409, 1410):
+                now.return_value = instant
+                self.assertRaises(discovery.Unavailable, service.sync)
+                self.assertEqual(service.active(), instant < 1410)
+
+    def test_punycode_top_level_domain(self):
+        url = "https://tv.example.xn--p1ai"
+        self.assertEqual(discovery.Discovery.fixed_address(url), url)
+
     def test_lost_registration_refunds_the_attempt_and_requests_renewal(self):
         service = self.discovery()
         service.call.side_effect = discovery.Discovery.call.__get__(service)
         service.wake.clear()
         with mock.patch.object(discovery.requests, "post") as post, self.assertLogs("coax.server") as logs:
             post.return_value.status_code = 410
-            self.assertEqual(self.approve("123456", "Sam")[0], 503)
+            status, result = self.approve("123456", "Sam")
+            self.assertEqual(status, 503)
+            self.assertIn("same code", result["error"])
             self.assertTrue(service.wake.is_set())
             self.assertFalse(service.active())
             post.return_value.status_code = 200

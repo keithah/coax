@@ -4,6 +4,8 @@
 import { qrcode } from "./vendor/qrcode.mjs";
 
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
+import { isAwayCode, awayWarning, approvalMessage } from "./pairing.js";
+
 const $ = (id) => document.getElementById(id);
 const form = $("linkForm");
 const SIGN_IN = "/login.html?next=" + encodeURIComponent(location.pathname + location.search);
@@ -31,11 +33,11 @@ const signInNote = "Open the remote address and sign in to approve this TV.";
 let needsSignIn = false;
 const ready = () => { $("linkBtn").disabled = needsSignIn || !most || !form.elements.role.value; };
 
-function draw() {
+function draw(initial) {
   const top = ROLES.findIndex(([id]) => id === most);
   const roles = ROLES.slice(0, top + 1).map(([id, label]) => new Option(label, id));
   form.elements.role.replaceChildren(...(local ? [new Option("Choose", "")] : []), ...roles);
-  form.elements.role.value = local ? "" : away ? "viewer" : most;
+  form.elements.role.value = local ? "" : initial && !away ? most : "viewer";
   ready();
 }
 
@@ -59,7 +61,15 @@ async function start() {
     const me = await ask("/api/auth/me");
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
-    const status = (!filled || local) ? await ask("/api/discovery").catch(() => null) : null;
+    let status, discoveryError;
+    if (!filled || local) {
+      try {
+        status = await ask("/api/discovery").catch(() => ask("/api/discovery"));
+      } catch (err) {
+        discoveryError = `${err.message} Reload to retry remote discovery.`;
+        show("awayStatus", discoveryError);
+      }
+    }
     if (local && me.accounts === false) {
       show("linkNote", "No accounts yet. Add one on the Users page, then link the TV here.");
       return;
@@ -71,19 +81,19 @@ async function start() {
       if (most && !remote && !away) return;
       away = remote;
       local = me.local && !(away && status?.signed_role);
+      const initial = !most;
       most = local ? main.role : me.local ? status.signed_role : me.role;
       needsSignIn = away && local;
       $("linkPinField").hidden = away || !main?.pin;
-      draw();
-      show("linkNote", needsSignIn ? signInNote : away ?
-        "Only approve if these six digits match your TV. Never approve a code someone sent you." : "");
+      draw(initial);
+      show("linkNote", needsSignIn ? discoveryError || signInNote : away ? awayWarning : "");
     };
     resetAccount();
     if (!filled) {
       if (status?.remember) {
         $("rememberServer").href = status.remember;
         $("rememberServer").hidden = false;
-      } else if (status?.enabled) show("awayStatus", "Waiting for remote discovery. Check the tunnel and reload this page.");
+      } else if (status?.enabled) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or COAX_REMOTE_URL, then reload this page.");
     }
     if (filled && !away) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
@@ -104,8 +114,7 @@ form.addEventListener("submit", async (e) => {
     if (away) Object.assign(body, { away: true, own: true });
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
-    show("linkDone", done.away ? `Approved ${done.device_name}. Choose Connect only if the TV shows ${done.away_url}.` :
-      `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    show("linkDone", approvalMessage(done));
     form.elements.code.value = form.elements.pin.value = "";
     resetAccount();
     drawQr();
@@ -118,7 +127,7 @@ form.addEventListener("submit", async (e) => {
 });
 
 const params = new URLSearchParams(location.search);
-const awayCode = () => /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
+const awayCode = () => isAwayCode(form.elements.code.value);
 const filled = (params.get("away") ?? params.get("code") ?? "").slice(0, 12);
 form.elements.code.value = filled;
 const prefilledAway = awayCode();

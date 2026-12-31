@@ -20,6 +20,10 @@ class Unavailable(Exception):
     pass
 
 
+class LostRegistration(Unavailable):
+    """The service has not consumed the code."""
+
+
 class Discovery:
     def __init__(self, app):
         self.app = app
@@ -53,7 +57,7 @@ class Discovery:
             host, port = parts.hostname, parts.port
         except ValueError:
             return ""
-        if not host or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
+        if not host or not re.fullmatch(r"[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59})", host):
             return ""
         if host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
             return ""
@@ -72,6 +76,7 @@ class Discovery:
                 # The directory lost our registration before local renewal.
                 self.until = 0
                 self.wake.set()
+                raise LostRegistration("/claim HTTP 410")
             if r.status_code != 200:
                 raise Unavailable(f"{path} HTTP {r.status_code}")
             data = r.json()
@@ -85,7 +90,7 @@ class Discovery:
         url = self.address()
         if self.published and url != self.published:
             self.published, self.until = "", 0
-            self.app.links.cancel_remote()
+            self.app.links.cancel_all_remote()
         if not url:
             if time.monotonic() < self.remove_until:
                 self.call("/remove")
@@ -118,18 +123,20 @@ class Discovery:
         threading.Thread(target=self.run, name="remote-discovery", daemon=True).start()
 
     def run(self):
-        failed = False
+        previous = None
         while not self.stopped:
             self.wake.clear()
             try:
                 self.sync()
-                failed = False
+                failure = None
             except Unavailable as exc:
-                if not failed:
-                    log.warning("Remote discovery unavailable (%s). Retrying.", exc)
-                failed = True
+                failure = str(exc)
             except Exception as exc:  # noqa: BLE001 - never log request details or credentials
-                if not failed:
-                    log.warning("Remote discovery failed (%s). Retrying.", type(exc).__name__)
-                failed = True
+                failure = type(exc).__name__
+            if failure != previous:
+                if failure is None:
+                    log.info("Remote discovery sync recovered.")
+                else:
+                    log.warning("Remote discovery unavailable (%s). Retrying.", failure)
+                previous = failure
             self.wake.wait(15)

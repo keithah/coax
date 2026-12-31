@@ -116,7 +116,15 @@ test("one claim and one ready per code, live lease and ticket required for discl
   await api("/claim", {key, code: next.code}, 400);
   const fresh = await api("/start", {proof: "d".repeat(64)});
   await api("/claim", {key, code: fresh.code});
+  await api("/ready", {key, code: fresh.code, proof: "d".repeat(64)});
+  const changed = "https://tv.example.xn--p1ai";
+  await api("/register", {key, id, url: changed});
+  assert.deepEqual(await api("/resolve", {handle}), {url: changed});
+  await api("/poll", {ticket: fresh.ticket}, 410);
+  const pending = await api("/start", {proof});
+  await api("/claim", {key, code: pending.code});
   await api("/remove", {key});
+  await api("/poll", {ticket: pending.ticket}, 410);
   await api("/resolve", {handle}, 404);
   await api("/poll", {ticket: fresh.ticket}, 410);
 });

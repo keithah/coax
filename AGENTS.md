@@ -1301,7 +1301,10 @@ Stream ids, URLs and credentials never reach the browser.
   same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows
   to offer both. A new password keeps the caller signed in and signs every other session and device out, before it is saved
   and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
-- Links (`auth.Links`) are in memory, 10 minutes, single use, 3 waiting per address and 200 in all; the user code is typed at `/link.html`
+- Links (`auth.Links`) are in memory, 10 minutes, single use. Six-digit codes (`?away=`) require a signed-in
+  account, never the default user. The Worker limits starts. coax stores approvals under `remote:<digest>`
+  and cancels them when the address changes or discovery stops. Only local codes count toward the limits
+  of 3 waiting per address and 200 in all. The local user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
   preselects no role and asks for the default user's PIN when its main profile has one; no page of coax can be framed, `_serve_static`), the
   device code collects the token. A wrong user code counts with the failed sign-ins (`app.fails`), PINs

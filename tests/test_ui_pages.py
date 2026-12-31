@@ -41,10 +41,10 @@ class LinkPageTests(unittest.TestCase):
     """The page a TV's code is typed on, opened by address and by the QR code."""
     VENDOR = os.path.join(PAGES, "..", "vendor")
 
-    def page(self, address, me, profiles=(), then="", edit=True):
+    def page(self, address, me, profiles=(), then="", edit=True, fail_discovery=False):
         with open(os.path.join(self.VENDOR, "qrcode.mjs"), encoding="utf-8") as f:
             library = re.sub(r"^export (default qrcode|const stringToBytes).*$", "", f.read(), flags=re.M).replace("export const", "const")
-        return run(library + """
+        return run(library + source("../pairing.js").replace("export ", "") + """
 const at = new URL(%s), asked = [];
 const location = { href: at.href, origin: at.origin, pathname: at.pathname, search: at.search, hostname: at.hostname, replace: (to) => asked.push(to) };
 const els = {};
@@ -54,15 +54,15 @@ const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", 
 el("linkForm").elements = { code: el("linkCode"), role: el("linkRole"), pin: el("linkPin") };
 const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
 const sentBodies = [];
-const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
+const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (%s && url === "/api/discovery") throw Error(); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
 %s
-setTimeout(() => {
+setTimeout(async () => {
   const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
   if (%s) { els.linkCode.value = "AB c-9"; els.linkCode.on.input?.(); }
   const more = [];
   %s
   console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
-}, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
+}, 20);""" % (json.dumps(address), json.dumps(fail_discovery), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
 
     def test_at_home_without_a_sign_in_the_visitor_picks_only_the_role(self):
         look = "more.push([els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
@@ -93,6 +93,20 @@ setTimeout(() => {
         got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
 
+    def test_editing_away_codes_never_restores_admin(self):
+        got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
+            for (const value of ["654321", "65432", "ABC123", "654321"]) {
+              if (els.linkCode.value.length === 6 && !els.linkCode.value.includes("A")) els.linkRole.value = "manager";
+              els.linkCode.value = value;
+              els.linkCode.on.input();
+              more.push(els.linkRole.value);
+            }
+            els.linkRole.value = "admin";
+            await els.linkForm.on.submit({preventDefault() {}});
+            more.push(els.linkRole.value);
+        """, edit=False)
+        self.assertEqual(got["more"], ["viewer"] * 5)
+
     def test_home_pasted_codes_use_only_the_intended_account(self):
         main = [{"role": "admin", "owner": True, "pin": True}]
         for query in ("away=123456", "code=ABC123"):
@@ -121,13 +135,24 @@ setTimeout(() => {
     def test_a_home_guest_needs_to_sign_in_for_six_digits(self):
         got = self.page("http://coax.local/link.html", {"user": "local", "local": True, "enabled": True},
                         [{"role": "admin", "pin": True, "owner": True}],
-                        """for (const value of ["012345", "ABC123"]) {
+                        """more.push(els.awayStatus.textContent, document.getElementById("rememberServer").hidden);
+                        for (const value of ["012345", "ABC123"]) {
                           els.linkCode.value = value; els.linkCode.on.input();
                           els.linkRole.value = "viewer"; els.linkRole.on.change();
                           more.push([els.linkBtn.disabled, els.linkPinField.hidden, els.linkNote.textContent]);
                         }""")
-        self.assertEqual(got["more"], [[True, True, "Open the remote address and sign in to approve this TV."],
+        self.assertIn("COAX_REMOTE_URL", got["more"][0])
+        self.assertTrue(got["more"][1])
+        self.assertEqual(got["more"][2:], [[True, True, "Open the remote address and sign in to approve this TV."],
                                       [False, False, ""]])
+
+    def test_discovery_failure_does_not_ask_the_account_to_sign_in(self):
+        got = self.page("http://coax.local/link.html?away=012345", {"user": "local", "local": True},
+                        [{"role": "admin", "owner": True}],
+                        "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False, fail_discovery=True)
+        self.assertEqual(got["asked"].count(["/api/discovery", False]), 2)
+        self.assertTrue(got["more"][0])
+        self.assertIn("Reload to retry", got["more"][1])
 
     def test_discovery_changes_account_only_for_six_digits(self):
         got = self.page("http://coax.local/link.html",

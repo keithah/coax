@@ -8,6 +8,7 @@ from tests.test_lineupview_page import NODE, plain, read
 
 # The page's elements are those welcome.html names, each hidden or not as the markup has it.
 FAKE = r"""
+const window = {confirm: () => true};
 const els = {}, sent = [], copied = [];
 const el = (id) => (els[id] ||= { id, hidden: HIDDEN.includes(id), value: "", textContent: "", href: "",
   disabled: false, listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {}, select() {} });
@@ -39,7 +40,7 @@ class WelcomePageTests(unittest.TestCase):
                    "/client/v1/me/app-password": [200, {"password": "s3cr3t-app-pass"}]}
         consts = "".join("const %s = %s;\n" % (k, json.dumps(v)) for k, v in links.items())
         script = "const ANSWERS = %s, HIDDEN = %s;\n%s%s\n%s\n(async () => { await settle(); %s })();" % (
-            json.dumps(answers), json.dumps(HIDDEN), consts, FAKE, plain(read("welcome.js")), body)
+            json.dumps(answers), json.dumps(HIDDEN), consts, FAKE, plain(read("pairing.js")) + plain(read("welcome.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -66,6 +67,14 @@ console.log(JSON.stringify([shown(), el("address").textContent, el("xtreamUser")
 console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").value]));""")
         self.assertEqual(got, [["/client/v1/link/approve", "POST", {"user_code": "ab cd23", "own": True}],
                                "Den TV is linked to Mia. It starts in a few seconds.", ""])
+
+    def test_cancelling_the_away_warning_never_submits(self):
+        got = self.run_js("""let warning;
+window.confirm = text => { warning = text; return false; };
+el("code").value = "012345"; await submit();
+console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
+        self.assertIn("Never approve", got[0])
+        self.assertEqual(got[1:], [1, False])
 
     def test_away_code_asks_for_viewer_and_shows_the_approved_address(self):
         got = self.run_js("""el("code").value = "012 345"; await submit();
