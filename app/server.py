@@ -3190,14 +3190,14 @@ class Handler(BaseHTTPRequestHandler):
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:
             return {"bridge": "direct"}
-        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer)
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now)
         if playing_now:
             try:
                 date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
             except ValueError:
                 raise bad_request("date must be seconds since the epoch")
             allowed, left = self.app.ads.handoff(viewer, int(uid), date)
-            if choice != "ready" or not allowed or not self.app.hub.bridge_handoff(source, viewer, left):
+            if choice != "ready" or not allowed or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left):
                 choice = "direct"
         return {"bridge": choice}
 
@@ -3443,6 +3443,8 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
+        elif isinstance(url, bytes):
+            self.app.ads.dash_update(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), url)
         if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
             try:
                 lazy("app.providers.fastchannels").mark_rewind(provider, entry)
@@ -3553,6 +3555,7 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
+                self.app.ads.dash_update(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), body)
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -4270,18 +4273,24 @@ class Handler(BaseHTTPRequestHandler):
         if hub is None:
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
-        self._drm_ended()   # the device's protected play is over: its place can be this tune's
-        # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
-                                 as_sent=self.query.get("as_sent") == "1", who=self._who())
+        if self.query.get("bridge") == "1":
+            who = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""))
+            if session is None:
+                raise ApiError(409, "The shared stream is no longer available.")
+            self._drm_ended()
+            full = False
+        else:
+            self._drm_ended()   # the device's protected play is over: its place can be this tune's
+            # One attempt says both: the session, or why there is none (every line taken is the stream limit).
+            session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
+                                     as_sent=self.query.get("as_sent") == "1", who=self._who())
         if session is None:
             if full:
                 return self._stream_limit()
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         if on_tuned is not None:
             on_tuned()
-        if getattr(session, "joined", False):
-            session.session.share.align(session, self.app.drm.viewer(self.user, self.device, self.client_address[0]))
         session.limit_by(viewer, self.app.limit_of)
         session.device = self.device and self.device["id"]
         self.close_connection = True

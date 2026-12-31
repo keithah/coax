@@ -638,12 +638,31 @@ class AdsTests(RelayCase):
         stream.align(viewer, ("tv",))
         self.assertEqual(viewer.at, 0)
 
+    def test_keep_the_matched_picture_but_never_across_a_feed_change(self):
+        session = mock.Mock(cur_key=("fc1", "9"))
+        stream = share.Share(session)
+        stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
+        self.clock += 11.9
+        stream._keep(tables() + picture(62))
+        self.assertTrue(stream.handoff(("tv",), 20))
+        self.clock += .2
+        stream._keep(picture(63))
+        viewer = mock.Mock(at=0)
+        self.assertTrue(stream.align(viewer, ("tv",)))
+        self.assertEqual(viewer.at, len(tables()))
+        self.assertTrue(stream.handoff(("tv",), 20))
+        session.cur_key = ("fc1", "10")
+        stream._keep(tables() + picture(70))
+        self.assertFalse(stream.align(viewer, ("tv",)))
+        self.assertTrue(stream.handoff(("tv",), None))
+
     def test_dash_cues_have_no_shared_clock(self):
         ads = adbreaks.Ads()
         ads.sent("tv", 3, {}, MPD)
         self.assertEqual(ads.handoff("tv", 3, NOON), (True, None))
         self.assertEqual(ads.handoff("tv", 4, NOON), (False, None))
-        ads.sent("tv", 3, {}, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>')
+        ads.dash_update("tv", 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>')
+        ads.dash_update("tv", 3, MPD)
         self.assertEqual(ads.handoff("tv", 3, NOON), (False, None))
 
     def test_unmarked_channel_keeps_the_normal_join(self):

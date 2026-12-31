@@ -450,6 +450,14 @@ class Ads:
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": False}
 
+    def dash_update(self, viewer, uid, body):
+        """A later MPD can be the first one with a cue. Never clear that evidence during a play."""
+        if b"scte" in body.lower():
+            with self._lock:
+                source = self._sources.get(viewer)
+                if source and source["uid"] == uid:
+                    source.update(dash=True, marked=True)
+
     def _announced(self, source):
         """[[start, end or None]], as times of day."""
         with source["lock"]:
@@ -468,7 +476,7 @@ class Ads:
                     source["media"] = urljoin(at, version)
                 if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    source.update(dash=True, marked="scte" in text.lower(), failed=False)
+                    source.update(dash=True, marked=source["marked"] or "scte" in text.lower(), failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")

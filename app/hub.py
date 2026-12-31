@@ -1278,6 +1278,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, align)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1627,7 +1628,7 @@ class Hub:
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
 
-    def bridge_choice(self, channel, provider, ref, audience, viewer):
+    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
         sid = str(ref["stream_id"])
@@ -1646,8 +1647,12 @@ class Hub:
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
             sessions = [s for s in self._sessions if s.cur_key == feed and not s.closed and not isinstance(s, WatchSession)
                         and getattr(s, "hls_last_seen", None) is None]
-            if any(self._takes(s) for s in sessions):
-                return "ready"
+            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
+            for session in sessions:
+                if self._takes(session):
+                    if not playing:
+                        self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False)
+                    return "ready"
             if viewer in audience:
                 return "direct"
             # Simultaneous tunes can all check before the first manifest. Count each device only once.
@@ -1659,17 +1664,50 @@ class Hub:
             if len(audience) + len(recent) + 1 >= threshold and not self._source_full_locked(provider, ref) \
                     and any(self._free_locked(provider, line) for line in self._lines(provider, sid)):
                 choice = "start"
+            if choice == "start":
+                self._bridge_plans[viewer] = (now + 5, channel["id"], feed, None, False)
             self._arrivals[viewer] = (key, choice, now + 5)
             return choice
 
-    def bridge_handoff(self, feed, viewer, left):
+    def bridge_handoff(self, channel_id, feed, viewer, left):
         """Check the picture without holding the tuner lock while reading video."""
         with self._lock:
             session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s)), None)
         if not session or not session.share.handoff(viewer, left):
             return False
         with self._lock:
-            return session in self._sessions and session.cur_key == feed and self._takes(session)
+            if session not in self._sessions or session.cur_key != feed or not self._takes(session):
+                return False
+            self._bridge_plans[viewer] = (time.monotonic() + 5, channel_id, feed, id(session), True)
+            return True
+
+    def bridge_view(self, uuid, viewer, ip, agent):
+        """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
+        from app.providers import fastchannels
+        cfg = self._config()
+        channel = channel_of(cfg, uuid=uuid)
+        with self._lock:
+            plan = self._bridge_plans.pop(viewer, None)
+        if not plan or not channel or not channel.get("enabled", True):
+            return None
+        until, cid, feed, expected, align = plan
+        if until <= time.monotonic() or channel["id"] != cid:
+            return None
+        candidates = self._candidates(channel, self._providers(cfg))
+        pair = next(((r, p) for r, p in candidates if (p["id"], str(r["stream_id"])) == feed), None)
+        if not pair or not pair[1].get("enabled", True) or pair[1].get("type") != "fastchannels" or \
+                feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
+            return None
+        if expected is not None:
+            with self._lock:
+                session = next((s for s in self._sessions if id(s) == expected), None)
+            if session is None:
+                return None
+            return self._join((session, feed), channel, ip, agent, viewer if align else None)
+        session, _ = self._open(channel, [pair], ip, agent, bridge_only=True)
+        if session is None:
+            return None
+        return self._first_viewer(session, channel, ip, agent)
 
     def _source_full_locked(self, provider, stream, but=None):
         """The limit of this stream's source (Providers > Limits) when that many streams play from it, without the
@@ -2564,12 +2602,15 @@ class Hub:
             return found, full
         if as_sent:
             found.play_as_sent()
-        viewer = share.Viewer(found, channel_of(self._config(), uuid=uuid) or {"id": found.channel_id, "uuid": uuid,
-                                                                                    "name": found.name}, client_ip, user_agent)
+        channel = channel_of(self._config(), uuid=uuid) or {"id": found.channel_id, "uuid": uuid, "name": found.name}
+        return self._first_viewer(found, channel, client_ip, user_agent), False
+
+    def _first_viewer(self, found, channel, client_ip, user_agent):
+        viewer = share.Viewer(found, channel, client_ip, user_agent)
         with self._lock:
             found.share.add(viewer)
         found.client_gone = found.share.left
-        return viewer, False
+        return viewer
 
     def limited(self, viewer, limit):
         """The LimitedEngine of this viewer, or None when its player, which has had the stream itself, would get another
@@ -2797,7 +2838,7 @@ class Hub:
             s.close()
         return bool(ending)
 
-    def _join(self, playing, channel_cfg, client_ip, user_agent):
+    def _join(self, playing, channel_cfg, client_ip, user_agent, align=None):
         """A Viewer on what _playing_for found, or None when that ended, moved to another stream or got in trouble since."""
         session, key = playing
         viewer = share.Viewer(session, channel_cfg, client_ip, user_agent)
@@ -2806,7 +2847,11 @@ class Hub:
             if (session not in self._sessions or session.cur_key != key or not self._takes(session)
                     or not session.share.add(viewer)):
                 return None
-        session.share.place(viewer)
+        if align is None:
+            session.share.place(viewer)
+        elif not session.share.align(viewer, align):
+            viewer.close()
+            return None
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
         return viewer
 
@@ -2869,7 +2914,7 @@ class Hub:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session, full
 
-    def _open(self, channel_cfg, cands, client_ip, user_agent):
+    def _open(self, channel_cfg, cands, client_ip, user_agent, bridge_only=False):
         """Take the first free line for the first stream that can use one: (session, False), or (None, full) where
         `full` says every line was busy. A free line whose address cannot be built does not count as busy."""
         egress_settings = self._config().get("egress") or {}
@@ -2879,6 +2924,10 @@ class Hub:
                 continue
             for line in self._lines(provider, stream.get("stream_id")):
                 with self._lock:
+                    if bridge_only and any(s.cur_key == (provider["id"], str(stream["stream_id"]))
+                                           and not s.closed and not isinstance(s, WatchSession)
+                                           and getattr(s, "hls_last_seen", None) is None for s in self._sessions):
+                        return None, False
                     limit = self._source_full_locked(provider, stream)
                     if limit:
                         log.info("[%s] stream %s is skipped: its service has all %d of its streams playing",

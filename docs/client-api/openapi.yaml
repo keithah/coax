@@ -771,7 +771,9 @@ paths:
       summary: Check whether to share a live channel through its configured bridge.
       description: |
         For a shareable DRM stream, ask before tuning. Use direct DRM on direct or a failed check.
-        On start or ready, play the channel's MPEG-TS address (limit_url) with the normal media token and limits.
+        On start or ready, add bridge=1 to the channel's MPEG-TS address (limit_url) with the normal media token and limits.
+        This consumes the decision once on the same device within five seconds. A stale decision returns 409.
+        On failure resume direct playback.
         On warming, another device is starting the tune. Check again after a second for up to ten seconds.
         During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated

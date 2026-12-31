@@ -1541,6 +1541,20 @@ class StatusTests(RelayCase):
         self.assertEqual(self.bridge_choice(self.other), "direct")
         self.assertEqual(len(self.playing()), 1)
 
+    def test_bridge_tune_consumes_its_decision_once_and_uses_only_the_chosen_feed(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        hub = self.app.hub
+        who, = hub._bridge_plans
+        with mock.patch.object(hub, "_open", return_value=(None, False)) as opening:
+            self.assertIsNone(hub.bridge_view("u3", who, "", ""))
+            self.assertIsNone(hub.bridge_view("u3", who, "", ""))
+        opening.assert_called_once()
+        self.assertTrue(opening.call_args.kwargs["bridge_only"])
+        [(ref, provider)] = opening.call_args.args[1]
+        self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
+
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))

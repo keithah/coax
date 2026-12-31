@@ -106,6 +106,8 @@ class Share:
         self._ad_offset = self._ad_skip = 0
         self._handoffs = {}    # viewer identity -> (expiry, offset of the matched keyframe)
         self._marked = False
+        self._feed = None
+        self._feed_start = 0
         self.viewers = []
         self.cond = threading.Condition()    # taken after the hub's lock, never before it
         self.chunks = collections.deque()    # (offset, monotonic time, bytes)
@@ -145,7 +147,8 @@ class Share:
     def handoff(self, who, left):
         """Match a direct player's break countdown to a buffered random access picture, independent of PTS origin."""
         with self.cond:
-            chunks = list(self.chunks)
+            feed = self.session.cur_key
+            chunks = [chunk for chunk in self.chunks if chunk[0] >= self._feed_start]
         if not chunks:
             return False
         base = chunks[0][0]
@@ -153,6 +156,7 @@ class Share:
         first = -base % 188
         marks = adbreaks.admarks
         candidates = []
+        marked = False
         # The SEI identifier can straddle a transport packet boundary.
         if marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
@@ -160,34 +164,46 @@ class Share:
                 mark = adbreaks.Pictures._mark(head)
                 if not mark or mark[0].startswith("quiet-"):
                     continue
-                self._marked = True
+                marked = True
                 # start_point needs the transport's random access indicator, even on an open GOP.
                 if cut is None or not (packet[3] & 0x20 and packet[4] and packet[5] & 0x40):
                     continue
                 if left is not None and mark[1] is not None and mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i))
-        if not self._marked:
-            return True   # no bridge clock to align, use the normal buffered start
-        if not candidates:
-            return False
-        error, at = min(candidates)
-        if error > 2:
-            return False
+        at, tables = None, None
+        if candidates:
+            error, at = min(candidates)
+            if error > 2:
+                at = None
+            else:
+                # Keep the tables with the offset. They can leave the history before the matched picture.
+                offset, tables = start_point(data, first, at - base)
+                if base + offset != at or not tables:
+                    at = None
         with self.cond:
-            now = time.monotonic()
-            if not self.chunks or at < self.chunks[0][0]:
+            if self.session.cur_key != feed or not self.chunks:
                 return False
+            self._marked |= marked
+            if self._marked and (at is None or at < self.chunks[0][0]):
+                return False
+            now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
-            self._handoffs[who] = (now + 5, at)
+            self._handoffs[who] = (now + 5, at, tables, feed)
         return True
 
     def align(self, viewer, who):
-        """Consume the hint only on this viewer's next join of this session."""
+        """Reject expired or evicted matches instead of silently jumping to another picture."""
         with self.cond:
             plan = self._handoffs.pop(who, None)
-            if not plan or plan[0] <= time.monotonic() or not self.chunks or plan[1] < self.chunks[0][0]:
-                return
-        self.place(viewer, plan[1])
+            if not plan or plan[0] <= time.monotonic() or not self.chunks or self.session.cur_key != plan[3]:
+                return False
+            if plan[1] is not None:
+                if plan[1] < self.chunks[0][0]:
+                    return False
+                viewer.at, viewer.tables = plan[1:3]
+                return True
+        self.place(viewer)
+        return True
 
     def remove(self, viewer):
         """Under the hub's lock. True when that was the last one served: nobody can join from here on. A dropped viewer whose
@@ -270,10 +286,18 @@ class Share:
 
     def _keep(self, chunk):
         now = self.pulled = time.monotonic()
+        feed = getattr(self.session, "cur_key", None)
+        if feed != self._feed:
+            self._feed, self._feed_start = feed, self.end
+            self._marked = False
+            self._handoffs.clear()
         self.chunks.append((self.end, now, chunk))
         self.end += len(chunk)
         old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)
+        for expires, offset, _, _ in self._handoffs.values():
+            if expires > now and offset is not None:
+                needed = min(needed, offset)
         while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
                                         or self.chunks[0][1] <= old and self.chunks[1][0] <= needed):
             self.chunks.popleft()
