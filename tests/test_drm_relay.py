@@ -640,6 +640,14 @@ class RewindTests(RelayCase):
         self.resolve(dict(FAIRPLAY, xmltv_id="other.9"))
         self.assertIsNone(self.depth())
 
+    def test_mixed_windows_are_only_shared_when_they_agree(self):
+        for first, second in ((14400, 900), (1800, 1800), (0, 7200)):
+            self.resolve(FAIRPLAY, rewind_seconds=first, widevine=dict(WIDEVINE, rewind_seconds=second))
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            depths = {s["drm"]["type"]: s["drm"].get("rewind_seconds") for s in row["streams"] if "drm" in s}
+            self.assertEqual(depths, {"fairplay": first or None, "widevine": second})
+            self.assertEqual(row.get("rewind_seconds"), first if first == second else None)
+
     def test_depth_limits(self):
         self.assertEqual(drmrelay.guide_depth(120, early=True), 120)
         self.assertEqual(drmrelay.guide_depth(120), 0)

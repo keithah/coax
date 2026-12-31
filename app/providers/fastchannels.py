@@ -573,7 +573,7 @@ def rewind_seconds(state, provider, entry, system):
     seconds = preview.get("rewind_seconds")
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
-    captured = (entry.get("widevine_at") if beside else entry.get("rewind_at", entry.get("captured_at"))) or 0
+    captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
     played = depths.get(source + " " + (entry.get("xmltv_id") or ""))
     if isinstance(played, dict) and (seconds is None or played["at"] >= captured):
         seconds = played["seconds"]
@@ -1085,6 +1085,15 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
     return body.decode("utf-8", "ignore"), final_url, None
 
 
+def _keep_history(fresh, prior, captured):
+    """A session key proves pairing even when the variant timed out or a tune skipped it."""
+    if (fresh and "rewind_seconds" not in fresh and "rewind_seconds" in prior
+            and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
+            and fresh.get("license_type") == prior.get("license_type")):
+        fresh["rewind_seconds"] = prior["rewind_seconds"]
+        fresh["rewind_at"] = prior.get("rewind_at", captured)
+
+
 def _preview_history(fields, text, kind):
     """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
     from app import drmrelay
@@ -1308,17 +1317,14 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
         state = load_state(provider.get("id"))
-        if fairplay or has_fairplay(entry):   # not asked: what is stored now, a sync may have asked meanwhile
-            prior = state["resolved"].get(fc_id) or {}
-            entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
-        # A session key proves pairing even if a tune skipped the optional variant, or it timed out.
         prior = state["resolved"].get(fc_id) or {}
-        if (outcome == _PAIRED and "rewind_seconds" not in entry and "rewind_seconds" in prior
-                and entry.get("xmltv_id") == prior.get("xmltv_id")
-                and (entry.get("preview_url") or play) == (prior.get("preview_url") or prior.get("play_url"))
-                and entry.get("license_type") == prior.get("license_type")):
-            entry["rewind_seconds"] = prior["rewind_seconds"]
-            entry["rewind_at"] = prior.get("rewind_at", prior.get("captured_at", 0))
+        if fairplay or has_fairplay(entry):   # not asked: what is stored now, a sync may have asked meanwhile
+            entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
+        if entry.get("xmltv_id") == prior.get("xmltv_id"):
+            if outcome == _PAIRED:
+                _keep_history(entry, prior, prior.get("captured_at"))
+            if beside:
+                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
         state["resolved"][fc_id] = entry
         save_state(provider.get("id"), state)
     return entry

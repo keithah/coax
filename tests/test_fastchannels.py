@@ -1106,6 +1106,19 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual([r["query"] for r in self.previews()], [{"detect": "0", "fairplay": "1"}, {"detect": "0"}])
         self.assertEqual([r for r in self.fake.requests if r["key"] == "/play/bridge/x.ts"], [])   # never starts a play
 
+    def test_variant_failure_preserves_widevine_history_beside_fairplay(self):
+        master = self.WV_M3U8.split("#EXTINF")[0].replace("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")
+        for status in (200, 503):
+            self.serve_both()
+            self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
+            media = "#EXTM3U\n" + "#EXTINF:6,\nsegment.ts\n" * 120
+            self.fake.set("/preview/drm/v.m3u8", (status, {}, media.encode() if status == 200 else b""))
+            with patch("app.providers.net.sleep"):
+                got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual(got["widevine"].get("rewind_seconds"), 720)
+            self.assertEqual(got.get("rewind_seconds"), 0)
+            self.age_widevine()
+
     def test_no_widevine_beside_fairplay_is_remembered(self):
         for body in (self.FP_M3U8, "#EXTM3U\n#EXTINF:6,\n/seg/x.ts\n"):
             self.serve_both()

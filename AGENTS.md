@@ -1350,7 +1350,7 @@ Stream ids, URLs and credentials never reach the browser.
   FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct play whose live playlist
   holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
   Pairing reads the first HLS variant or DASH timeShiftBufferDepth. Newer playback measurements win for that
-  channel and key system. Unknown channels use a source estimate. Guide refreshes keep completed listings before
+  channel and key system. Unknown channels use a source estimate. Guide refreshes keep past and current listings before
   the new feed starts for returning channels on the same source, within the 24-hour window.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
