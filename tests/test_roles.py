@@ -561,7 +561,7 @@ class NamedTests(PvrCase):
         self.app.dvrmon.snapshot = lambda: {"now_playing": [play]}
         self.app.dvrmon.touch = lambda: None
         self.app.dvrmon._load = lambda: [play]
-        game = {"key": "espn:1", "start": now, "stop": None, "title": "Cats at Dogs", "teams": [], "league_key": "x", "league": {"key": "x", "name": "X"},
+        game = {"key": "espn:1", "sport": "Tennis", "start": now, "stop": None, "title": "Cats at Dogs", "teams": [], "league_key": "x", "league": {"key": "x", "name": "X"},
                 "sources": [{"provider": "p1", "provider_kind": "iptv", "stream_id": "77", "name": url, "why": "event " + url}]}
         index = servermod.lazy("app.sports.index")
         for owner, name, value in ((index, "league", lambda key: {"league": {"key": "x", "name": "X"}, "teams": [], "games": [game]}),
