@@ -623,7 +623,7 @@ class AdsTests(RelayCase):
 
     def test_open_or_undated_cue_cannot_prove_enough_time_remains(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
-        self.playing_bridge(tables() + picture(50))
+        self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.assertEqual(self.bridge(NOON + 30), "direct")
         self.clock += 10
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"}).replace("PROGRAM-DATE", "X")
@@ -676,12 +676,22 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
     def test_redirected_dash_can_gain_cues(self):
-        self.media = "<MPD/>"
+        self.media = '<MPD xmlns:scte35="urn:scte:scte35:2014:xml"/>'
         self.playing_bridge(tables() + picture(50))
         self.assertEqual(self.bridge(), "ready")
         self.clock += adbreaks.EVERY
         self.media = '<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>'
         self.assertEqual(self.bridge(), "direct")
+
+    def test_only_a_current_break_with_six_seconds_left_can_move(self):
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
+        self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 6)))
+        self.assertEqual(self.bridge(NOON + 44), "ready")
+        self.assertEqual(self.bridge(NOON + 45), "direct")
+        self.clock += 10
+        self.media = renditions.RenditionError("unavailable")
+        self.assertEqual(self.bridge(NOON + 44), "direct")
+        self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1&date=bad", self.token)[0], 400)
 
     def test_dated_source_break_without_video_marks(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})

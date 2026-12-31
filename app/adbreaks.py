@@ -50,6 +50,12 @@ def _joined(spans):
     return out
 
 
+def _dash_cues(body):
+    # A namespace alone can be on every channel, including channels without ads.
+    return bool(re.search(rb"""(?:schemeIdUri\s*=\s*["'][^"']*scte|<(?:[\w.-]+:)?(?:Signal|SpliceInfoSection)\b)""",
+                          body, re.I))
+
+
 def of_hls(marks, text, before=()):
     """[[start, end or None]] of the ads in a media playlist, as times of day. marks: of the readings before, and before:
     what they gave. What has left the playlist stays for NEAR: a paused player still shows it."""
@@ -444,7 +450,7 @@ class Ads:
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": b"scte" in url.lower()}
+                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": _dash_cues(url)}
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
@@ -452,7 +458,7 @@ class Ads:
 
     def dash_update(self, viewer, uid, body):
         """A later MPD can be the first one with a cue. Never clear that evidence during a play."""
-        if b"scte" in body.lower():
+        if _dash_cues(body):
             with self._lock:
                 source = self._sources.get(viewer)
                 if source and source["uid"] == uid:
@@ -476,7 +482,7 @@ class Ads:
                     source["media"] = urljoin(at, version)
                 if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    source.update(dash=True, read=time.monotonic(), spans=[], marked=source["marked"] or "scte" in text.lower(), failed=False)
+                    source.update(dash=True, read=time.monotonic(), spans=[], marked=source["marked"] or _dash_cues(body), failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")
@@ -485,7 +491,8 @@ class Ads:
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
                                          or any(r[2] for r in source["marks"].ranges.values())
                                          or "#EXT-X-CUE-IN" in text or "#EXT-X-CUE-OUT" in text
-                                         or "SCTE35-OUT=" in text or "SCTE35-IN=" in text)
+                                         or "SCTE35-IN=" in text and "SCTE35-OUT=" not in text
+                                         or any(admarks._is_ad(value) for value in re.findall(r'SCTE35-OUT=([^,\s]+)', text)))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",

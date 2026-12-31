@@ -104,7 +104,7 @@ class Share:
         self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
-        self._handoffs = {}    # viewer identity -> (expiry, offset of the matched keyframe)
+        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed)
         self._marked = False
         self._feed = None
         self._feed_start = 0

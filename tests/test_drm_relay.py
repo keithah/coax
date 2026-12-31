@@ -1557,6 +1557,54 @@ class StatusTests(RelayCase):
         [(ref, provider)] = opening.call_args.args[1]
         self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
 
+    def test_bridge_checks_channel_grants(self):
+        self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        self.assertEqual(self.ask("GET", "/channels/3/bridge", self.token)[0], 403)
+
+    def test_bridge_rechecks_capacity_when_the_media_request_arrives(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+        status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+        self.assertEqual(status, 409)
+        self.assertEqual(len(self.playing()), 1)
+
+    def test_direct_play_survives_a_stale_tune_and_joins_a_ready_bridge(self):
+        from tests.fixtures.hub.support import EngineCommand, fake_stream_url, wait_for
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        engine = EngineCommand()
+        hub = hubmod.Hub(self.store.get, stream_url=fake_stream_url, engine_command=engine)
+        hub.outside = self.app.hub.outside
+        self.app.hub = hub
+        self.addCleanup(hub.shutdown)
+
+        def tune(token, code=200):
+            media = self.ask("GET", "/channels/3/media-token", token)[1]["t"]
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/stream/u3.ts?bridge=1&t=" + media)
+            response = conn.getresponse()
+            self.addCleanup(response.close)
+            self.assertEqual(response.status, code)
+            if code == 200:
+                self.assertEqual(len(response.read(188 * 220)), 188 * 220)
+
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        tune(self.token, 409)
+        self.assertEqual(len(self.app.drm.held()), 1)
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        tune(self.other)
+        self.assertTrue(wait_for(lambda: hub._takes(hub._sessions[0])))
+        with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
+            self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
+        tune(self.token)
+        self.assertEqual(self.app.drm.held(), [])
+        self.assertEqual((engine.count(), len(hub._sessions[0].share.live)), (1, 2))
+
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
@@ -1581,6 +1629,7 @@ class StatusTests(RelayCase):
                                         no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         with mock.patch.object(self.app.hub, "_sessions", [session]):
             self.assertEqual(self.bridge_choice(self.token), "direct")
+            self.assertEqual(self.bridge_choice(self.other), "warming")
             session.had_video = True
             self.assertEqual(self.bridge_choice(self.token), "ready")
             self.app.drm._plays.clear()
