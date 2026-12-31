@@ -317,7 +317,7 @@ class Share:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
 
-    def bridge_time(self):
+    def bridge_time(self, position=None):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic()
@@ -328,12 +328,17 @@ class Share:
                     return None
                 edge = quality.last_time(chunk, -offset % 188)
                 if edge is not None:
+                    # Follow the slowest playing viewer within the live window. A
+                    # late join or rebuffer must not force that viewer to seek.
+                    pts = (edge - START - 1) % quality.WR
                     if self._sync is not None:
                         then, target = self._sync
-                        pts = (target + now - then) % quality.WR
-                        if 2 <= (edge - pts) % quality.WR <= HISTORY:
-                            return pts
-                    pts = (edge - START - 1) % quality.WR
+                        current = (target + now - then) % quality.WR
+                        if 1 <= (edge - current) % quality.WR <= HISTORY:
+                            pts = current
+                    if position is not None and (edge - position) % quality.WR <= HISTORY \
+                            and 0.025 < (pts - position) % quality.WR <= HISTORY:
+                        pts = position % quality.WR
                     self._sync = now, pts
                     return pts
             return None

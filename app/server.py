@@ -3187,7 +3187,13 @@ class Handler(BaseHTTPRequestHandler):
         relay = self.app.drm
         viewer = relay.viewer(self.user, self.device, self.client_address[0])
         if self.query.get("clock") == "1":
-            return {"bridge": "direct", "pts": self.app.hub.bridge_time(found[0]["id"], viewer)}
+            try:
+                position = float(self.query["position"]) if "position" in self.query else None
+            except ValueError:
+                raise bad_request("position must be a transport timestamp")
+            if position is not None and not math.isfinite(position):
+                raise bad_request("position must be finite")
+            return {"bridge": "direct", "pts": self.app.hub.bridge_time(found[0]["id"], viewer, position)}
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:

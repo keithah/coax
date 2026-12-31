@@ -788,6 +788,10 @@ paths:
         at the request midpoint. Missing or null pts means keep playing without correction.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - name: position
+          in: query
+          description: Optional current transport seconds of a lagging player at normal speed. Omit when paused or time-shifted.
+          schema: {type: number}
         - name: clock
           in: query
           description: Sample the active bridge clock instead of asking for advice.

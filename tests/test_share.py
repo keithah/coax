@@ -686,11 +686,16 @@ class BridgeClockTests(unittest.TestCase):
             self.assertAlmostEqual(send(13, 7), 1)
             now.return_value = 17
             self.assertIsNone(stream.bridge_time())
-            self.assertAlmostEqual(send(18, 7), 2)
+            self.assertAlmostEqual(send(18, 6), 1)
             self.assertAlmostEqual(send(19, 90), 85)
             stream.session.cur_key = ("fc", "two")
             self.assertIsNone(stream.bridge_time())
             self.assertAlmostEqual(send(20, 92), 87)
+            self.assertEqual(stream.bridge_time(86), 86)
+            self.assertEqual(stream.bridge_time(89), 86)  # cannot speed the others up
+            self.assertEqual(stream.bridge_time(85.98), 86)  # network jitter
+            self.assertEqual(stream.bridge_time(70), 86)  # outside the live window
+            self.assertEqual(send(21, 93), 87)
 
 
 if __name__ == "__main__":
