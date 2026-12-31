@@ -28,9 +28,19 @@ class PictureTests(unittest.TestCase):
 
     def test_small_lead_budgets_for_rate_changes_on_both(self):
         self.report("first", 100)
-        self.assertAlmostEqual(self.report("late", 100, 0.046), 99.8)
-        self.assertAlmostEqual(self.clock.target("first", None, 11, 103, 1000, 12), 100.754)
+        self.assertEqual(self.report("late", 100, 0.046), 100)
+        self.report("first", 102, now=12, edge=104)
+        self.assertAlmostEqual(self.report("late", 102, 0.046, now=12, edge=104), 101.8)
+        # A transport burst must not cancel one side of the accepted plan.
+        self.assertAlmostEqual(self.report("first", 103, now=13, edge=116), 102.754)
         self.assertIsNone(self.clock.target("first", None, 80, 172, 1000, 12))
+
+    def test_transient_request_jitter_does_not_slow_the_group(self):
+        self.report("first", 100)
+        self.report("late", 100, 0.038)
+        self.report("first", 102, now=12, edge=104)
+        self.report("late", 102, 0.020, now=12, edge=104)
+        self.assertEqual(self.clock.targets, {})
 
     def test_expired_out_of_window_and_conflicting_samples(self):
         self.report("first", 100)

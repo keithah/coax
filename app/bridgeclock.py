@@ -32,14 +32,22 @@ class Pictures:
         self.samples = {}
         self.targets = {}
         self.next_check = 0
+        self.pending = None
 
     def remove(self, viewer):
         self.samples.pop(viewer, None)
         self.targets.pop(viewer, None)
+        self.pending = None
 
     def target(self, viewer, sample, now, edge, wrap, history):
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
+        # A burst of new packets can put one member outside the rolling
+        # history while the group is slowing. Finish the accepted correction
+        # on every player instead of cancelling only one side of it.
+        if viewer in self.targets:
+            origin, _ = self.targets[viewer]
+            return (origin + now) % wrap
         if sample is not None:
             position, ages = sample
             if (edge - position) % wrap > history:
@@ -70,11 +78,25 @@ class Pictures:
                 return
             delays[peer] = delay
         spread = max(delays.values()) - min(delays.values())
-        if not 0.024 < spread <= 3:
+        if not 0.025 < spread <= 3:
+            self.pending = None
             return
         # Small leads are shorter than the two rate transitions on some TVs.
         # Give every player room to slow, finishing together without a seek.
         lead = {v: max(delays.values()) - d for v, d in delays.items()}
+        # A single delayed request can look like a small picture offset.
+        # Confirm it with fresh samples from every member before slowing.
+        if spread < 0.18:
+            if self.pending is None or now - self.pending[0] > 6 or self.pending[1].keys() != lead.keys():
+                self.pending = now, lead
+                return
+            then, previous = self.pending
+            if any(s[0] <= then for s in self.samples.values()):
+                return
+            if any(abs(previous[v] - d) > 0.015 for v, d in lead.items()):
+                self.pending = now, lead
+                return
+        self.pending = None
         margin = 0.20 if any(0.020 < d < 0.18 for d in lead.values()) else 0
         targets = {}
         for v, seconds in lead.items():
