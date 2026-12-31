@@ -611,7 +611,7 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 21), "direct")  # bridge is too far ahead
         self.assertEqual(self.bridge(NOON + 30), "ready")
         who = self.app.drm.held()[0][0]
-        viewer = mock.Mock(at=0)
+        viewer = mock.Mock(at=0, dropped=False)
         stream.align(viewer, ("another",))
         self.assertEqual(viewer.at, 0)
         stream.align(viewer, who)
@@ -629,9 +629,9 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 30), "ready")
         who = self.app.drm.held()[0][0]
         session.reserve_empty = True
-        self.assertFalse(stream.align(mock.Mock(), who))
+        self.assertFalse(stream.align(mock.Mock(dropped=False), who))
         self.assertEqual(self.bridge(NOON + 30), "direct")  # nothing after the match yet
-        stream._keep(picture(702) + picture(704))
+        stream._keep(picture(702) + picture(703) + picture(704))
         self.assertFalse(self.app.hub._takes(session))  # ordinary tunes still wait
         self.assertEqual(self.bridge(NOON + 15), "direct")
         session.no_video = share.FRESH
@@ -641,6 +641,29 @@ class AdsTests(RelayCase):
         viewer = self.app.hub._join((session, session.cur_key), {"id": 3, "name": "TV"}, "ip", "app", who)
         self.assertIsNotNone(viewer)
         self.assertEqual(viewer.at, len(tables()))
+
+    def test_only_continuous_buffered_video_covers_an_empty_reserve(self):
+        wrap = adbreaks.admarks.WRAP / adbreaks.admarks.TICKS
+        frame = picture(wrap - 1, more=adbreaks.admarks._sei("one", 20))
+        reset = bytearray(picture(0))
+        reset[5] |= 0x80  # discontinuity indicator
+        for tail, ok in [(picture(7), False), (bytes(reset) + picture(1), False),
+                         (b"".join(picture(t) for t in range(13)), True)]:
+            stream = share.Share(mock.Mock(reserve_empty=True))
+            stream._keep(tables() + frame + tail)
+            self.assertEqual(stream.handoff(("tv",), 20), ok)
+
+    def test_a_dropped_viewer_cannot_claim_a_surviving_match(self):
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+        stream._keep(picture(49))
+        stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
+        self.assertTrue(stream.handoff(("tv",), 20))
+        viewer = mock.Mock(dropped=False)
+        self.assertTrue(stream.add(viewer))
+        with mock.patch.object(share, "MAX_BYTES", stream.end):
+            stream._keep(picture(51))
+        self.assertTrue(viewer.dropped)
+        self.assertFalse(stream.align(viewer, ("tv",)))
 
     def test_open_or_undated_cue_cannot_prove_enough_time_remains(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
@@ -655,7 +678,7 @@ class AdsTests(RelayCase):
         stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.assertTrue(stream.handoff(("tv",), 20))
         self.clock += 6
-        viewer = mock.Mock(at=0)
+        viewer = mock.Mock(at=0, dropped=False)
         stream.align(viewer, ("tv",))
         self.assertEqual(viewer.at, 0)
 
@@ -668,7 +691,7 @@ class AdsTests(RelayCase):
         self.assertTrue(stream.handoff(("tv",), 20))
         self.clock += .2
         stream._keep(picture(63))
-        viewer = mock.Mock(at=0)
+        viewer = mock.Mock(at=0, dropped=False)
         self.assertTrue(stream.align(viewer, ("tv",)))
         self.assertEqual(viewer.at, len(tables()))
         self.assertTrue(stream.handoff(("tv",), 20))

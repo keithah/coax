@@ -160,7 +160,13 @@ class Share:
         # The SEI identifier can straddle a transport packet boundary.
         if marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
-            for i, packet, _, latest_pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
+            latest_pts, continuous = None, base
+            for i, packet, _, pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
+                # B pictures can reorder timestamps. A splice or a gap cannot count as buffered video.
+                if (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
+                        or latest_pts is not None and abs(marks.elapsed(pts, latest_pts)) > 1):
+                    continuous = base + first + i
+                latest_pts = pts
                 mark = adbreaks.Pictures._mark(head)
                 if not mark or mark[0].startswith("quiet-"):
                     continue
@@ -169,15 +175,16 @@ class Share:
                 if cut is None or not (packet[3] & 0x20 and packet[4] and packet[5] & 0x40):
                     continue
                 if left is not None and mark[1] is not None and mark[1] >= 4:
-                    candidates.append((abs(mark[1] - left), base + first + i, latest_pts))
+                    candidates.append((abs(mark[1] - left), base + first + i, pts))
         at, tables = None, None
         # A live bridge can run without an upstream reserve. Only a matched frame with
         # two seconds of video buffered after it can cover that gap.
         buffered = False
         if candidates:
-            covered = [c for c in candidates if 2 <= marks.elapsed(latest_pts, c[2]) <= HISTORY]
-            error, at, stamp = min(covered if covered and self.session.reserve_empty else candidates)
-            buffered = 2 <= marks.elapsed(latest_pts, stamp) <= HISTORY
+            covered = [c for c in candidates if c[1] >= continuous and marks.elapsed(latest_pts, c[2]) >= 2]
+            match = min(covered if covered and self.session.reserve_empty else candidates)
+            error, at, _ = match
+            buffered = match in covered
             if error > 2:
                 at = None
             else:
@@ -202,7 +209,7 @@ class Share:
         """Reject expired or evicted matches instead of silently jumping to another picture."""
         with self.cond:
             plan = self._handoffs.pop(who, None)
-            if not plan or plan[0] <= time.monotonic() or not self.chunks or self.session.cur_key != plan[3]:
+            if viewer.dropped or not plan or plan[0] <= time.monotonic() or not self.chunks or self.session.cur_key != plan[3]:
                 return False
             if self.session.reserve_empty and not plan[4]:
                 return False
@@ -212,7 +219,7 @@ class Share:
                 viewer.at, viewer.tables = plan[1:3]
                 return True
         self.place(viewer)
-        return True
+        return not viewer.dropped
 
     def remove(self, viewer):
         """Under the hub's lock. True when that was the last one served: nobody can join from here on. A dropped viewer whose
