@@ -676,7 +676,8 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
     def test_redirected_dash_can_gain_cues(self):
-        self.media = '<MPD xmlns:scte35="urn:scte:scte35:2014:xml"/>'
+        self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'
+                      '<Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015"/></MPD>')
         self.playing_bridge(tables() + picture(50))
         self.assertEqual(self.bridge(), "ready")
         self.clock += adbreaks.EVERY

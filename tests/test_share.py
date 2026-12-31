@@ -142,6 +142,9 @@ class JoinTests(SharedCase):
             self.assertTrue(h.bridge_handoff(1, ("fc", "9"), who, None))
             self.assertIs(session, play(who))
             self.assertIsNone(h.bridge_view(ch["uuid"], who, "ip", "app"))
+        self.assertTrue(h.bridge_handoff(1, ("fc", "9"), ("expired",), None))
+        with mock.patch.object(session.share, "align", return_value=False):
+            self.assertIsNone(h.bridge_view(ch["uuid"], ("expired",), "ip", "app"))
         self.assertEqual((self.eng.count(), len(session.share.live)), (1, 3))
 
     def test_two_channels_on_one_stream_are_one_engine_until_the_last_viewer_leaves(self):

@@ -52,7 +52,7 @@ def _joined(spans):
 
 def _dash_cues(body):
     # A namespace alone can be on every channel, including channels without ads.
-    return bool(re.search(rb"""(?:schemeIdUri\s*=\s*["'][^"']*scte|<(?:[\w.-]+:)?(?:Signal|SpliceInfoSection)\b)""",
+    return bool(re.search(rb"""(?:<(?:[\w.-]+:)?(?:Inband)?EventStream\b[^>]*\bschemeIdUri\s*=\s*["'][^"']*scte|<(?:[\w.-]+:)?(?:Signal|SpliceInfoSection)\b)""",
                           body, re.I))
 
 
