@@ -6,7 +6,7 @@ offers them all, the id is Plex's grid key, the same for one station in every li
 the stations coax channels use.
 
 What the service does (measured Dec 8, 2026, private and undocumented, so all of it can change):
-  GET /lineups/<id>/channels            needs a Plex token (401 without): account_token(), the kept sign-in
+  GET /lineups/<id>/channels            needs a Plex token (401 without): token(), the kept sign-in, else the sidecar's
   GET /grid?channelGridKey=K&date=D     one station, one UTC day, no token; there is no form for several
                                         stations or days; about 82 KB, 10 KB compressed; 14 days ahead
 Programs carry Plex ids only (no Gracenote, TVDB or IMDb id).
@@ -96,6 +96,20 @@ def fetch(path, params=None, token=""):
         raise PlexGuideError(type(e).__name__) from None      # never the text: it can carry the address
 
 
+def sidecar_token(config):
+    """The Plex sidecar's own online token, or "" while Plex is not connected. A sidecar that Disconnect took out of
+    the account, or could only put aside, still has its token on disk: it is not used again until the next
+    Connect."""
+    try:
+        from app.plexserver import connect
+        data_dir = os.path.dirname(guide.cache_dir())      # the marker is in <data>/cache, like everything here
+        identity = connect.claimed_identity(config.get("plex"), data_dir)
+        return identity.online_token if identity else ""
+    except Exception as e:  # noqa: BLE001 - no token only means the station list comes from its last copy
+        log.debug("Plex guide: no sidecar token: %s", type(e).__name__)
+        return ""
+
+
 # The Plex sign-in (Connect to Plex, app.guide.plexaccount), kept for the guide: it also works for someone who does
 # not run the Plex server. Its token is kept in the cache folder, readable by coax only, and never in config.json:
 # it is in no backup, no /api/config answer and no log. Losing it only means signing in again.
@@ -137,6 +151,12 @@ def forget_account():
         os.remove(account_path())
     except FileNotFoundError:
         pass
+
+
+def token(config):
+    """The sign-in the guide reads with: the kept one, else the Plex server's own (a server connected before
+    sign-ins were kept needs no new sign-in). "" without either."""
+    return account_token() or sidecar_token(config)
 
 
 # ----------------------------------------------------------------------

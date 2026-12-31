@@ -230,16 +230,40 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   for the channels without one) is unaffected.
 - **Reordering streams never switches.** Dragging a stream on the Status card (or reordering in the stream
   editor) only saves the order (main stream at the next tune, tiebreak in the score-ranked failover list); switching is the deliberate **Switch** button.
+- **On demand: available, Add all, hand-picks.** The Providers page only makes groups available (so a user can keep
+  adult and foreign groups out of the catalog); nothing goes to Channels DVR until a title is hand-picked and saved
+  or its group has Add all. Add all means every title, now and later: no hand-picking or single removal inside it,
+  turning it on absorbs the group's picks, turning it off removes the whole group (confirm first, with the count).
+  Add all groups keep the old dedupe (one copy, labeled with both groups). Groups are Channels DVR labels on the
+  titles, not collections (1.0.9-1: big collections opened slowly; old ones are deleted on the first sync). Hand-picked copies may be duplicates on
+  purpose (a smaller copy for a slow connection): tag them, never block them. "Maximum quality" was proposed and
+  rejected. No database: JSON and memory. Hand-picks go ahead of any Add all backlog. A pick deleted in Channels DVR
+  is dropped, never re-added. Every title stays listed in Movies and TV Shows (Channels DVR search only finds
+  titles there).
 - **The guide index is SQLite** (Dec 6): one file per guide source in `/data/cache` (`guide-<source>.db`), for the Guide page's
-  search over every provider's whole guide. It can always be rebuilt and is in no backup.
+  search over every provider's whole guide. It can always be rebuilt and is in no backup. On demand stays JSON and memory.
 - **Channel collections are channel lists, not category rules** (Dec 3). coax writes `coax-<id>` entries into the
   collection; a `categories` rule would pull in other sources' channels. In any collection, the maintainer's (the
   default answer when a name already exists) or coax's own, coax only ever removes entries it added; coax channels
   put there by hand are never claimed, and a collection coax made is deleted only when nothing of the user's is in
   it. A collection whose name changed since coax linked it (renamed, or another Channels DVR) is never touched.
-- **Video on demand was removed (2026-12-26), for now.** It may come back. The last commit with it is `871edec0`.
-  Existing VOD settings are preserved in config (keep them through every save), and its settled decisions, lessons and
-  open items are in git history at that commit.
+- **On demand goes to Plex first** (Oct 31): coax serves a virtual Plex server ("Coax", WonkVOD's design,
+  MIT, credited in the README and THIRD_PARTY_NOTICES.md) with identity, certificate and access checks from the
+  `coax-plex` sidecar (official `plexinc/pms-docker`, never patched) and its two control libraries *Coax Movies*
+  and *Coax TV Shows*. Channels DVR stays possible but slowed to a crawl at 92,000 movies (every movie request
+  walks its library): every Channels on demand description says large libraries slow it badly and points to
+  Plex. Each title and each group's Add all has its own Channels and Plex choice (`plex_all`, `plex_picks`).
+- **On demand rules name no player** (it has to work for everybody; Nov 2). They go by how a player reads and what the
+  app reports. One provider connection per play, and a player's new title never opens beside its old one, not even to measure.
+- **On demand lines:** stop report at once, reported pause or converter or probe 8 s after the reads end, else 45 s. 8 s for
+  everyone was tried: the line blinked through normal playback and a one-line provider could lose it in the gap. A pause
+  cannot be seen over HTTP, so it cannot be instant without a report.
+- **Browsing reads no file** (scrolling opened a line per episode). The file is read at the play queue, and that read must stay:
+  without it Plex for Apple TV asks for a conversion of every first play.
+- **Always convert old formats** (off by default, Plex only: Jellyfin and Emby convert for themselves) lists what is left alone, H.264,
+  HEVC, AV1, VP9, VVC in MKV, WebM, MP4, M4V, MOV, TS, MPG; everything else converts, MPEG-2 included. MPG stays on the list:
+  Channels DVR records H.264 in it. A failure cannot be caught and recovered from, so the choice is made up front. A deliberate
+  exception to the no-knobs rule.
 - **Event groups carry a per-group tag and time zone** (Dec 3). A provider group is marked as event slots by the user, with the
   zone its names are written in, because a bare time such as "10:30am" cannot say its clock and a wrong guess puts a recording
   hours off. A deliberate exception to the no-knobs rule. Everything else is fixed: slots are listed only with an event today or
@@ -372,6 +396,16 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 37. Run every candidate ffmpeg command offline for a few seconds on real data of that feed before it reaches a
     live server (`-map 0:a:0` with a short probe crash-looped a live stream).
 38. After any live code patch, check for undefined names (`pyflakes`); a removed helper crashed a live stream.
+
+### On demand
+53. Reconnects do not slow the provider (98, 40, 178 Mbps straight after 25 in a row); it goes silent by itself for 5 to 30 s. The
+    "provider slows down" theory hid a scheduling bug: a 34 s piece was playback waiting behind small reads.
+54. Replay the player's real requests, in order, against the fake provider. A made-up player passed tests that the real trace failed.
+55. A rule shaped to one symptom ("small reads") misses the next: a 4 MB piece of the old episode took a second line.
+56. A reported symptom may be a word away from what was meant: "old episode opening" was a connection, not a picture. Ask once.
+57. A new test must fail on the old code. Several timing tests passed on both until replaced with direct ones.
+58. A restart guard that checks for running plays misses a play pressed a second ago: announce a restart before doing it mid-testing.
+59. A playlist with no end shows LIVE and cannot seek in an app that was only handed an address; the whole title up front can.
 
 ### Hub, Smart Standby and logs
 39. Engine log wording is an API to the hub: `PROBLEMS` and the timeline patterns match any line containing the
@@ -991,6 +1025,9 @@ Each was decided after real evidence. Reopen only with new evidence and the main
   `EXT-X-DISCONTINUITY` at a failover, a Switch on a serving session, and how Channels DVR takes a window that
   starts three target durations long. A Switch onto a stream that only plays as MPEG-TS is refused on a serving
   session; a failover onto one inside the engine is not handled.
+- Plex: after the 20 s wait for another title's probe, a decision is made without the file's facts (direct play is
+  tried; a conversion is refused as "not read yet" while heavy conversion is off). Waiting longer was the old
+  behavior that stalled unrelated titles; left as it is.
 - A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
   calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
@@ -1004,6 +1041,10 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - `desync` entries in `feedhealth` `TEXT`/`RANK_W` and `verified()` have no producer; harmless.
 - A long, untouched coax run to compare with the Dispatcharr baseline.
 - 1.0.6 GPU paths (VAAPI/NVENC keep-feeding in tsloop, the GPU-decode fallback) to be confirmed on the production server.
+- On demand, not tested on a device: Infuse, Plezy, Plozz, NVENC, interlaced MPEG-2 in a conversion. Native Player gets its own Plex
+  support soon (per its developer): retest then.
+- Converted audio is AAC stereo, so the old formats switch loses surround.
+- `plexserver/server.py` `_background_sync` has no caller since browsing stopped reading files.
 - Dec 9 batch, nothing run live on the production server yet. Not tested:
   - HDHomeRun as a provider on real hardware, ATSC 3.0 tuners, and failover gap timing on the Linux server. An HLS
     to MPEG-TS failover still drops the HLS reserve (the viewer skips forward); building HDHomeRun as HLS waits on

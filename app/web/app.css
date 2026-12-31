@@ -563,6 +563,16 @@ tr.drop-after td { box-shadow: inset 0 -2px 0 var(--accent); }
 .limit-row .gname { flex: 1 1 170px; white-space: normal; }
 .limit-row select { width: 96px; flex: none; }
 .limit-row [data-limit] { width: 66px; }
+.group-item .vod-pick { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; cursor: pointer; }
+.vod-row .switch span { font-size: 12px; }
+/* Phones: the In library switch goes under the group's name, so the name keeps the row's width. */
+@media (max-width: 600px) {
+  .vod-row { flex-wrap: wrap; row-gap: 6px; }
+  .vod-row .vod-pick { flex: 1 1 calc(100% - 80px); }
+  .vod-row .switch { flex-basis: 100%; padding-left: 30px; }
+  .vod-row .gname { white-space: normal; overflow-wrap: anywhere; }
+}
+
 /* ---------- Multi-select (searchable) ---------- */
 .ms { position: relative; }
 .ms-trigger { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--border-strong); background: var(--surface-1); cursor: pointer; min-width: 200px; max-width: 320px; }
@@ -992,11 +1002,115 @@ tr:hover .edit-ch, .edit-ch:focus-visible { opacity: 1; }
 .badge-blocked { min-width: 108px; justify-content: center; background: rgba(167, 139, 250, .14); color: #A78BFA; border: 1px dashed rgba(167, 139, 250, .6); cursor: pointer; font-family: inherit; }
 .badge-blocked:hover, .badge-blocked:focus-visible { border-style: solid; background: rgba(167, 139, 250, .22); }
 
+/* ---------- On demand ---------- */
+.od-bar { margin-bottom: 16px; }
+.od-bar .toolbar { border-bottom: 0; }
+.od-status { padding: 10px 14px; margin-bottom: 12px; }
+.od-callout { margin-bottom: 12px; }
+.od-running { white-space: normal; }
+#odDraft { position: sticky; top: 8px; z-index: 5; }
+.od-draft { background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--surface-1); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); border-radius: 12px; margin-bottom: 12px; box-shadow: var(--shadow-1); }
+.od-dupnote { display: block; margin-top: 4px; font-weight: 450; color: var(--text-2); }
+/* The Catalog (Groups inside it, on the left) is the wider pane; Content on the right. */
+.od-setup { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.od-pane { display: flex; flex-direction: column; min-width: 0; }
+.od-pane:not(.od-catalog), .od-cat-main { container-type: inline-size; }
+/* Groups get a wide column: the names must stay readable next to one Add all switch per destination. */
+.od-cat-body { flex: 1; min-height: 0; display: grid; grid-template-columns: clamp(380px, 46%, 580px) minmax(0, 1fr); }
+.od-cat-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.od-groups { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--border); }
+.od-group-provider { font-size: 12px; font-weight: 600; color: var(--text-2); padding: 8px 8px 2px; }
+.od-groups-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px; font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); }
+@container (max-width: 470px) {
+  .od-row { flex-wrap: wrap; row-gap: 4px; }
+  .od-row .od-main { flex: 1 1 calc(100% - 40px); }
+  .od-row .od-tags { max-width: none; justify-content: flex-start; padding-left: 28px; flex-basis: 100%; }
+  .od-row.od-all { flex-wrap: nowrap; }
+}
+@container (max-width: 380px) {
+  .od-row.od-all { flex-wrap: wrap; }
+  .od-row.od-all .spacer { display: none; }
+  .od-foot .pager { flex-wrap: wrap; row-gap: 6px; }
+  .od-foot [data-page="first"], .od-foot [data-page="last"] { display: none; }
+  .od-head .od-sub { display: none; }
+}
+/* The sticky panes sit below the sticky unsaved-changes bar (--od-bar is its height, set by the page). */
+.od-pane { max-height: calc(100vh - 32px - var(--od-bar, 0px)); position: sticky; top: calc(16px + var(--od-bar, 0px)); overflow: hidden; }
+.od-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.od-head h2 { font-size: 15px; font-weight: 620; }
+.od-filters { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+.od-filters .seg { flex-wrap: wrap; }
+.od-group-list { flex: 1; min-height: 0; overflow: auto; padding: 6px; }
+.od-group-kind { font-family: var(--mono); font-size: 10.5px; letter-spacing: .1em; text-transform: uppercase; color: var(--text-3); padding: 10px 8px 4px; }
+.od-group-row { display: flex; align-items: center; gap: 6px; border-radius: 9px; }
+.od-group-row.on, .od-group.on { background: var(--accent-soft); }
+.od-group { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: var(--text); text-align: left; padding: 7px 8px; border-radius: 9px; cursor: pointer; font: inherit; font-size: 13px; }
+.od-group:hover { background: var(--surface-3); }
+.od-group .ellip { flex: 1; min-width: 0; }
+/* An Add all switch per destination and group, each under its column label. Three switches leave too little room
+   for the group name on a phone, so with three destinations each is a C, P or J pill. */
+.od-addall, .od-addall-head { flex: none; width: 52px; display: flex; justify-content: center; }
+.od-addall-head { letter-spacing: .04em; }
+.od-groups > .od-groups-head { padding-right: 6px; }   /* the switch columns line up with the list's own padding */
+.od-groups-head.od-compact { gap: 6px; }
+.od-compact .od-addall, .od-compact .od-addall-head { width: 26px; }
+.od-pill { position: relative; cursor: pointer; }
+.od-pill input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.od-pill span { display: grid; place-items: center; width: 26px; height: 22px; border-radius: 7px; border: 1px solid var(--border-strong); background: var(--surface-hover); color: var(--text-2); font-family: var(--mono); font-size: 11px; font-weight: 600; transition: background var(--t) var(--ease), color var(--t); }
+.od-pill input:checked + span { background: var(--accent-grad); border-color: transparent; color: #fff; }
+.od-pill input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+.od-pill input:disabled + span { opacity: .5; cursor: default; }
+.od-dests { gap: 10px; }
+.od-dest { cursor: pointer; }
+.od-setup-link { margin-left: -4px; }
 /* Settings: the Connect to Plex button with the browser note beside it (under it on a phone). */
 .set-connect { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: flex-start; }
 .set-note { flex: 1 1 260px; min-width: 0; margin: 0; }
-.play-card .play-icon { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--copper-soft); color: var(--copper); }
-.play-card .play-icon svg { width: 18px; height: 18px; }
+.od-list { flex: 1; overflow: auto; padding: 6px; min-height: 240px; transition: opacity var(--t-fast); }
+.od-list.busy { opacity: .55; }
+.od-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 9px; cursor: pointer; user-select: none; transition: background var(--t-fast); min-width: 0; }
+.od-row:hover { background: var(--surface-3); }
+.od-row.on { background: var(--accent-soft); }
+.od-row .check input { pointer-events: none; }
+.od-row.od-all { cursor: default; border-bottom: 1px solid var(--border); border-radius: 0; margin-bottom: 4px; }
+.od-row.od-all:hover { background: transparent; }
+.od-row.od-all .check input { pointer-events: auto; }
+.od-row.locked { cursor: default; opacity: .62; }
+.od-row.locked:hover { background: transparent; }
+.od-lock { width: 18px; height: 18px; flex: none; border-radius: 5px; border: 1px dashed var(--border-strong); }
+.od-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.od-name { font-weight: 540; }
+.od-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: none; max-width: 52%; }
+.od-q { font-family: var(--mono); font-size: 10.5px; }
+.od-q-dv { color: var(--copper); }
+.od-q-4k { color: var(--accent); }
+.od-foot .pager .num { white-space: nowrap; }
+.od-foot { padding: 10px 14px 14px; border-top: 1px solid var(--border); background: var(--surface-1); }
+.od-groups-btn { display: none; }
+.od-sheet .od-group-list { max-height: none; padding: 0; }
+.od-sheet .od-groups-head { padding: 0 0 6px; }
+.od-sheet .od-head { display: none; }
+@media (max-width: 1280px) {
+  .od-setup { grid-template-columns: minmax(0, 1fr); }
+  .od-setup > .od-pane { position: static; max-height: 640px; }   /* stacked: a sticky Catalog would cover Content */
+}
+@media (max-width: 1000px) {
+  .od-cat-body { grid-template-columns: minmax(0, 1fr); }
+  .od-groups { display: none; }
+  .od-groups-btn { display: inline-flex; }
+  .od-pane { position: static; max-height: 640px; }
+}
+@media (max-width: 600px) {
+  .od-row { flex-wrap: wrap; row-gap: 4px; }
+  .od-main { flex: 1 1 calc(100% - 40px); }
+  .od-tags { max-width: none; justify-content: flex-start; padding-left: 28px; flex-basis: 100%; }
+  #odDraft { top: 4px; }
+  .od-draft .spacer { display: none; }
+  .od-draft-hint { display: none; }
+  .od-dupnote { font-size: 12px; }
+}
+.vod-card .vod-icon { width: 36px; height: 36px; flex: none; display: grid; place-items: center; border-radius: 9px; background: var(--copper-soft); color: var(--copper); }
+.vod-card .vod-icon svg { width: 18px; height: 18px; }
 
 /* ---------- Status: Channels DVR ---------- */
 .dvr-card .head { align-items: flex-start; }

@@ -32,6 +32,21 @@ class ReadmeEmbedsTest(unittest.TestCase):
             with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
                 self.assertEqual(text, fh.read(), "README embed of %s differs from the file" % name)
 
+    def test_plex_off_by_default_without_profiles(self):
+        for name in ("docker-compose.yml", "docker-compose.vpn.yml"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                text = fh.read()
+            plex = text[text.index("  coax-plex:"):]
+            plex = plex[:plex.index("restart:")]
+            self.assertIn("replicas: ${PLEX:-0}", plex, name)
+            self.assertNotIn("profiles:", text, name)
+            self.assertNotIn("network_mode", plex, name)
+            self.assertIn("ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", plex, name)
+        with open(os.path.join(ROOT, "docker-compose.vpn.yml"), encoding="utf-8") as fh:
+            vpn = fh.read()
+        self.assertIn("FIREWALL_INPUT_PORTS=7780,7782,${PLEX_PORT:-32499},65001", vpn)
+        self.assertRegex(vpn, r"\$\{PLEX_PORT:-32499\}:\$\{PLEX_PORT:-32499\} #.*LAN traffic from the Plex apps, not VPN traffic")
+
 
 if __name__ == "__main__":
     unittest.main()

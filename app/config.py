@@ -99,9 +99,6 @@ def default_config():
         "timezone": "",
         "backups": {"enabled": True, "time": "03:30", "keep": 14},
         "autosave_minutes": 2,
-        # Video on demand is removed for now. Its settings (plex, jellyfin and emby "enabled" and folders, providers'
-        # "vod", lineups' "plex") keep their defaults, type checks and migrations so a stored config survives until it
-        # returns. The comments below describe what they did, not what runs now.
         # coax's own Plex server for on demand titles. identity_dir is the Plex identity container's config folder,
         # mounted read-only (its certificate and machine id); identity_url is that container's address, which
         # checks each Plex client's token. No address is guessed: the user types it in Settings.
@@ -546,9 +543,15 @@ def _url(value, what, required=False):
 
 
 def _media_folders(settings, dest):
-    """Jellyfin's or Emby's two on demand folders: kept for VOD's return, only their type is checked."""
-    for key in ("folder", dest + "_folder"):
+    """Jellyfin's or Emby's two folders: coax's (`folder`) and the server's own view of it (`<dest>_folder`)."""
+    for key, example in (("folder", "/" + dest), (dest + "_folder", "/media/coax")):
         _str(settings.get(key), "%s.%s" % (dest, key))
+        # Never the root: coax deletes the folders it made in here, so it must be a folder of its own.
+        _require(settings[key].startswith("/") and settings[key].strip("/") != "",
+                 "%s.%s must be a full path of its own folder, like %s" % (dest, key, example))
+    folder = settings["folder"].rstrip("/")
+    _require(folder != DATA_DIR and not folder.startswith(DATA_DIR + "/") and not DATA_DIR.startswith(folder + "/"),
+             "%s.folder must not be coax's own data folder (%s)" % (dest, DATA_DIR))
 
 
 def _egress(cfg):
@@ -654,14 +657,23 @@ def validate(cfg):
     _require(isinstance(plex.get("convert", True), bool), "plex.convert must be true or false")
     _require(isinstance(plex.get("convert_old_formats", False), bool), "plex.convert_old_formats must be true or false")
     _int_in(plex.get("port"), 1, 65535, "plex.port")
+    if plex_available():   # without Plex nothing listens on plex.port (settled contract, pinned by tests)
+        _require(plex["port"] != server["port"], "plex.port must differ from coax's own port")
     _str(plex.get("identity_dir"), "plex.identity_dir")
-    _url(plex.get("identity_url", ""), "plex.identity_url")
+    # Live TV runs on live_enabled alone, so it needs the identity URL and the identity
+    # directory (the certificate lives there) whenever either switch is on — but only
+    # when Plex is in this build at all (PLEX unset: nothing listens, a stored
+    # live_enabled=True must not fail every later save, mirroring the port check above).
+    _url(plex.get("identity_url", ""), "plex.identity_url",
+         required=plex_available() and (plex["enabled"] or plex.get("live_enabled", False) is True))
+    if plex_available() and (plex["enabled"] or plex.get("live_enabled", False) is True):
+        _require(plex["identity_dir"].startswith("/"), "plex.identity_dir must be a full path, like /plex-identity")
     jellyfin = cfg.get("jellyfin")
     _require(isinstance(jellyfin, dict), "jellyfin must be an object")
     _require(isinstance(jellyfin.get("enabled"), bool), "jellyfin.enabled must be true or false")
     _require(isinstance(jellyfin.get("live_enabled", False), bool), "jellyfin.live_enabled must be true or false")
     _url(jellyfin.get("url", ""), "jellyfin.url",
-         required=jellyfin.get("live_enabled", False) is True)
+         required=jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True)
     _str(cfg.get("thesportsdb_key", ""), "thesportsdb_key")
     _int_in((cfg.get("sports") or {}).get("game_limit"), SPORTS_GAME_LIMIT_MIN, SPORTS_GAME_LIMIT_MAX, "sports.game_limit")
     _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
@@ -690,7 +702,7 @@ def validate(cfg):
     _str(jellyfin.get("api_key"), "jellyfin.api_key")
     _str(jellyfin.get("token"), "jellyfin.token")
     _str(jellyfin.get("user"), "jellyfin.user")
-    if jellyfin.get("live_enabled", False) is True:
+    if jellyfin["enabled"] or jellyfin.get("live_enabled", False) is True:
         _require(jellyfin["api_key"].strip() != "" or jellyfin["token"].strip() != "",
                  "Connect to Jellyfin (Quick Connect) or enter an API key (Jellyfin Dashboard, API Keys)")
     _media_folders(jellyfin, "jellyfin")
@@ -699,9 +711,9 @@ def validate(cfg):
     _require(isinstance(emby.get("enabled"), bool), "emby.enabled must be true or false")
     _require(isinstance(emby.get("live_enabled", False), bool), "emby.live_enabled must be true or false")
     _url(emby.get("url", ""), "emby.url",
-         required=emby.get("live_enabled", False) is True)
+         required=emby["enabled"] or emby.get("live_enabled", False) is True)
     _str(emby.get("api_key"), "emby.api_key")
-    if emby.get("live_enabled", False) is True:
+    if emby["enabled"] or emby.get("live_enabled", False) is True:
         _require(emby["api_key"].strip() != "", "enter an Emby API key (Emby Dashboard, API Keys)")
     _media_folders(emby, "emby")
     _egress(cfg)
@@ -937,6 +949,13 @@ def _line_index(cfg):
         for line in provider.get("lines") or []:
             index[(provider.get("id"), line.get("id"))] = line
     return index
+
+
+def plex_available():
+    """True when the PLEX environment variable switches Plex on (1; 0 or unset is off). It is the same switch that starts
+    the coax-plex container in the compose files (and is given to coax with -e PLEX=1 in a plain docker run). Off:
+    Plex never starts and the web page shows no Plex option; the saved Plex settings are kept for when it is on."""
+    return (os.environ.get("PLEX") or "").strip() == "1"   # compose reads it as a container count: 0 or 1
 
 
 def mask(cfg):

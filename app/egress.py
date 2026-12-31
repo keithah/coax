@@ -29,7 +29,7 @@ consistency, not speed, and above all by whether the provider's own video arrive
     a 509 or a stall; the path that recovers in 200 ms costs no reserve, the one that takes 8 s costs the stream.
 
 Two things it deliberately does not do: it never opens a second connection on a line that has a stream on it
-(the video sample holds an idle line, and a tune takes it back at once), and it never
+(the video sample holds an idle line like an on-demand play, and a tune takes it back at once), and it never
 switches a provider whose stream is live (the hub asks once at tune time and the engine keeps that address for its
 whole life).
 """
@@ -76,7 +76,7 @@ STREAM_SLOW_FLOOR = 0.9
 STREAM_VIDEO_MARGIN = 0.1
 # One segment may take at most this long, so a starved path is measured as starved rather than waited on.
 STREAM_SEGMENT_BUDGET = 12.0
-# Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits HOLD_STOP_WAIT
+# Connect and per-read timeouts while a provider line is borrowed. A tune that needs the line waits VOD_STOP_WAIT
 # (8 s) for it; the cut only reaches a response that has started, so a request still waiting for its headers must
 # give up well inside that wait on its own.
 STREAM_TIMEOUT = (3, 4)
@@ -1062,8 +1062,8 @@ def _ts_host(socks, url, user_agent, on_response):
 def probe_stream(hub, cfg, provider, socks, cancel=None):
     """Measure one provider's video segments through one path, on an idle line held for the length of it.
 
-    The line is taken as a hold (`Hub.line_hold`), so it counts as busy for every other use,
-    and a tune that needs it stops this probe and gets it back at once, as it stops a browser watch. No line
+    The line is taken like an on-demand play takes one (`Hub.vod_hold`), so it counts as busy for every other use,
+    and a tune that needs it stops this probe and gets it back at once, exactly as it would stop a movie. No line
     free, no channel of that provider, or no hub: the segments are not measured and the reason is returned instead.
     """
     if hub is None:
@@ -1082,7 +1082,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
         if current["resp"] is not None:
             _cut(current["resp"], threading.Event())
 
-    hold = hub.line_hold(provider.get("id"), "egress probe", stop)
+    hold = hub.vod_hold(provider.get("id"), "egress probe", stop)
     if hold is None:
         return {"error": "every line of this provider is in use, so its video was not sampled"}
     try:
@@ -1106,7 +1106,7 @@ def probe_stream(hub, cfg, provider, socks, cancel=None):
     except Exception as exc:  # noqa: BLE001 - a URL that cannot be built is a gap, not a failed path
         return {"error": _explain(exc)}
     finally:
-        hub.line_release(hold)
+        hub.vod_release(hold)
 
 
 def _explain(exc):

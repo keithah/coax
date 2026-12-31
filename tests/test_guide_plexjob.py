@@ -183,7 +183,7 @@ class StatusTest(unittest.TestCase):
                               {"regions": [["US", "10001"]], "read_at": NOW, "stations": STATIONS})
 
     def status(self, token="tok", config=None):
-        with mock.patch.object(plexguide, "account_token", lambda: token):
+        with mock.patch.object(plexguide, "sidecar_token", lambda config: token):
             return plexjob.status(config or self.config)
 
     def test_the_channels_by_what_was_found(self):

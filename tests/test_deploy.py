@@ -46,23 +46,40 @@ class HealthcheckTests(unittest.TestCase):
             self.assertIn('CMD ["python", "-m", "app.healthcheck"]', f.read())
 
 
+class SettingsReferenceTests(unittest.TestCase):
+    def test_the_jellyfin_and_emby_rows_match_their_cards(self):
+        # The Settings reference starts each row with its section (General, VOD...), then the setting: key a row by
+        # either cell, so the lookup by setting name works with or without the Section column.
+        rows = {}
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("| "):
+                    for cell in line.split("|")[1:3]:
+                        rows.setdefault(cell.strip(), line)
+        for words in ("Connect to Jellyfin", "Quick Connect", "Disconnect", "Check folder", "Sync now"):
+            self.assertIn(words, rows["Jellyfin"])
+        self.assertNotIn("both required", rows["Jellyfin"])   # Quick Connect needs no API key
+        for words in ("Emby URL", "API key", "`/emby`", "`/media/coax`", "Check folder", "Sync now"):
+            self.assertIn(words, rows["Emby"])
+
+
 @unittest.skipUnless(shutil.which("sh"), "no sh")
 class EntrypointTests(unittest.TestCase):
-    def run_entrypoint(self, recordings_files, owner="0"):
-        """The entrypoint as root, with /recordings pointed at a temporary folder and the system tools it changes things
-        with recorded instead of run."""
+    def run_entrypoint(self, jellyfin_files, emby_owner):
+        """The entrypoint as root, with /jellyfin, /emby and /recordings pointed at temporary folders and the system tools it
+        changes things with recorded instead of run."""
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp)
-        bin_, rec, log = (os.path.join(tmp, x) for x in ("bin", "recordings", "log"))
-        for d in (bin_, rec, os.path.join(tmp, "data")):
+        bin_, jf, em, rec, log = (os.path.join(tmp, x) for x in ("bin", "jellyfin", "emby", "recordings", "log"))
+        for d in (bin_, jf, em, rec, os.path.join(tmp, "data")):
             os.mkdir(d)
-        for name in recordings_files:
-            open(os.path.join(rec, name), "w").close()
+        for name in jellyfin_files:
+            open(os.path.join(jf, name), "w").close()
         tools = {
             "id": 'case "$1" in -u) echo 0;; -G) [ -n "${2:-}" ] && echo 1000 || echo 0;; esac',
-            # /recordings' owner as the test says, everything else owned by root; its group 5003
-            "stat": 'case "$2" in %%u) [ "$3" = "%s" ] && echo %s || echo 0;; %%g) case "$3" in %s) echo 5003;; '
-                    '*) echo 4321;; esac;; esac' % (rec, owner, rec),
+            # /emby's owner as the test says, everything else owned by root; groups 5001 (/jellyfin), 5002 (/emby), 5003 (/recordings)
+            "stat": 'case "$2" in %%u) [ "$3" = "%s" ] && echo %s || echo 0;; %%g) case "$3" in %s) echo 5001;; '
+                    '%s) echo 5002;; %s) echo 5003;; *) echo 4321;; esac;; esac' % (em, emby_owner, jf, em, rec),
             "chown": 'echo "chown $*" >> "%s"' % log,
             "setpriv": 'echo "setpriv $*" >> "%s"' % log,
         }
@@ -72,25 +89,28 @@ class EntrypointTests(unittest.TestCase):
             os.chmod(os.path.join(bin_, name), 0o755)
         with open(os.path.join(ROOT, "docker-entrypoint.sh")) as f:
             script = f.read()
-        script = script.replace("DATA=/data", "DATA=%s/data" % tmp).replace("dir=/recordings", "dir=%s" % rec)
+        script = (script.replace("DATA=/data", "DATA=%s/data" % tmp)
+                  .replace("/jellyfin /emby /recordings", "%s %s %s" % (jf, em, rec)))
         path = os.path.join(tmp, "entrypoint.sh")
         with open(path, "w") as f:
             f.write(script)
         env = dict(os.environ, PATH=bin_ + os.pathsep + os.environ.get("PATH", ""))
         subprocess.run(["sh", path, "true"], env=env, check=True, capture_output=True, timeout=30)
         with open(log) as f:
-            return f.read(), rec
+            return f.read(), jf, em, rec
 
-    def test_an_empty_recordings_folder_docker_made_is_given_to_coax(self):
-        out, rec = self.run_entrypoint([])
+    def test_an_empty_folder_docker_made_for_an_optional_mount_is_given_to_coax(self):
+        out, jf, em, rec = self.run_entrypoint([], "0")
         self.assertIn("chown 1000:1000 %s\n" % rec, out)
-        self.assertRegex(out, r"--groups=1000,(4321,)?5003 ")
+        self.assertIn("chown 1000:1000 %s\n" % jf, out)
+        self.assertIn("chown 1000:1000 %s\n" % em, out)
+        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002,5003 ")
 
     def test_a_shared_folder_in_use_is_never_re_owned_but_its_group_is_kept(self):
-        for files, owner in ((["show"], "0"), ([], "1001")):
-            out, rec = self.run_entrypoint(files, owner)
-            self.assertNotIn(rec, out)
-            self.assertRegex(out, r"--groups=1000,(4321,)?5003 ")
+        out, jf, em, _ = self.run_entrypoint(["Movies"], "1001")   # Jellyfin's has files, Emby's is someone's
+        self.assertNotIn(jf, out)
+        self.assertNotIn(em, out)
+        self.assertRegex(out, r"--groups=1000,(4321,)?5001,5002,5003 ")
 
 
 if __name__ == "__main__":

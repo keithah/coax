@@ -73,7 +73,7 @@ SCREEN_TAIL = 1 << 19      # ... and of the newest output (its clock)
 MUX_DELAY = 1.4            # s ffmpeg's MPEG-TS muxer adds to the clock the engines keep
 FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most this often
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
-HOLD_STOP_WAIT = 8.0       # a tune waits this long for a stopped hold's provider connection to be gone (slow panels)
+VOD_STOP_WAIT = 8.0        # a tune waits this long for a stopped movie's provider connection to be gone (slow panels)
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 WATCH_NO_VIDEO = 20.0      # a browser watch ends after this long without new video (no retunes)
 
@@ -1253,9 +1253,9 @@ class WatchSession(Session):
         super().close()
 
 
-class LineHold:
-    """A line slot held by something that is not a stream (the egress probe). It sits in Hub._slots beside the
-    Sessions, so tunes, catalog calls and the Status page count it like any stream."""
+class VodHold:
+    """A line slot held by a VOD play. It sits in Hub._slots beside the Sessions, so tunes, catalog calls and the
+    Status page count it like any stream."""
 
     def __init__(self, provider, line, name, stop):
         self.provider_id = provider.get("id")
@@ -1266,6 +1266,10 @@ class LineHold:
         self.channel_id = None
         self.name = name
         self.stop = stop
+        self.egress_socks = None   # the route this play fetches by, pinned at vod_hold time (None = undecided)
+
+
+LineHold = VodHold
 
 
 class Hub:
@@ -1752,18 +1756,35 @@ class Hub:
         with self._lock:
             return self._live_egress_locked(provider_id)
 
-    def streams_on_route(self, socks, everything=False):
-        """How many live streams leave by this SOCKS address (all of them with `everything`).
+    def streams_on_route(self, socks, egress=None, everything=False):
+        """How many live streams and on demand plays leave by this SOCKS address (all of them with `everything`).
 
-        Re-pointing that endpoint would move their exit IP. The egress probe's own line holds are not counted: a
-        tune or this change simply stops them.
+        Re-pointing that endpoint would move their exit IP. An on demand play has no route of its own: it uses its
+        provider's (`net.proxies_for`), so it counts when that provider's route is this address. The egress probe's
+        own line holds are not counted: a tune or this change simply stops them.
         """
         route = str(socks or "").strip().lower()
         with self._lock:
             live = [s for s in self._sessions if not s.closed and s.on_air]
+            holds = [h for holders in self._slots.values() for h in holders
+                     if isinstance(h, VodHold) and h.name != "egress probe"]
             if everything:
-                return len(live)
-            return sum(1 for s in live if route and str(s.egress_socks or "").strip().lower() == route)
+                return len(live) + len(holds)
+            count = sum(1 for s in live if route and str(s.egress_socks or "").strip().lower() == route)
+            providers = {h.provider_id for h in holds}
+            routes = {}
+            for pid in providers:
+                on_air = self._live_egress_locked(pid)
+                routes[pid] = on_air if isinstance(on_air, str) else None
+        if route and holds:
+            from app import egress as egressmod
+            kinds = {str(p.get("id")): p.get("type") for p in self._config().get("providers") or []}
+            for pid in providers:
+                if routes[pid] is None:
+                    routes[pid] = egressmod.endpoint_for(egress or {}, pid,
+                                                         kind=kinds.get(str(pid)))[1] or ""
+            count += sum(1 for h in holds if str(routes.get(h.provider_id) or "").strip().lower() == route)
+        return count
 
     def _live_egress_locked(self, provider_id, exclude=None):
         """`live_egress` for a caller that already holds `self._lock` (ignoring the session `exclude`).
@@ -1791,6 +1812,14 @@ class Hub:
             current = session.cur_key[0] if session.cur_key else session.provider_id
             if str(current) == provider_id:
                 return session.egress_socks or ""   # "" is direct, a real route; NO_LIVE means none
+        # No live session: a VOD play on this provider pins its route the same way (recorded at vod_hold), so
+        # its reconnects and the provider's other requests never leave by a second exit mid-play. (Dec 2026
+        # review: holds were invisible here, so a settings save could split one play across two exits.)
+        for holders in self._slots.values():
+            for hold in holders:
+                if isinstance(hold, VodHold) and hold.name != "egress probe" \
+                        and str(hold.provider_id) == provider_id and hold.egress_socks is not None:
+                    return hold.egress_socks or ""
         return NO_LIVE
 
     # -- what the hub learns from engines ------------------------------------------
@@ -2770,8 +2799,8 @@ class Hub:
         play but every line its streams could use was taken in this very attempt (the stream limit), False when it
         cannot play (unknown, switched off, no line, no address could be built).
 
-        With every line busy, a stream whose viewers have all hung up, then a browser watch, then a line hold, on one of the
-        channel's providers gives its line up: a tune or a recording always wins over a watch or a probe.
+        With every line busy, a stream whose viewers have all hung up, then a browser watch, then a VOD play or probe, on one of the
+        channel's providers gives its line up: a tune or a recording always wins over a watch, movie or probe.
 
         join: a share.Viewer on a stream already playing can come back instead of a session (view). who: whose player
         this is, see _leave_cuts."""
@@ -2809,7 +2838,7 @@ class Hub:
             try:
                 # What a player that changed channel left gives its line up first, then a browser watch, then a hold.
                 usable = self._usable_lines([(p, s.get("stream_id")) for s, p in cands if p.get("enabled", True)])
-                for evict in (self._end_left, self._evict_watch, self._evict_hold):
+                for evict in (self._end_left, self._evict_watch, self._evict_vod):
                     if evict(pids, channel_cfg.get("name"), owner, lines=usable):
                         session, full = self._open(channel_cfg, cands, client_ip, user_agent)
                         if session is not None:
@@ -3012,7 +3041,7 @@ class Hub:
             if watch is None:
                 return False
             watch.claimed = True
-            # The freed line is for the tune: a hold must not grab it meanwhile.
+            # The freed line is for the tune: an on demand retry must not grab it meanwhile.
             self._start_evicting_locked(provider_ids, owner)
         if watch.closed:
             log.info("[%s] every line is busy: waiting for %s on %s / %s to stop", for_name, watch.name,
@@ -3031,7 +3060,7 @@ class Hub:
         return True
 
     def _start_evicting_locked(self, provider_ids, owner):
-        """Keep watches and holds off these providers' lines while `owner` (one tune) frees one. Holds
+        """Keep watches and on demand retries off these providers' lines while `owner` (one tune) frees one. Holds
         `_lock`. Each tune has its own entry, so one tune finishing never lifts another's; the deadline is a backstop."""
         deadline = time.monotonic() + 10.0
         for pid in provider_ids:
@@ -3051,55 +3080,70 @@ class Hub:
                     if not owners:
                         self._evicting.pop(pid, None)
 
-    # -- line holds (the egress probe) ------------------------------------------------------------------------------
+    # -- video on demand (app/vodproxy.py) --------------------------------------------------------------------------
 
-    def line_hold(self, provider_id, name, stop):
-        """Take a line slot without a stream, like a tune does. None when every line of the provider is busy.
-        `stop` ends the holder's provider connection; the hub calls it (then releases) to free the line for a tune."""
+    def vod_hold(self, provider_id, name, stop):
+        """Take a line slot for a VOD play, like a tune does. None when every line of the provider is busy.
+        `stop` ends the play's provider connection; the hub calls it (then releases) to free the line for a tune."""
         provider = self._providers(self._config()).get(provider_id)
         if provider is None or not provider.get("enabled", True):
             return None
         for line in self._lines(provider):
             with self._lock:
                 if self._evicting_locked(provider_id):
-                    return None   # a tune is taking a line here: it must not be grabbed back
+                    return None   # a tune is taking a movie's line here: the movie's retry must not grab it back
                 if self._free_locked(provider, line):
-                    hold = LineHold(provider, line, name, stop)
+                    hold = VodHold(provider, line, name, stop)
+                    # Pin the route this play will fetch by: a live session's if one is on air for the
+                    # provider, else the configured endpoint now. Every reconnect asks live_egress, which
+                    # reports this hold, so a later settings save cannot move the play to another exit.
+                    on_air = self._live_egress_locked(provider_id)
+                    if isinstance(on_air, str):
+                        hold.egress_socks = on_air
+                    else:
+                        try:
+                            from app import egress as egressmod
+                            hold.egress_socks = egressmod.endpoint_for(
+                                self._config().get("egress") or {}, provider_id,
+                                kind=provider.get("type"))[1] or ""
+                        except Exception:  # noqa: BLE001 - a route guess must never refuse the play its line
+                            hold.egress_socks = ""
                     self._hold_locked(hold, (hold.provider_id, hold.line_id))
                     return hold
         return None
 
-    def line_release(self, hold):
+    def vod_release(self, hold):
         with self._lock:
             self._drop_locked(hold, (hold.provider_id, hold.line_id))
 
-    def _evict_hold(self, provider_ids, for_name, owner, lines=None):
-        """Stop one holder of a line of these providers (of `lines` only, as in _evict_watch). True when a line was
-        freed."""
+    def _evict_vod(self, provider_ids, for_name, owner, lines=None):
+        """Stop one VOD play holding a line of these providers (of `lines` only, as in _evict_watch). True when a line
+        was freed."""
         with self._lock:
             holds = [h for key, holders in self._slots.items() if key[0] in provider_ids
-                     and (lines is None or key in lines) for h in holders if isinstance(h, LineHold)]
+                     and (lines is None or key in lines) for h in holders if isinstance(h, VodHold)]
             if holds:
                 self._start_evicting_locked(provider_ids, owner)
         for hold in holds:
-            log.info("[%s] every line is busy: stopping %s on %s / %s to free its line", for_name, hold.name,
+            log.info("[%s] every line is busy: stopping VOD %s on %s / %s to free its line", for_name, hold.name,
                      hold.provider_name, hold.line_name)
             try:
                 hold.stop()
             except Exception:  # noqa: BLE001
-                log.exception("could not stop %s", hold.name)
-                self.line_release(hold)
-            # The holder gives its line back once its provider connection is gone, from whichever thread sees that
+                log.exception("could not stop VOD %s", hold.name)
+                self.vod_release(hold)
+            # The play gives its line back once its provider connection is gone, from whichever thread sees that
             # (a stop already under way elsewhere, or a connection still opening at a slow panel). Wait for it.
-            if not self.released_within([hold], HOLD_STOP_WAIT):
-                log.warning("[%s] %s still has a provider connection open; its line stays busy", for_name, hold.name)
+            if not self.released_within([hold], VOD_STOP_WAIT):
+                log.warning("[%s] VOD %s still has a provider connection open; its line stays busy", for_name,
+                            hold.name)
                 self._done_evicting(provider_ids, owner)
                 return False
             return True
         return False
 
     def released_within(self, holds, timeout):
-        """Wait up to `timeout` seconds for every one of `holds` (sessions, watches, line holds) to give its line slot
+        """Wait up to `timeout` seconds for every one of `holds` (sessions, watches, VOD holds) to give its line slot
         back. True once all have."""
         holds = list(holds)
         deadline = time.monotonic() + timeout

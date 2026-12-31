@@ -1365,7 +1365,7 @@ class DestRegistryTest(unittest.TestCase):
         self.assertEqual(livetv.dest_lineups(cfg, "bogus"), [])
 
     def test_live_gate_is_live_enabled_only(self):
-        """C1: for jellyfin/emby the live gate is `live_enabled` alone.
+        """C1: for plex/jellyfin/emby the live gate is `live_enabled` alone.
 
         Spec Global gates (2026-12-14-multi-backend-live-design.md): live must not
         force-enable VOD and VOD must not force-enable live, so `enabled` (the VOD
@@ -1374,11 +1374,7 @@ class DestRegistryTest(unittest.TestCase):
         intentionally not preserved because it contradicted that spec and left
         live-only configs (enabled=False, live_enabled=True) with no sync.
         """
-        # Live TV through coax's own Plex server is gone: a stored plex.live_enabled does nothing.
-        stored = {"plex": {"live_enabled": True}, "lineups": [{"id": "main", "channels": [1], "plex": {}}]}
-        self.assertEqual(livetv.dest_lineups(stored, "plex"), [])
-
-        for dest in ("jellyfin", "emby"):
+        for dest in ("jellyfin", "emby", "plex"):
             block_key = livetv.DEST_BLOCKS[dest]
 
             def make(enabled, live_enabled, *, with_block=True):

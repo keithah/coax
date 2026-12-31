@@ -1,4 +1,4 @@
-// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex guide data, Jellyfin and Emby Live TV, plus addresses for other players), VPN, Access (sign-in at home, linked devices, Cloudflare Tunnel). Users have their own page.
+// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex and its guide data, Jellyfin and Emby, plus addresses for other players), VPN, Access (sign-in at home, linked devices, Cloudflare Tunnel). Users have their own page.
 import { api, routes } from "../api.js";
 import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -29,7 +29,7 @@ const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources"],
   ["transcode", "Transcode", "Format, Dolby, audio language, limits"],
-  ["outputs", "Outputs", "Channels DVR, Kodi, Plex guide data, Jellyfin, Emby"],
+  ["outputs", "Outputs", () => (cfg?.plex_available === false ? "Channels DVR, Kodi, Jellyfin, Emby" : "Channels DVR, Kodi, Plex, Jellyfin, Emby")],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Sign-in at home, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
 ];
@@ -44,6 +44,7 @@ let zapStatus = null;                          // GET /api/guide/zap2it: what ea
 let zapFound = null;                           // the lineups the last search found (or {error}); not part of the form
 let zapPlace = { country: "USA", postal: "" };
 let zapTurn = 0;
+let savedPlex = "";   // the Plex fields as saved: Connect works only from saved settings
 // Channels DVR admin reads (Outputs tab): each section loads and fails on its own, and none of this state
 // is part of the Settings draft or save(). An admin also gets the buttons that change the DVR (dvrAdminAct).
 let dvrAdminStarted = false;
@@ -109,11 +110,12 @@ export async function mount(el) {
     gracenote_guide: cfg.gracenote?.guide || "",
     timezone: cfg.timezone || "",
     backups: { enabled: cfg.backups?.enabled !== false, time: cfg.backups?.time || "03:30", keep: cfg.backups?.keep ?? 14 },
+    plex: { enabled: cfg.plex?.enabled === true, live_enabled: cfg.plex?.live_enabled === true, port: cfg.plex?.port ?? 32499, identity_dir: cfg.plex?.identity_dir ?? "/plex-identity", identity_url: cfg.plex?.identity_url || "", convert: cfg.plex?.convert !== false, convert_old_formats: cfg.plex?.convert_old_formats === true, convert_heavy: cfg.plex?.convert_heavy === true },
     // api_key stays out of the form: the field is for a new key only (empty keeps the saved one).
     thesportsdb_clear: false,    // the "Remove saved key" box: send an empty key, which removes it
     thesportsdb_key: "",    // like api_key: for a new key only (empty keeps the saved one)
-    jellyfin: { live_enabled: cfg.jellyfin?.live_enabled === true, url: cfg.jellyfin?.url || "", api_key: "" },
-    emby: { live_enabled: cfg.emby?.live_enabled === true, url: cfg.emby?.url || "", api_key: "" },
+    jellyfin: { enabled: cfg.jellyfin?.enabled === true, live_enabled: cfg.jellyfin?.live_enabled === true, url: cfg.jellyfin?.url || "", api_key: "", folder: cfg.jellyfin?.folder ?? "/jellyfin", jellyfin_folder: cfg.jellyfin?.jellyfin_folder ?? "/media/coax" },
+    emby: { enabled: cfg.emby?.enabled === true, live_enabled: cfg.emby?.live_enabled === true, url: cfg.emby?.url || "", api_key: "", folder: cfg.emby?.folder ?? "/emby", emby_folder: cfg.emby?.emby_folder ?? "/media/coax" },
     // Where provider traffic leaves by. Endpoints are sidecars the user runs (Gluetun or WARP); coax only uses
     // their SOCKS port, so nothing here starts a container.
     egress: {
@@ -131,6 +133,7 @@ export async function mount(el) {
   // The last round's scores, so the table is there on load rather than only after pressing Test paths.
   egReport = Object.keys(cfg.egress?.scores || {}).length ? shapeReport(cfg.egress) : null;
   api.network().then((n) => { egDirect = n && !n.error ? n : null; drawEgReport(); }).catch(() => {});
+  savedPlex = JSON.stringify(draft.plex);
   dirty = false;
   render();
 }
@@ -152,7 +155,7 @@ function showTab() {
   $("#sForm", root)?.setAttribute("aria-labelledby", `sTab-${tab}`);
   $$("#sForm > [data-tab]", root).forEach((c) => { c.hidden = c.dataset.tab !== tab; });
 }
-// The section an address asks for: #/settings/<section> (links from Channels and Lineups), else none.
+// The section an address asks for: #/settings/<section> (links from Channels, Lineups, On demand), else none.
 function askedTab() {
   let t = (location.hash.replace(/^#\/?/, "").split(/[/?]/)[1] || "").toLowerCase();
   if (t === "vod" || t === "dvr") t = "outputs";     // the section was VOD, then DVR: a saved link still opens it
@@ -866,14 +869,14 @@ async function findZap() {
   zapFound = found;
   drawZap();
 }
-// The redrawn part of the Plex guide data card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
+// The Plex guide card: its switch, and under it what the last matching run found. `on` is the switch as it stands in
 // the form, `s.enabled` what is saved.
 function plexGuideHtml(s, on) {
   const names = (list, more) => list.slice(0, 12).map(more).join(", ") + (list.length > 12 ? ` and ${list.length - 12} more` : "");
   const lines = [];
   if (on && s && !s.enabled) lines.push("Save to start. coax then looks for each channel's Plex station after the next guide refresh.");
   if (on && s && s.enabled) {
-    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. Press Connect to Plex above.`);
+    if (!s.connected) lines.push(`Plex is not connected, so coax cannot read Plex's station list. Press Connect to Plex in the Plex card above.`);
     if (!s.region) lines.push(`No Auto-match region is set, so coax does not know which Plex lineups to read. <a href="#/settings/general">Set one</a>.`);
     const m = s.matched || [], g = s.suggested || [];
     if (m.length) lines.push(`<strong>${plural(m.length, "channel")} matched to a Plex station</strong> (same shows at the same time): ${names(m, (c) => esc(c.name))}.`);
@@ -882,8 +885,11 @@ function plexGuideHtml(s, on) {
     if (s.none) lines.push(`${plural(s.none, "channel")} ${s.none === 1 ? "has" : "have"} no station like ${s.none === 1 ? "it" : "them"}.`);
     if (s.waiting) lines.push(`${plural(s.waiting, "channel")} ${s.waiting === 1 ? "is" : "are"} waiting for the next guide refresh.`);
   }
-  return `<label class="switch"><input type="checkbox" data-plexguide ${on ? "checked" : ""}><span class="track"></span><span>Fill channels without programs from Plex's guide</span></label>
-    ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}`;
+  return `<div class="card-head"><div><h2>Plex guide data</h2><p class="faint small">With this on, a channel that has no programs from its own guide gets the programs of its Plex station in the XMLTV coax serves to other players. coax finds the station by the channel's call sign or name and uses it only when both list the same shows at the same time. Channels DVR keeps using Gracenote stations as before.</p></div></div>
+    <div class="card-body stack" style="gap:10px">
+      <label class="switch"><input type="checkbox" data-plexguide ${on ? "checked" : ""}><span class="track"></span><span>Fill channels without programs from Plex's guide</span></label>
+      ${lines.map((l) => `<p class="small" style="margin:0;overflow-wrap:anywhere">${l}</p>`).join("")}
+    </div>`;
 }
 // gracenote.guide: which Gracenote guide coax reads for the details it adds itself (app.guide.airings.BACKENDS).
 const GRACENOTE_GUIDES = [["", "Off"], ["channels_dvr", "Channels DVR"], ["plex", "Plex"]];
@@ -975,13 +981,18 @@ function kodiEndpointsHtml(s, base, baseSet = true) {
 // A Save check that fails names a field that may be in another section: show that section with the warning.
 function warnAt(id, title, message) { goTab(id); toast(title, message, "warn"); }
 
-// The top Outputs board: one switch per platform (Jellyfin and Emby: their live TV).
+// The top Outputs board: one switch per platform. Plex/Jellyfin/Emby are on when either of their two
+// features (on demand or Live TV) is on. Plex is left out when the built-in Plex server is not available.
 function outputSummaries(d) {
-  const live = (name, on) => ({ id: name.toLowerCase(), name, on: !!on, text: on ? "Live TV" : "Off" });
-  return [
+  const side = (enabled, live) => enabled && live ? "On demand + Live TV" : enabled ? "On demand" : live ? "Live TV" : "Off";
+  const out = [
     { id: "dvr", name: "Channels DVR", on: !!d.dvr_on, text: d.dvr_on ? (String(d.dvr || "").trim() ? "On" : "On · no DVR URL") : "Off" },
-    live("Jellyfin", d.jellyfin.live_enabled), live("Emby", d.emby.live_enabled),
   ];
+  if (cfg?.plex_available !== false)
+    out.push({ id: "plex", name: "Plex", on: !!(d.plex.enabled || d.plex.live_enabled), text: side(!!d.plex.enabled, !!d.plex.live_enabled) });
+  out.push({ id: "jellyfin", name: "Jellyfin", on: !!(d.jellyfin.enabled || d.jellyfin.live_enabled), text: side(!!d.jellyfin.enabled, !!d.jellyfin.live_enabled) });
+  out.push({ id: "emby", name: "Emby", on: !!(d.emby.enabled || d.emby.live_enabled), text: side(!!d.emby.enabled, !!d.emby.live_enabled) });
+  return out;
 }
 function outputsBoardHtml(d) {
   const tiles = outputSummaries(d).map((s) => `<div class="out-tile${s.on ? "" : " is-off"}" data-out-tile="${s.id}"><div class="out-tile-head"><span class="out-tile-name">${esc(s.name)}</span><label class="switch" title="Turn ${esc(s.name)} ${s.on ? "off" : "on"}"><input type="checkbox" data-out="${s.id}" ${s.on ? "checked" : ""} aria-label="Turn ${esc(s.name)} on or off"><span class="track"></span></label></div><span class="out-tile-state" data-out-state="${s.id}">${esc(s.text)}</span></div>`).join("");
@@ -997,20 +1008,22 @@ function drawOutputControls() {
     const state = $("[data-out-state]", tile); if (state) state.textContent = s.text;
   });
   const sync = (sel, val) => { const el = $(sel, root); if (el && el.checked !== val) el.checked = val; };
-  sync('[data-jf="live_enabled"]', !!d.jellyfin.live_enabled);
-  sync('[data-em="live_enabled"]', !!d.emby.live_enabled);
+  sync('[data-plx="enabled"]', !!d.plex.enabled); sync('[data-plx="live_enabled"]', !!d.plex.live_enabled);
+  sync('[data-jf="enabled"]', !!d.jellyfin.enabled); sync('[data-jf="live_enabled"]', !!d.jellyfin.live_enabled);
+  sync('[data-em="enabled"]', !!d.emby.enabled); sync('[data-em="live_enabled"]', !!d.emby.live_enabled);
 }
 function setOutputOn(id, on) {
   const d = draft; if (!d) return;
   if (id === "dvr") d.dvr_on = on;
-  else if (id === "jellyfin") d.jellyfin.live_enabled = on;
-  else if (id === "emby") d.emby.live_enabled = on;
+  else if (id === "plex") { d.plex.enabled = on; if (!on) d.plex.live_enabled = false; }
+  else if (id === "jellyfin") { d.jellyfin.enabled = on; if (!on) d.jellyfin.live_enabled = false; }
+  else if (id === "emby") { d.emby.enabled = on; if (!on) d.emby.live_enabled = false; }
 }
 
 // Each menu entry's badge: what that section is set to now, from the draft (so unsaved edits show too).
 function railBadges() {
   const d = draft;
-  const outs = [d.dvr_on && "Channels DVR", d.jellyfin.live_enabled && "Jellyfin", d.emby.live_enabled && "Emby"].filter(Boolean);
+  const outs = [d.dvr_on && "Channels DVR", cfg?.plex_available === false ? "" : d.plex.enabled && "Plex", d.jellyfin.enabled && "Jellyfin", d.emby.enabled && "Emby"].filter(Boolean);
   const n = (d.egress.endpoints || []).filter((e) => e.enabled !== false).length;   // switched-off ones carry no traffic
   return {
     transcode: d.transcode === "off" ? ["", "Off"] : ["badge-accent", d.transcode],
@@ -1037,7 +1050,7 @@ function render() {
   const d = draft;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Appliance</div><h1>Settings</h1><p class="sub">Everything is stored in <code>/data/config.json</code>. Who has to sign in is set in Access.</p></div></div>
   <div class="set-layout">
-  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${desc}</span></button>`).join("")}</nav>
+  <nav class="set-rail" role="tablist" aria-label="Settings sections">${TABS.map(([id, name, desc]) => `<button role="tab" id="sTab-${id}" aria-controls="sForm" data-stab="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}"><span class="set-ri-name">${name}<span data-sbadge="${id}"></span></span><span class="set-ri-desc">${typeof desc === "function" ? desc() : desc}</span></button>`).join("")}</nav>
   <div class="stack" id="sForm" role="tabpanel" aria-labelledby="sTab-${tab}">
     <section class="card" data-tab="general"><div class="card-head"><h2>Addresses</h2></div><div class="card-body form-grid">
       <div class="field" data-need="admin"><label for="sBase">Base URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sBase" data-k="base_url" value="${esc(d.base_url)}" placeholder="http://192.168.1.50:7780"><span class="hint">How your DVR reaches coax. Used in the playlist stream URLs.</span></div>
@@ -1051,7 +1064,7 @@ function render() {
           <div><label class="switch"><input type="checkbox" data-tcd ${d.transcode_dolby ? "checked" : ""}><span class="track"></span><span>Always send Dolby Digital 5.1 (640 kbps)</span></label>
             <p class="faint small" style="margin-top:6px">For providers that send Dolby audio. Every channel goes to Channels DVR as Dolby Digital 5.1 at 640 kbps, all the time, so your receiver never switches formats. Stereo channels and stereo ads are upmixed to 5.1 (dialog to the center), as your receiver's own upmixer would do. Off: AAC stereo at 192 kbps.</p></div>
           <div class="field"><label for="sLang">Audio language</label><select class="input" id="sLang" data-alang>${langOptions(d.audio_language)}</select>
-            <span class="hint">When a channel carries this language, coax plays it; otherwise the provider's main track.</span></div>
+            <span class="hint">When a channel or an on demand title carries this language, coax plays it (on demand: the track it offers apps first); otherwise the provider's main track.</span></div>
           <p class="faint small">On live channels both apply only while transcoding, to channels tuned after you save. Passthrough sends the provider's audio untouched. Keeping the sound seamless through format changes costs a little CPU: about 1.5 to 2% of one core per transcoded channel on a modern CPU (about 0.5% before), more on very low-power hardware.</p>
         </div></div>
       <div class="help">
@@ -1065,7 +1078,7 @@ function render() {
     <section class="card" data-tab="transcode"><div class="card-head"><div><h2>Quality limits for coax's apps</h2><p class="faint small">The most a live stream may use, sound included. A device can choose less, never more. When its connection is slow, coax lowers the quality and raises it again, up to the limit.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sQHome">Home</label><select class="input" id="sQHome" data-quality="home">${qualityOptions(d.quality.home)}</select><span class="hint">Only devices signed in to coax's apps. Never Channels DVR or anything else at home.</span></div>
       <div class="field"><label for="sQAway">Away</label><select class="input" id="sQAway" data-quality="away">${qualityOptions(d.quality.away)}</select><span class="hint">Every live stream an app plays outside your home network, IPTV apps included. Tailscale counts as home.</span></div>
-      <p class="faint small" style="grid-column:1/-1;margin:0">A limited stream is always transcoded, once for each viewer, even with Transcode off. Watch in the browser and channels a device plays straight from the source (DRM) are not limited here. A change reaches the streams playing now as well.</p>
+      <p class="faint small" style="grid-column:1/-1;margin:0">A limited stream is always transcoded, once for each viewer, even with Transcode off. On demand titles, Watch in the browser and channels a device plays straight from the source (DRM) are not limited here. A change reaches the streams playing now as well.</p>
     </div></section>
 
 
@@ -1085,36 +1098,58 @@ function render() {
 
     <section class="card" data-tab="outputs" id="gPlayers"></section>
 
-    <section class="card" data-tab="outputs" id="oPlex"><div class="card-head"><div><h2>Plex guide data</h2><p class="faint small">With this on, a channel that has no programs from its own guide gets the programs of its Plex station in the XMLTV coax serves to other players. coax finds the station by the channel's call sign or name and uses it only when both list the same shows at the same time. It needs a Plex sign-in (any Plex account, no Plex server needed). Channels DVR keeps using Gracenote stations as before.</p></div></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Plex</h2><p class="faint small">One Plex sign-in for everything coax does with Plex: guide data from Plex (the card below, any Plex account, no Plex server needed) and serving your on demand titles as its own Plex server, named Coax. Plex handles libraries of any size; Channels DVR slows down badly with tens of thousands of titles.</p></div></div>
       <div class="card-body stack" style="gap:14px">
         <div class="set-connect">
           <div class="stack" style="gap:6px;flex:none"><div class="row row-wrap" style="gap:8px"><button type="button" class="btn btn-primary" data-need="admin" data-plexconnect>${icon("link")}Connect to Plex</button><button type="button" class="btn" data-plexdisconnect data-need="admin" disabled>Disconnect</button></div><div class="small" id="plexAccount"></div><div class="small" id="plexConnect" aria-live="polite"></div></div>
           <p class="faint small set-note">A Plex sign-in page opens in a new tab. coax keeps the sign-in to read Plex's guide; Disconnect forgets it.</p>
         </div>
-        <div class="stack" id="gPlex" style="gap:10px">${plexGuideHtml(plexGuide, !!d.plex_guide)}</div>
+        ${cfg?.plex_available === false ? "" : `
+        <label class="switch"><input type="checkbox" data-plx="enabled" ${d.plex.enabled ? "checked" : ""}><span class="track"></span><span>Serve on demand titles to Plex</span></label>
+        <label class="switch"><input type="checkbox" data-plx="live_enabled" ${d.plex.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve Live TV to Plex</span></label>
+        <label class="switch"><input type="checkbox" data-plx="convert" ${d.plex.convert ? "checked" : ""}><span class="track"></span><span>Convert for apps that cannot play a title as it is</span></label>
+        <label class="switch" ${d.plex.convert ? "" : "hidden"} title="Older formats like AVI and old MPEG-4 video do not play in every player, and a player that cannot read a file just shows an error. With this on, coax converts them for every Plex app, so they play everywhere. Off by default because converting takes GPU or CPU time."><input type="checkbox" data-plx="convert_old_formats" ${d.plex.convert_old_formats ? "checked" : ""}><span class="track"></span><span>Always convert old formats</span></label>
+        <label class="switch" ${d.plex.convert ? "" : "hidden"}><input type="checkbox" data-plx="convert_heavy" ${d.plex.convert_heavy ? "checked" : ""}><span class="track"></span><span>Also convert 4K, HDR and Dolby Vision video</span></label>
+        <p class="faint small" style="margin-top:-8px">Plex apps play titles as they are whenever they can (Apple TV, phones and most TV apps nearly always). When an app cannot (a web browser, often), coax converts the title for it, on the GPU when coax has one, else on the CPU, using one provider line like any play. Switched off, coax never converts: such an app says it cannot play the title. The second switch, off by default, is for files many players cannot read at all (an old AVI, say). It applies to every Plex app, and costs GPU or CPU time while a title converts. <strong>Never converted:</strong> H.264, HEVC (H.265, including HDR and Dolby Vision), AV1, VP9 and VVC (H.266) video in MKV, WebM, MP4, M4V, MOV, TS (M2TS) or MPG. <strong>Everything else is converted.</strong> Jellyfin and Emby make this choice themselves. Re-encoding 4K, HDR or Dolby Vision video is heavy work, so that also needs the last switch.</p>
+        <div class="form-grid">
+          <div class="field" data-need="admin"><label for="sPlexUrl">Identity server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexUrl" data-plx="identity_url" value="${esc(d.plex.identity_url)}" placeholder="http://192.168.1.50:33400"><span class="hint">The coax-plex container's admin address. coax asks it whether each Plex app may see the titles.</span></div>
+          <div class="field" data-need="admin"><label for="sPlexDir">Identity folder</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sPlexDir" data-plx="identity_dir" value="${esc(d.plex.identity_dir)}" placeholder="/plex-identity"><span class="hint">Where the coax-plex container's config is mounted in coax (read-only): its certificate and server id.</span></div>
+          <div class="field"><label for="sPlexPort">Port</label><input class="input mono" autocomplete="off" id="sPlexPort" data-plx="port" type="number" min="1" max="65535" value="${esc(d.plex.port)}"><span class="hint">The port Plex apps reach coax on. Must match the published port. coax tells the Plex apps this port with Base URL's host.</span></div>
+        </div>
+        <div class="small" id="plexStatus"><span class="faint">Checking the Plex server…</span></div>
+        <p class="faint small">Watching in a web browser? Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server on your network: in the site settings of app.plex.tv, allow Local network access. The Plex apps need nothing.</p>
+        <p class="faint small">Start the coax-plex container from the compose file (it gives coax a real Plex identity and never stores or plays media), fill in the identity server URL, switch this on and save. Then press Connect to Plex above and sign in to Plex in the new tab: coax claims the server for your account, names it <b>Coax</b> and creates its two control libraries. Share the Coax server from Plex with anyone who should see the titles, then pick titles for Plex on the On demand page. Turn on <b>Serve Live TV to Plex</b> to also offer your lineups as Live TV channels (it works on its own, without the on demand switch, and needs the identity server URL below).</p>`}
       </div></section>
+    <section class="card" data-tab="outputs" id="gPlex">${plexGuideHtml(plexGuide, !!d.plex_guide)}</section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax serves your lineups to Jellyfin as live TV.</p></div><button class="btn btn-sm" data-jflivesync>${icon("refresh")}Sync live now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Jellyfin</h2><p class="faint small">coax can put your on demand titles in Jellyfin: it writes a small .strm file for each title into a shared folder and makes two Jellyfin libraries, Movies and TV Shows. Jellyfin plays them from coax. Converting a title for an app that cannot play it as it is happens in Jellyfin itself, on Jellyfin's own hardware: set it up in Jellyfin's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-jflivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-jfsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
+        <label class="switch"><input type="checkbox" data-jf="enabled" ${d.jellyfin.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Jellyfin</span></label>
         <label class="switch"><input type="checkbox" data-jf="live_enabled" ${d.jellyfin.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Jellyfin</span></label>
-          <p class="faint small" style="margin:-4px 0 4px">Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Jellyfin.</p>
         <div class="form-grid">
           <div class="field" data-need="admin"><label for="sJfUrl">Jellyfin URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfUrl" data-jf="url" value="${esc(d.jellyfin.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Jellyfin server.</span></div>
           <div class="field" data-need="admin"><label for="sJfKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sJfKey" data-jf="api_key" value="" placeholder="${esc(keyHint("jellyfin"))}"><span class="hint">From Jellyfin's Dashboard, API Keys. ${jfKeySaved() ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field"><label for="sJfDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir" data-jf="folder" value="${esc(d.jellyfin.folder)}" placeholder="/jellyfin"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
+          <div class="field"><label for="sJfDir2">Folder (Jellyfin)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sJfDir2" data-jf="jellyfin_folder" value="${esc(d.jellyfin.jellyfin_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Jellyfin's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
-        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect data-need="admin">${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect data-need="admin">Disconnect</button></div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-primary btn-sm" data-jfconnect data-need="admin">${icon("link")}Connect to Jellyfin</button><button class="btn btn-sm" data-jfdisconnect data-need="admin">Disconnect</button><button class="btn btn-sm" data-jfcheck>${icon("check")}Check folder</button></div>
         <div class="small" id="jfConnect" aria-live="polite"></div>
         <div class="small" id="jfStatus"><span class="faint">Checking Jellyfin…</span></div>
       </div></section>
 
-    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax serves your lineups to Emby as live TV.</p></div><button class="btn btn-sm" data-emlivesync>${icon("refresh")}Sync live now</button></div>
+    <section class="card" data-tab="outputs"><div class="card-head"><div><h2>Emby</h2><p class="faint small">coax can put your on demand titles in Emby the same way: a small .strm file for each title in a shared folder, and two Emby libraries, Movies and TV Shows. Emby plays them from coax. Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not. Converting a title for an app that cannot play it as it is happens in Emby itself, on Emby's own hardware: set it up in Emby's dashboard (Playback, Transcoding).</p></div><button class="btn btn-sm" data-emlivesync>${icon("refresh")}Sync live now</button><button class="btn btn-sm" data-emsync>${icon("refresh")}Sync now</button></div>
       <div class="card-body stack" style="gap:14px">
+        <label class="switch"><input type="checkbox" data-em="enabled" ${d.emby.enabled ? "checked" : ""}><span class="track"></span><span>Send on demand titles to Emby</span></label>
         <label class="switch"><input type="checkbox" data-em="live_enabled" ${d.emby.live_enabled ? "checked" : ""}><span class="track"></span><span>Serve live channels to Emby</span></label>
-          <p class="faint small" style="margin:-4px 0 4px">Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
+          <p class="faint small" style="margin:-4px 0 4px">Uses the same URL and API key. Add lineups on the Lineups page; switching this off pauses live sync, the tuners stay in Emby.</p>
         <div class="form-grid">
           <div class="field" data-need="admin"><label for="sEmUrl">Emby URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmUrl" data-em="url" value="${esc(d.emby.url)}" placeholder="http://192.168.1.50:8096"><span class="hint">How coax reaches your Emby server.</span></div>
           <div class="field" data-need="admin"><label for="sEmKey">API key</label><input class="input mono" type="password" autocomplete="new-password" spellcheck="false" id="sEmKey" data-em="api_key" value="" placeholder="${esc(keyHint("emby"))}"><span class="hint">From Emby's Dashboard, API Keys. ${keySaved("emby") ? "Leave empty to keep the saved key." : ""}</span></div>
+          <div class="field"><label for="sEmDir">Folder (coax)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir" data-em="folder" value="${esc(d.emby.folder)}" placeholder="/emby"><span class="hint">Where coax writes the .strm files: the shared folder as mounted in coax.</span></div>
+          <div class="field"><label for="sEmDir2">Folder (Emby)</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sEmDir2" data-em="emby_folder" value="${esc(d.emby.emby_folder)}" placeholder="/media/coax"><span class="hint">The same folder as Emby's container sees it. coax only touches this folder and the libraries it made.</span></div>
         </div>
+        <div class="row row-wrap" style="gap:8px"><button class="btn btn-sm" data-emcheck>${icon("check")}Check folder</button></div>
         <div class="small" id="emStatus"><span class="faint">Checking Emby…</span></div>
       </div></section>
 
@@ -1138,7 +1173,7 @@ function render() {
         ${cfg.thesportsdb_key ? tsdbClearHtml(d.thesportsdb_clear) : ""}</div>
     </div></section>
 
-    <section class="card" data-tab="general"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell and each channel's stream history, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
+    <section class="card" data-tab="general"><div class="card-head"><div><h2>Backups</h2><p class="faint small">Copies of every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history and Plex's resume points and watched marks, kept in <code>/data/backups</code>. Restoring backs up the current state first.</p></div><button class="btn btn-sm" data-bknow>${icon("download")}Back up now</button></div>
       <div class="card-body stack" style="gap:12px">
         <div class="row row-wrap" style="gap:16px;align-items:end">
           <label class="switch"><input type="checkbox" data-bk="enabled" ${d.backups.enabled ? "checked" : ""}><span class="track"></span><span>Daily backup</span></label>
@@ -1234,24 +1269,49 @@ function render() {
   drawJfConnect();
 }
 const badge = (ok, good, bad) => `<span class="badge ${ok ? "badge-ok" : "badge-warn"}">${esc(ok ? good : bad)}</span>`;
+const fmtN = (n) => Number(n || 0).toLocaleString("en-US");
 // A route this build does not have answers 404: say so, never fail the page.
 const statusError = (e, what) => `<span class="faint">${e?.status === 404 ? `${what} status is not available in this build.` : `Could not read the ${what} status: ${esc(e.message)}`}</span>`;
-// The Plex sign-in: signed in or not, and whether there is anything to disconnect.
+// The health of coax's Plex server: running, certificate, connected, its libraries and the metadata progress.
 async function loadPlexStatus() {
   if (!$("#plexAccount", root)) return;
   let s;
   try { s = await api.plexStatus(); }
-  catch (e) { const at = $("#plexAccount", root); if (at) at.innerHTML = statusError(e, "Plex"); return; }
+  catch (e) { const at = $("#plexStatus", root) || $("#plexAccount", root); if (at) at.innerHTML = statusError(e, "Plex"); return; }
   if (!s || !$("#plexAccount", root)) return;
-  const signedIn = s.account === true;
+  // The one sign-in: kept by coax (account), or the Plex server's own from before sign-ins were kept.
+  const signedIn = s.account === true || (s.connected ?? s.claimed) === true;
   $("#plexAccount", root).innerHTML = badge(signedIn, "Signed in to Plex", "Not signed in");
   const off = $("[data-plexdisconnect]", root);
   if (off) off.disabled = !signedIn;
+  const el = $("#plexStatus", root);
+  if (!el) return;
+  const parts = [];
+  if (s.running != null) parts.push(badge(s.running === true, s.port ? `Serving on port ${s.port}` : "Running", draft.plex.enabled ? "Not running" : "Off"));
+  if (s.cert_ok != null) parts.push(badge(s.cert_ok === true, "Certificate found", "No certificate"));
+  const connected = s.connected ?? s.claimed;
+  if (connected != null) parts.push(badge(connected === true, "Connected to Plex", "Not connected yet"));
+  // coax's own libraries carry a type; the sidecar's two control sections do not.
+  const libs = Array.isArray(s.sections) ? s.sections.filter((x) => x && x.type) : [];
+  // coax serves Movies and TV Shows: no count of libraries, only a warning when the control ones are missing
+  if (!libs.length && connected === true && s.sections_ok === false) parts.push(badge(false, "", "Control libraries missing"));
+  const m = s.metadata;
+  // Plex's own details (posters, summaries, cast) are looked up title by title in the background.
+  const detailsTip = "coax looks up Plex's own details (posters, summaries, cast, ratings) for every title in its Plex libraries, a few at a time. Whatever a Plex app opens is looked up first, so what you browse already has them; the rest show the provider's poster and plot until their turn.";
+  const details = !(m && m.total) ? "" : m.done >= m.total
+    ? `<span class="faint" title="${esc(detailsTip)}">Plex details: all ${fmtN(m.total)} titles looked up</span>`
+    : `<span class="${m.running ? "" : "faint"}" title="${esc(detailsTip)}">Plex details looked up: ${fmtN(m.done)} of ${fmtN(m.total)} titles, in the background (what you open comes first)</span>`;
+  const msg = s.sidecar_hint || s.message || s.reason || s.identity_error || s.cert_error || s.sections_error || s.error || "";
+  const quiet = !s.sidecar_hint && s.running === true && s.cert_ok !== false && connected !== false;   // all well: no reason line
+  // Where the Plex apps reach Coax: Base URL's host and the Plex port, set on the sidecar by coax itself.
+  const address = s.advertised ? `<div style="margin-top:6px">Plex apps reach Coax at <span class="mono">${esc(s.advertised)}</span></div>` : "";
+  const warn = s.address_warning ? `<div style="margin-top:6px;color:var(--warn)">${esc(s.address_warning)}</div>` : "";
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("") || `<span class="faint">No status yet.</span>`}${details}</div>${address}${warn}${msg && !quiet ? `<div class="faint" style="margin-top:6px">${esc(msg)}</div>` : ""}`;
 }
 async function disconnectPlex(btn) {
-  const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "coax forgets your Plex sign-in and stops reading Plex's guide. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
+  const ok = await confirmDialog({ title: "Disconnect from Plex?", message: "coax forgets your Plex sign-in and stops reading Plex's guide. If coax serves the Coax server, it leaves your Plex account and the Plex apps no longer show it. Nothing in your own Plex server changes.", confirm: "Disconnect", danger: true });
   if (!ok) return;
-  stopConnect(); connect = null;   // no poll may finish (and sign in again) after this lands
+  stopConnect(); connect = null;   // no poll may finish (and re-claim) after this lands
   await busy(btn, async () => {
     try {
       const r = await api.plexDisconnect();
@@ -1264,7 +1324,8 @@ async function disconnectPlex(btn) {
 
 // ---------- Connect to Plex ----------
 // coax asks plex.tv for a sign-in code, the user signs in on app.plex.tv in a new tab, and coax polls until plex.tv
-// hands over the token. The token never reaches this page.
+// hands over the token: coax then claims the sidecar, names it Coax and makes the control libraries. The token
+// never reaches this page.
 const CONNECT_EVERY = 2000, CONNECT_FOR = 5 * 60 * 1000;
 let connect = null;   // {pin, until, timer, state, message, url}
 function stopConnect() { if (connect?.timer) clearTimeout(connect.timer); if (connect) connect.timer = null; }
@@ -1283,6 +1344,10 @@ function drawConnect() {
   }
 }
 async function startConnect() {
+  // The Plex server's settings matter only where coax serves one; the sign-in alone (guide data) needs none.
+  const server = cfg.plex_available !== false;
+  if (server && JSON.stringify(draft.plex) !== savedPlex) return toast("Save the settings first", "Connect uses the saved Plex settings.", "warn");
+  if (server && cfg.plex?.enabled && !cfg.plex?.identity_url) return toast("Plex needs the identity server URL", "Fill it in and save, then connect.", "warn");
   stopConnect();
   connect = { state: "waiting", message: "", url: "", timer: null, until: Date.now() + CONNECT_FOR };
   drawConnect();   // the button is off from the first click: one sign-in at a time
@@ -1321,7 +1386,7 @@ function pollConnect(c) {
     if (c.state === "waiting") { pollConnect(c); return; }
     c.timer = null;
     if (c.state === "done") toast("Connected to Plex", c.message || "", "ok");
-    loadPlexStatus(); loadGuide();   // after an error too: the sign-in may have been kept
+    loadPlexStatus(); loadGuide();   // after an error too: the sign-in is kept even when the Plex server was not set up
   }, CONNECT_EVERY);
 }
 
@@ -1431,12 +1496,14 @@ async function disconnectJellyfin() {
   if (fresh) cfg.jellyfin = { ...(cfg.jellyfin || {}), ...fresh };
   cfg.jellyfin = { ...(cfg.jellyfin || {}), token: "", user: "" };
   if (!cfg.jellyfin.api_key) {
-    // The server pauses live TV when no credential remains: mirror it here, or the switch stays on over a
-    // credential-less config and the next save blocks. It follows unless a new key is typed in the draft (that
-    // key would legitimately re-enable on save): dirty alone must not strand the switch on.
-    cfg.jellyfin.live_enabled = false;
+    // The server pauses both outputs when no credential remains: mirror both here, or
+    // the live switch stays on over a credential-less config and the next save blocks.
+    // Draft/switches follow unless a new key is typed in the draft (that key would
+    // legitimately re-enable on save) — dirty alone must not strand the switches on.
+    cfg.jellyfin.enabled = false; cfg.jellyfin.live_enabled = false;
     if (!dirty || !String(draft.jellyfin?.api_key || "").trim()) {
-      draft.jellyfin.live_enabled = false;
+      draft.jellyfin.enabled = false; draft.jellyfin.live_enabled = false;
+      const sw = $("[data-jf='enabled']", root); if (sw) sw.checked = false;
       const lw = $("[data-jf='live_enabled']", root); if (lw) lw.checked = false;
     }
   }
@@ -1446,11 +1513,20 @@ async function disconnectJellyfin() {
   jfc = null;
   drawJfConnect();
   loadJellyfinStatus();
-  toast("Disconnected from Jellyfin", cfg.jellyfin.api_key ? "coax uses the saved API key." : "Connect again or enter an API key to keep serving live TV.", "ok");
+  toast("Disconnected from Jellyfin", cfg.jellyfin.api_key ? "coax uses the saved API key." : "Connect again or enter an API key to keep sending titles.", "ok");
 }
-// Jellyfin and Emby: the same status line and live sync (SERVER names the routes and the words).
-const SERVER = { jellyfin: { name: "Jellyfin", el: "#jfStatus" }, emby: { name: "Emby", el: "#emStatus" } };
+// Jellyfin and Emby: the same status line, folder check, removal and sync (SERVER names the routes and the words).
+const SERVER = { jellyfin: { name: "Jellyfin", el: "#jfStatus", remove: "data-jfremove" }, emby: { name: "Emby", el: "#emStatus", remove: "data-emremove" } };
 const serverApi = (dest, what) => api[`${dest}${what}`];
+const checkJellyfinFolder = () => checkFolder("jellyfin");
+async function checkFolder(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `The check uses the saved ${n} folders.`, "warn");
+  let r;
+  try { r = await serverApi(dest, "Check")(); }
+  catch (e) { toastError("Could not check the folder", e); return; }
+  toast(r.ok ? `${n} sees coax's folder` : `${n} does not see coax's folder`, r.message || "", r.ok ? "ok" : "warn");
+}
 function keyHint(dest) {
   const k = String(cfg[dest]?.api_key || "");
   if (!k) return "Paste the API key";
@@ -1467,21 +1543,45 @@ async function loadServerStatus(dest) {
   catch (e) { if ($(sel, root)) el.innerHTML = statusError(e, n); return; }
   if (!$(sel, root) || !s) return;
   const parts = [];
-  if (!s.live?.enabled) parts.push(`<span class="badge">Off</span>`);
-  const known = cfg[dest]?.url && s.reachable != null;
-  if (known) parts.push(badge(s.reachable === true, "Reachable", "Not reachable"));
-  const why = known && !s.reachable && s.message ? `<div class="faint" style="margin-top:6px">${esc(s.message)}</div>` : "";
+  if (!s.enabled) parts.push(`<span class="badge">Off</span>`);
+  else if (s.reachable != null) parts.push(badge(s.reachable === true, "Reachable", "Not reachable"));
+  if (s.enabled && s.files != null) parts.push(`<span class="badge">${fmtN(s.files)} ${s.files === 1 ? "file" : "files"}</span>`);
+  if (s.running) parts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing</span>`);
+  const last = s.last_sync ? new Date(typeof s.last_sync === "number" ? s.last_sync * 1000 : s.last_sync) : null;
+  const when = last && !isNaN(last) ? `<span class="faint">Last sync ${esc(last.toLocaleString())}</span>` : "";
+  // Switched off and saved: offer to take coax out of the server (only its own libraries and files).
+  const remove = !s.enabled && cfg[dest]?.url ? `<div style="margin-top:8px"><button class="btn btn-sm btn-danger" data-need="admin" ${SERVER[dest].remove}>${icon("trash")}Remove coax's libraries and files from ${n}</button></div>` : "";
   // Live TV summary (additive key from _media_status): counts, syncing pulse, its own error/shadow lines.
   const lv = s.live;
   const liveParts = [];
   if (lv) {
     if (lv.enabled) liveParts.push(`<span class="badge">${lv.served.length} of ${lv.lineups.length} live ${lv.lineups.length === 1 ? "lineup" : "lineups"}</span>`);
-        if (lv.syncing) liveParts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing live</span>`);
+    else if (lv.lineups.length) liveParts.push(`<span class="badge">Live TV off</span>`);
+    if (lv.syncing) liveParts.push(`<span class="badge badge-info"><span class="dot pulse"></span>Syncing live</span>`);
   }
   const liveError = lv?.error ? `<div style="color:var(--bad);margin-top:6px">${esc(lv.error)}</div>` : "";
   const liveShadow = lv?.shadowed ? `<div class="faint small" style="color:var(--warn);margin-top:6px">${icon("alert", 'style="width:13px;height:13px;vertical-align:-2px"')} Another guide provider in ${esc(n)} covers all tuners and may shadow coax's guide. coax left it alone — scope or remove it in ${esc(n)}'s dashboard if programs are missing.</div>` : "";
   const liveRow = liveParts.length ? `<div class="row row-wrap" style="gap:6px;margin-top:6px">${liveParts.join("")}</div>` : "";
-  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}</div>${why}${liveRow}${liveError}${liveShadow}`;
+  el.innerHTML = `<div class="row row-wrap" style="gap:6px">${parts.join("")}${when}</div>${liveRow}${s.error ? `<div style="color:var(--bad);margin-top:6px">${esc(s.error)}</div>` : ""}${liveError}${liveShadow}${remove}`;
+}
+async function removeServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Removal uses the saved ${n} settings.`, "warn");
+  const ok = await confirmDialog({ title: `Remove coax from ${n}?`, message: `coax deletes the ${n} libraries it made and the .strm files it wrote. Any other library in ${n}, and any other file in the folder, stays.`, confirm: "Remove", danger: true });
+  if (!ok) return;
+  try {
+    const r = await serverApi(dest, "Remove")();
+    const k = (r?.libraries || []).length;
+    toast(`coax removed from ${n}`, `${k} ${k === 1 ? "library" : "libraries"} deleted${r?.folder_cleared ? ", folder emptied" : ""}.`, "ok");
+  } catch (e) { toastError(`Could not remove coax from ${n}`, e); }
+  loadServerStatus(dest);
+}
+async function syncServer(dest) {
+  const n = SERVER[dest].name;
+  if (dirty) return toast("Save the settings first", `Sync uses the saved ${n} settings.`, "warn");
+  try { await serverApi(dest, "Sync")(); toast(`${n} sync started`, `New titles show in ${n} after its next library scan.`, "ok"); }
+  catch (e) { toastError(`Could not start the ${n} sync`, e?.status === 404 ? { message: `${n} is not available in this build.` } : e); }
+  setTimeout(() => loadServerStatus(dest), 1500);
 }
 async function syncLiveServer(dest) {
   const n = SERVER[dest].name;
@@ -1852,9 +1952,14 @@ function wire() {
       draft.quality[t.dataset.quality] = key ? { [key]: Number(value) } : null;
     } else if (t.matches("[data-alang]")) {
       draft.audio_language = t.value;
+    } else if (t.dataset.plx) {
+      const k = t.dataset.plx;
+      draft.plex[k] = k === "enabled" || k === "convert" || k === "convert_heavy" || k === "convert_old_formats" ? t.checked : k === "port" ? Number(t.value) : t.value;
+      if (k === "convert") for (const name of ["convert_heavy", "convert_old_formats"]) t.closest(".card").querySelector(`[data-plx="${name}"]`).closest(".switch").hidden = !t.checked;
+      if (k === "enabled" || k === "live_enabled") drawOutputControls();
     } else if (t.dataset.jf) {
       draft.jellyfin[t.dataset.jf] = t.type === "checkbox" ? t.checked : t.value;
-      if (t.dataset.jf === "live_enabled") drawOutputControls();
+      if (t.dataset.jf === "enabled" || t.dataset.jf === "live_enabled") drawOutputControls();
     } else if (t.dataset.egf) {
       const i = Number(t.closest("[data-egi]").dataset.egi);
       const key = t.dataset.egf;
@@ -1874,7 +1979,7 @@ function wire() {
       draft.egress[key] = t.type === "checkbox" ? t.checked : t.type === "number" ? Number(t.value) : t.value;
     } else if (t.dataset.em) {
       draft.emby[t.dataset.em] = t.type === "checkbox" ? t.checked : t.value;
-      if (t.dataset.em === "live_enabled") drawOutputControls();
+      if (t.dataset.em === "enabled" || t.dataset.em === "live_enabled") drawOutputControls();
     } else if (t.name === "tc") {
       draft.transcode = t.value;
       $(".card-head .badge-accent", root).textContent = t.value;
@@ -1914,12 +2019,22 @@ function wire() {
     if (pc) { if (!pc.disabled) startConnect(); return; }
     const pd = e.target.closest("[data-plexdisconnect]");
     if (pd) { disconnectPlex(pd); return; }
+    const js = e.target.closest("[data-jfsync]");
+    if (js) { busy(js, () => syncServer("jellyfin")); return; }
     const jls = e.target.closest("[data-jflivesync]");
     if (jls) { busy(jls, () => syncLiveServer("jellyfin")); return; }
+    const es = e.target.closest("[data-emsync]");
+    if (es) { busy(es, () => syncServer("emby")); return; }
     const els = e.target.closest("[data-emlivesync]");
     if (els) { busy(els, () => syncLiveServer("emby")); return; }
-    const jb = e.target.closest("[data-jfconnect], [data-jfdisconnect]");
-    if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : disconnectJellyfin); return; }
+    const ec = e.target.closest("[data-emcheck]");
+    if (ec) { busy(ec, () => checkFolder("emby")); return; }
+    const er = e.target.closest("[data-emremove]");
+    if (er) { busy(er, () => removeServer("emby")); return; }
+    const jb = e.target.closest("[data-jfconnect], [data-jfdisconnect], [data-jfcheck]");
+    if (jb) { busy(jb, jb.dataset.jfconnect != null ? connectJellyfin : jb.dataset.jfdisconnect != null ? disconnectJellyfin : checkJellyfinFolder); return; }
+    const jr = e.target.closest("[data-jfremove]");
+    if (jr) { busy(jr, () => removeServer("jellyfin")); return; }
     const eg = e.target.closest("[data-egadd]");
     if (eg) {
       draft.egress.endpoints.push({ id: "ep" + Date.now().toString(36), kind: "gluetun", name: "", socks: "",
@@ -1995,14 +2110,23 @@ async function save() {
   if (d.xmltv_sources.some(sourceBad)) return warnAt("guide", "Check XMLTV sources", "Every source needs an http(s) URL.");
   // A region without a postal code was dropped on save, so Auto-match trusted stations from every country.
   if (d.regions.some((r) => !String(r.postal || "").trim())) return warnAt("general", "Check the Auto-match region", "Every region needs a postal code, or remove it.");
+  if (cfg?.plex_available !== false) {   // Plex is off (PLEX not set): its card is hidden and its settings are not sent
+    d.plex.identity_url = fixUrl(d.plex.identity_url);
+    if (!urlOk(d.plex.identity_url)) return warnAt("outputs","Plex identity server URL looks wrong", "Use http://IP:33400");
+    if ((d.plex.enabled || d.plex.live_enabled) && !d.plex.identity_url) return warnAt("outputs","Plex needs the identity server URL", "The coax-plex container's address, e.g. http://192.168.1.50:33400");
+    if (!(d.plex.port >= 1 && d.plex.port <= 65535) || d.plex.port === Number(d.port)) return warnAt("outputs","Check the Plex port", "A port from 1 to 65535, not coax's own port.");
+  }
   const tsdbKey = String(d.thesportsdb_key || "").trim();
   const jf = d.jellyfin;
   jf.url = fixUrl(jf.url);
   jf.api_key = String(jf.api_key || "").trim();
   if (!urlOk(jf.url)) return warnAt("outputs","Jellyfin URL looks wrong", "Use http://IP:8096");
+  if (jf.enabled && !jf.url) return warnAt("outputs","Jellyfin needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
+  if (jf.enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
+  if ((jf.enabled || jf.live_enabled) && (!String(jf.folder).trim().startsWith("/") || String(jf.folder).trim() === "/" || !String(jf.jellyfin_folder).trim().startsWith("/") || String(jf.jellyfin_folder).trim() === "/")) return warnAt("outputs","Check the Jellyfin folders", "Both are full paths, like /jellyfin and /media/coax.");
   if (jf.live_enabled && !jf.url) return warnAt("outputs","Jellyfin live TV needs its URL", "Your Jellyfin server's address, e.g. http://192.168.1.50:8096");
   if (jf.live_enabled && !jf.api_key && !jfKeySaved() && !jfSignedIn()) return warnAt("outputs","Connect to Jellyfin first", "Press Connect to Jellyfin, or paste an API key from Jellyfin's Dashboard, API Keys.");
-  const jellyfin = { live_enabled: !!jf.live_enabled, url: jf.url };
+  const jellyfin = { enabled: !!jf.enabled, live_enabled: !!jf.live_enabled, url: jf.url, folder: String(jf.folder).trim(), jellyfin_folder: String(jf.jellyfin_folder).trim() };
   // A new key replaces the saved one. Without one, a masked key is left out (the server keeps the stored one) and a
   // key the server sent in full goes back unchanged.
   const oldKey = String(cfg.jellyfin?.api_key || "");
@@ -2012,9 +2136,12 @@ async function save() {
   em.url = fixUrl(em.url);
   em.api_key = String(em.api_key || "").trim();
   if (!urlOk(em.url)) return warnAt("outputs","Emby URL looks wrong", "Use http://IP:8096");
+  if (em.enabled && !em.url) return warnAt("outputs","Emby needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
+  if (em.enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
+  if ((em.enabled || em.live_enabled) && (!String(em.folder).trim().startsWith("/") || String(em.folder).trim() === "/" || !String(em.emby_folder).trim().startsWith("/") || String(em.emby_folder).trim() === "/")) return warnAt("outputs","Check the Emby folders", "Both are full paths, like /emby and /media/coax.");
   if (em.live_enabled && !em.url) return warnAt("outputs","Emby live TV needs its URL", "Your Emby server's address, e.g. http://192.168.1.50:8096");
   if (em.live_enabled && !em.api_key && !keySaved("emby")) return warnAt("outputs","Emby live TV needs an API key", "Make one in Emby's Dashboard, API Keys, and paste it here.");
-  const emby = { live_enabled: !!em.live_enabled, url: em.url };
+  const emby = { enabled: !!em.enabled, live_enabled: !!em.live_enabled, url: em.url, folder: String(em.folder).trim(), emby_folder: String(em.emby_folder).trim() };
   const oldEmbyKey = String(cfg.emby?.api_key || "");
   if (em.api_key) emby.api_key = em.api_key;
   else if (oldEmbyKey && !oldEmbyKey.includes("*")) emby.api_key = oldEmbyKey;
@@ -2047,6 +2174,7 @@ async function save() {
       gracenote: { regions: d.regions.filter((r) => r.country && String(r.postal || "").trim()), guide: d.gracenote_guide || "" },
       backups: { enabled: !!d.backups.enabled, time: d.backups.time || "03:30", keep: Number(d.backups.keep) || 14 },
       ...(Object.keys(recorder).length ? { recorder } : {}),
+      plex: { enabled: !!d.plex.enabled, live_enabled: !!d.plex.live_enabled, port: Number(d.plex.port), identity_dir: (d.plex.identity_dir || "").trim(), identity_url: d.plex.identity_url, convert: !!d.plex.convert, convert_heavy: !!d.plex.convert_heavy, convert_old_formats: !!d.plex.convert_old_formats },
       jellyfin,
       emby,
       egress: {
@@ -2084,6 +2212,7 @@ async function save() {
     if (home) home.checked = d.signin_home;
     const captions = $("[data-captions]", root);
     if (captions) captions.checked = d.captions;
+    savedPlex = JSON.stringify(d.plex);
     // The key fields empty again: a saved key is never shown back.
     d.thesportsdb_key = ""; d.thesportsdb_clear = false;
     const tclear = $("[data-tsdbclear]", root);

@@ -317,19 +317,6 @@ def _chain(first, rest):
         yield line
 
 
-# Movies and episodes in a playlist (video files, Xtream /movie/ and /series/ addresses) are not live channels.
-VIDEO_EXT = ("mkv", "mp4", "m4v", "avi", "mov", "wmv", "mpg", "mpeg", "webm", "flv", "divx", "xvid", "3gp", "ogv")
-_XTREAM_VOD = re.compile(r"/(movie|movies|series)/[^/]+/[^/]+/([0-9]+)\.([A-Za-z0-9]{2,5})$", re.IGNORECASE)
-
-
-def _is_on_demand(url):
-    path = urlsplit((url or "").strip()).path
-    if _XTREAM_VOD.search(path):
-        return True
-    name = path.rsplit("/", 1)[-1]
-    return "." in name and name.rsplit(".", 1)[-1].lower() in VIDEO_EXT
-
-
 def fetch_catalog(provider):
     """Download the playlist and return {"groups": [...], "streams": [...]}.
 
@@ -337,8 +324,11 @@ def fetch_catalog(provider):
     not yet taken in this playlist, so ids stay the same across refreshes even when tokens
     or credentials in the URLs rotate.
     """
+    from . import vod as vodmod
     parsed = download(provider)
-    live_entries = [e for e in parsed["entries"] if not _is_on_demand(e.get("url"))]
+    # Movies and episodes (video files, /movie/ and /series/ addresses) are not live channels: they go to the
+    # provider's VOD catalog (app/providers/vod.py) instead.
+    live_entries, vod = vodmod.m3u_split(parsed["entries"], vod_id)
     groups = []
     seen_groups = set()
     seen_urls = set()
@@ -376,7 +366,14 @@ def fetch_catalog(provider):
             "url": entry["url"],
             "format": stream_format_for_url(entry["url"]),
         })
-    return {"groups": groups, "streams": streams}
+    return {"groups": groups, "streams": streams, "vod": vod}
+
+
+def vod_id(entry):
+    """A movie's or episode's id: the panel's number in an Xtream style address, else a hash of the address."""
+    from . import vod as vodmod
+    match = vodmod._XTREAM_VOD.search(urlsplit(entry["url"].strip()).path)
+    return match.group(2) if match else _digest("url:" + normalized_url(entry["url"].strip()))
 
 
 def _python_replacement(replace):

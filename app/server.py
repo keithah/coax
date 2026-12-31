@@ -44,6 +44,7 @@ from app import drmrelay
 from app import invites as invitesmod
 from app import adbreaks, captionlog, playing
 from app.providers import fcsources
+from app import ondemand
 from app import renditions
 from app import viewers
 from app.recordings import hls, recorder
@@ -72,8 +73,10 @@ LIMITED_SEND_BUFFER = 256 * 1024   # of a stream with a quality limit: 10 Mbps a
 # _stream_socket(). (The timeout bounds client-socket reads and writes only; a handler working on
 # another connection, like provider Test's download, is governed by that operation's own deadlines.)
 REQUEST_TIMEOUT = 30
-LIVE_LABELS = {"jellyfin": "Jellyfin", "emby": "Emby"}
-BYTE_RANGE = re.compile(r"^bytes=(\d{0,19})-(\d{0,19})$")   # int() raises on thousands of digits
+# How fast Channels DVR takes titles in, measured on a real server during a 130,000-title import: movies about 125 a
+# minute into an empty library, slowing in step with the movie library to about 60 a minute at 92,000 movies (every
+# movie is in Channels DVR's one "movies" group); episodes a steady 145 a minute. For the Add all time estimate.
+ONDEMAND_PACE = {"movies_first": 95, "movies_slow": 45, "movies_slow_at": 92000, "episodes": 110}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 LOCAL_ADDRESSES = ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 HTTPS_PORT = 7782    # the same app over TLS for the home network, while Settings > Access has a secure address
@@ -87,7 +90,7 @@ OPEN_PATHS = ("/healthz", "/logo", "/login.html", "/login.js", "/app.css", "/api
 # "/tv/" is in both: normpath drops the slash, so the folder's own address never begins with its prefix.
 OPEN_PREFIXES = ("/brand/", "/vendor/fonts/", "/tv/")
 # What Channels DVR, players and coax's own engines read: at home never a sign-in, whatever Settings > Access says.
-MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/hdhr/")
+MACHINE_PREFIXES = ("/internal/", "/stream/", "/output/", "/livetv/", "/vod/", "/hdhr/")
 # Xtream Codes routes carry their own login (an IPTV app sends no cookie); their handlers check it.
 XC_PATHS = ("/player_api.php", "/get.php", "/xmltv.php")
 HDHR_ROOT = r"/(discover\.json|lineup\.json|lineup_status\.json|device\.xml)"   # the first lineup, typed without a path
@@ -341,6 +344,8 @@ class App:
         self.refreshing = set()
         self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
+        self.vod = None             # app.vod.Library, set by main
+        self.vod_plays = None       # app.vodproxy.Plays, set by main
         self.drm = drmrelay.Relay()
         self.ads = adbreaks.Ads()
         self.playing = playing.Plays()
@@ -348,6 +353,7 @@ class App:
         self.recorders.ended = self._recording_ended
         if hub is not None:
             hub.outside = lambda: self.drm.held() + self.recorders.active()
+        self.plex = None            # app.plexserver.server.PlexService, set by main
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
         self.jellyfin_live = None   # app.livetv.LiveSyncer for Jellyfin live TV, set by main
@@ -369,6 +375,10 @@ class App:
         self.signals = None         # app.tunersignal.Signals, set by main (antenna signal figures)
         self.dvr_art = collections.OrderedDict()   # image URL -> (expires, content type, bytes)
         self.dvr_art_lock = threading.Lock()
+        # The On demand page: each provider's titles in memory, and its unsaved changes on disk (like suggestions).
+        self.ondemand_titles = ondemand.Catalogs()
+        self.ondemand_draft = ondemand.Draft(store.data_dir)
+        self.ondemand_episodes = ondemand.Episodes()
         self.health = None          # app.feedhealth.FeedHealth, set by main
         self.number_indexes = {}
         self.number_index_failure = None   # (DVR and regions, retry time) after a failed build
@@ -410,8 +420,26 @@ class App:
         with self._browser_lock:
             if self._plex_account is None:
                 self._plex_account = lazy("app.guide.plexaccount").Account(
-                    self.store.data_dir, on_done=lambda: wake_scheduler(guide=True))
+                    self.store.data_dir, on_done=lambda: wake_scheduler(guide=True), setup=self._plex_setup,
+                    undo_setup=lambda: self.plex.connector.disconnect(force_lookup=True) if self.plex is not None else None)
             return self._plex_account
+
+    def _plex_setup(self, token):
+        """Set up the Plex server with a fresh sign-in (claim, name, control libraries): its message, or None where
+        coax serves nothing to Plex (not available, switched off, no identity server URL). May raise ConnectError."""
+        if not configmod.plex_available() or self.plex is None:
+            return None
+        connector = self.plex.connector
+        if not (connector.get_settings() or {}).get("identity_url"):
+            return None
+        message = connector.finish(token)
+        log.info("Plex: Connect finished: %s", message)
+        if connector.on_done is not None:
+            try:
+                connector.on_done()
+            except Exception:  # noqa: BLE001 - the connect itself worked
+                log.exception("Plex: could not look again for the sidecar after Connect")
+        return message
 
     @property
     def browser(self):
@@ -695,6 +723,11 @@ class App:
                 log.exception("could not start a Channels DVR sync after the refresh of %s", provider.get("id"))
         if self.fcsync is not None and provider.get("type") == "fastchannels":
             self.fcsync.wake()            # FC may have turned channels off or moved play addresses
+        if self.plex is not None:
+            self.plex.refresh_library()   # new on-demand titles show in Plex (rebuilt in the Plex thread)
+        for server in (self.jellyfin, self.emby):
+            if server is not None:
+                server.request()          # new on-demand titles get their files (written in that server's thread)
         for live in (self.jellyfin_live, self.emby_live):
             if live is not None:
                 try:
@@ -851,7 +884,8 @@ PROVIDER_ADDRESSES = ("server", "m3u_url", "xmltv_url")
 # apps send their token to the Base URL.
 ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
                   "jellyfin": ("url", "api_key", "token", "user"), "emby": ("url", "api_key"),
-                  "mail": tuple(configmod.default_mail())}
+                  "mail": tuple(configmod.default_mail()),
+                  "plex": ("identity_url", "identity_dir")}
 
 
 def hide_logins(provider):
@@ -928,16 +962,6 @@ def keep_logins(body, stored):
         line.update({key: old.get(key, "") for key in LINE_LOGIN})
 
 
-def keep_vod_blocks(body, stored):
-    """Video on demand is removed for now: a whole-config save that leaves out a provider's "vod" or a lineup's "plex"
-    block keeps the stored one (body, changed in place)."""
-    for key, field in (("providers", "vod"), ("lineups", "plex")):
-        old = {str(row.get("id")): row for row in stored.get(key) or []}
-        for row in body.get(key) if isinstance(body.get(key), list) else []:
-            if isinstance(row, dict) and field not in row and field in old.get(str(row.get("id")), {}):
-                row[field] = copy.deepcopy(old[str(row.get("id"))][field])
-
-
 def shown_source(source):
     """An XMLTV source for an account below admin: of its address only the host, since a key can be in any part of it."""
     return dict(source, url=address_only(source.get("url")))
@@ -961,6 +985,11 @@ def keep_text_logins(logins, body, stored):
     for key in ("name", "group", "logo"):
         if key in body and key in shown and body[key] == shown[key]:
             body[key] = stored[key]
+
+
+def title_label(logins, title):
+    """The name of an on demand title as an account below admin sees it: one without a name in its M3U is named by its URL."""
+    return logins.text(title.name) or "Title %s" % title.id
 
 
 # The fields of an answer that are the name of a stream or channel, or a text that can have one in it.
@@ -1455,18 +1484,6 @@ def _resulting_state_refusal(cfg, channel, orig_clashes, game_trigger, check_cla
 
 # ---------------------------------------------------------------- request handler
 
-def parse_range(value):
-    """'bytes=100-' -> (100, None); 'bytes=100-199' -> (100, 199); 'bytes=-500' -> (None, 500); else None."""
-    match = BYTE_RANGE.match((value or "").strip())
-    if not match or (not match.group(1) and not match.group(2)):
-        return None
-    start = int(match.group(1)) if match.group(1) else None
-    end = int(match.group(2)) if match.group(2) else None
-    if start is not None and end is not None and end < start:
-        return None
-    return start, end
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "coax"
     sys_version = ""
@@ -1590,6 +1607,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", XC_LIVE, "h_xc_live", "machine"),
         ("GET", r"/hdhr/([A-Za-z0-9_-]+)/?(discover\.json|lineup\.json|lineup_status\.json|device\.xml)?", "h_hdhr", "machine"),
         ("GET", HDHR_ROOT, "h_hdhr_root", "machine"),
+        ("GET", r"/vod/([A-Za-z0-9_-]+)/(m|e)/([A-Za-z0-9_-]+)\.([A-Za-z0-9]{1,5})", "h_vod", "machine"),
         ("GET", r"/internal/channels/(\d+)/streams/?", "h_internal_streams", "machine"),
         ("GET", r"/internal/channels/(\d+)/?", "h_internal_channel", "machine"),
         ("GET", r"/internal/viewers/([0-9a-f]{32})", "h_internal_viewer", "machine"),
@@ -1609,6 +1627,16 @@ class Handler(BaseHTTPRequestHandler):
         ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/groups", "h_provider_groups_save", "manager"),
         ("GET", r"/api/providers/([A-Za-z0-9_-]+)/sources", "h_provider_sources", "manager"),
         ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/sources", "h_provider_sources_save", "manager"),
+        ("GET", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod", "manager"),
+        ("PUT", r"/api/providers/([A-Za-z0-9_-]+)/vod", "h_provider_vod_save", "manager"),
+        ("POST", r"/api/providers/([A-Za-z0-9_-]+)/vod/sync", "h_provider_vod_sync", "manager"),
+        ("GET", r"/api/ondemand", "h_ondemand", "manager"),
+        ("GET", r"/api/ondemand/titles", "h_ondemand_titles", "manager"),
+        ("GET", r"/api/ondemand/draft", "h_ondemand_draft_get", "manager"),
+        ("PUT", r"/api/ondemand/draft", "h_ondemand_draft_put", "manager"),
+        ("POST", r"/api/ondemand/save", "h_ondemand_save", "manager"),
+        ("POST", r"/api/ondemand/add-all", "h_ondemand_add_all", "manager"),
+        ("POST", r"/api/ondemand/preview", "h_ondemand_preview", "manager"),
         ("GET", r"/api/catalog/streams", "h_catalog_streams", "manager"),
         ("GET", r"/api/lineupview", "h_lineup_view", "manager"),
         ("GET", r"/api/channels", "h_channels_list", "manager"),
@@ -1721,10 +1749,16 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/api/plex/connect/([A-Za-z0-9_-]+)", "h_plex_connect_poll", "admin"),
         ("POST", r"/api/plex/disconnect", "h_plex_disconnect", "admin"),
         ("GET", r"/api/jellyfin/status", "h_jellyfin_status", "manager"),
+        ("POST", r"/api/jellyfin/sync", "h_jellyfin_sync", "manager"),
         ("POST", r"/api/jellyfin/connect", "h_jellyfin_connect", "admin"),
         ("GET", r"/api/jellyfin/connect/([A-Za-z0-9_-]+)", "h_jellyfin_connect_poll", "admin"),
         ("POST", r"/api/jellyfin/disconnect", "h_jellyfin_disconnect", "admin"),
+        ("POST", r"/api/jellyfin/check", "h_jellyfin_check", "manager"),
+        ("POST", r"/api/jellyfin/remove", "h_jellyfin_remove", "admin"),
         ("GET", r"/api/emby/status", "h_emby_status", "manager"),
+        ("POST", r"/api/emby/sync", "h_emby_sync", "manager"),
+        ("POST", r"/api/emby/check", "h_emby_check", "manager"),
+        ("POST", r"/api/emby/remove", "h_emby_remove", "admin"),
         ("GET", r"/api/languages", "h_languages", "viewer"),
         ("GET", r"/api/notifications", "h_notes", "manager"),
         ("POST", r"/api/notifications", "h_note_send", "admin"),
@@ -1759,7 +1793,7 @@ class Handler(BaseHTTPRequestHandler):
         ok = super().parse_request()
         if ok and self.server.tunnel:
             # Behind the tunnel the socket is cloudflared's; CF-Connecting-IP is the visitor (only cloudflared can
-            # reach this port), so Status, Watch and the audit all see the real address.
+            # reach this port), so Status, Watch, on demand and the audit all see the real address.
             real = (self.headers.get("CF-Connecting-IP") or "").strip()
             try:
                 self.client_address = (str(ipaddress.ip_address(real)), self.client_address[1])
@@ -2055,6 +2089,10 @@ class Handler(BaseHTTPRequestHandler):
         rename_groups(copy.deepcopy(provider), lambda g: names.append(g) or g)   # the names it holds
         if entry:
             names += [*(entry["catalog"].get("groups") or []), *entry["group_counts"]]
+        if provider:
+            from app.providers import vod as vodcat
+            listed = vodcat.summary(provider_id) or {}
+            names += [g["name"] for kind in ("movies", "series") for g in listed.get(kind) or []]
         return self._real_name(names, "the provider's groups have changed: reload the page")
 
     def _collection_group(self):
@@ -4615,7 +4653,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = os.fstat(f.fileno()).st_size
             start, end = 0, size - 1
-            part = parse_range(self.headers.get("Range")) if ranges else None
+            part = lazy("app.vodproxy").parse_range(self.headers.get("Range")) if ranges else None
             if part:
                 first, last = part
                 start = max(0, size - last) if first is None else first
@@ -4811,6 +4849,17 @@ class Handler(BaseHTTPRequestHandler):
         except OSError as exc:
             log.debug("stream limit clip to %s ended: %s", self.client_address[0], exc)
 
+    def h_vod(self, provider_id, kind, item_id, ext):
+        """A movie or episode for a Channels DVR Stream File: the provider's bytes passed through untouched."""
+        plays = self.app.vod_plays
+        if plays is None:
+            raise ApiError(503, "video on demand is not running")
+        try:
+            self.connection.settimeout(STREAM_CHUNK_TIMEOUT)
+        except OSError:
+            pass
+        plays.serve(self, provider_id, kind, item_id, ext)
+
     def _send_live(self, chunk):
         """Send a playing stream's bytes. A send that waits looks every second whether the player has closed: its close
         can be all that arrives, and the line would be held until STREAM_CHUNK_TIMEOUT."""
@@ -4915,6 +4964,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ config
     def _config_view(self):
         cfg = self.app.store.masked()
+        cfg["plex_available"] = configmod.plex_available()
         if not self.is_admin:
             cfg["xmltv_sources"] = [shown_source(s) for s in cfg["xmltv_sources"]]
             label = self._group_label()
@@ -4995,10 +5045,15 @@ class Handler(BaseHTTPRequestHandler):
                 server.pop(field, None)   # before it is asked below
         if isinstance(body.get("channels_dvr"), dict) and "url" in body["channels_dvr"]:
             body["channels_dvr"]["url"] = fix_url(body["channels_dvr"]["url"])
+        if isinstance(body.get("plex"), dict) and "identity_url" in body["plex"]:
+            body["plex"]["identity_url"] = fix_url(body["plex"]["identity_url"])
         for dest in ("jellyfin", "emby"):
             if isinstance(body.get(dest), dict):
                 if "url" in body[dest]:
                     body[dest]["url"] = fix_url(body[dest]["url"])
+                for key in ("folder", dest + "_folder"):   # one spelling, so "is it under this folder" checks agree
+                    if isinstance(body[dest].get(key), str) and body[dest][key].strip("/"):
+                        body[dest][key] = "/" + body[dest][key].strip().strip("/")
         if server is not None and server.get("port") == TUNNEL_PORT:
             # Refused on save only: a config already on 7781 still starts (main then runs no tunnel, the card says why).
             raise bad_request("Port %d is coax's tunnel port, where every request signs in. Pick another." % TUNNEL_PORT)
@@ -5023,6 +5078,7 @@ class Handler(BaseHTTPRequestHandler):
         body.pop("home_https", None)   # as the tunnel (PUT /api/home-https)
         body.pop("tunnel", None)   # Settings > Access > Tunnel saves it (PUT /api/tunnel), never a whole-config save
         body.pop("sports", None)   # the Sports page saves it (POST /api/sports/pin and /guide), never a whole-config save
+        body.pop("plex_available", None)
         body.pop("logins_hidden", None)
         for provider in body["providers"] if isinstance(body.get("providers"), list) else []:
             if isinstance(provider, dict):
@@ -5032,7 +5088,8 @@ class Handler(BaseHTTPRequestHandler):
         for lineup in body["lineups"] if isinstance(body.get("lineups"), list) else []:
             if isinstance(lineup, dict):
                 rename_groups(lineup, group)
-        body.pop("plex", None)   # the Plex server's settings are kept as stored until video on demand returns
+        if not configmod.plex_available():
+            body.pop("plex", None)   # Plex is off (PLEX not set): its saved settings stay as they are
         for src in body.get("xmltv_sources") or []:
             if isinstance(src, dict) and "url" in src:
                 src["url"] = fix_url(src["url"])
@@ -5042,11 +5099,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._keep_for_admin(body, merged)
             configmod.unmask(body, merged)
             self._save_mail(body.pop("mail", None), merged["mail"])
-            keep_vod_blocks(body, merged)
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality", "recorder") \
+                if key in ("server", "channels_dvr", "plex", "jellyfin", "emby", "gracenote", "access", "quality", "recorder") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}
@@ -5418,6 +5474,8 @@ class Handler(BaseHTTPRequestHandler):
             return len(users), stuck
         detached, stuck = self.app.store.update(mutate)
         self.app.catalogs.invalidate(provider_id)
+        self.app.ondemand_titles.forget(provider_id)
+        self.app.ondemand_episodes.forget(provider_id)
 
         def drop_provider(pending):
             changed = False
@@ -5428,6 +5486,8 @@ class Handler(BaseHTTPRequestHandler):
             return changed
         self.app.edit_held(drop_provider)   # held backups from it could never be saved
         log.info("provider %s deleted", provider_id)
+        if self.app.vod is not None:
+            self.app.vod.request()   # takes its movies and series out of Channels DVR
         return {"deleted": provider_id, "channels_detached": detached, "only_disabled_streams": stuck}
 
     def h_providers_test_unsaved(self):
@@ -5630,6 +5690,522 @@ class Handler(BaseHTTPRequestHandler):
                 provider["source_order"] = order
         self.app.store.update(mutate)
         return self.h_provider_sources(provider_id)
+
+    def h_provider_vod(self, provider_id):
+        """The provider's movie and series groups with counts and picks, and the state of its Channels DVR library.
+        ?refresh=1 downloads the lists first (the first time the dialog opens on an Xtream provider)."""
+        from app.providers import vod as vodcat
+        provider = find_provider(self.app.store.get(), provider_id)
+        counts = vodcat.summary(provider_id)
+        if provider["type"] == "xtream" and (counts is None or self.query.get("refresh") in ("1", "true")):
+            try:
+                vodcat.refresh(provider)
+            except Exception as exc:  # noqa: BLE001 - shown in the dialog
+                from app.providers.net import redact, secrets_of
+                raise ApiError(502, "could not read the provider's movies and series: %s"
+                               % redact(getattr(exc, "args", [exc])[0], secrets_of(provider)))
+            counts = vodcat.summary(provider_id)
+        counts = counts or {}
+        vod = provider.get("vod") or {}
+        all_m, all_s = ondemand.vodlib.add_all(provider)
+        adding = {"movies": set(all_m), "series": set(all_s)}
+        out, label = {"provider": provider_id, "fetched_at": counts.get("fetched_at")}, self._group_label()
+        pick_m, pick_s = ondemand.vodlib.picks(provider)
+        picked = {"movies": {}, "series": {}}   # group -> hand-picked titles in it
+        if pick_m or pick_s:
+            titles, _by_key = self.app.ondemand_titles.get(provider_id)
+            for t in titles:
+                if t.id in (pick_m if t.kind == "m" else pick_s):
+                    for g in t.groups:
+                        bucket = picked["movies" if t.kind == "m" else "series"]
+                        bucket[g] = bucket.get(g, 0) + 1
+        for kind in ("movies", "series"):
+            chosen = set(vod.get(kind) or [])
+            rows = [dict(row, selected=row["name"] in chosen, add_all=row["name"] in adding[kind],
+                         picked=picked[kind].get(row["name"], 0)) for row in counts.get(kind) or []]
+            rows += [{"name": g, "count": 0, "selected": True, "add_all": g in adding[kind],
+                      "picked": picked[kind].get(g, 0)}
+                     for g in vod.get(kind) or [] if g not in {r["name"] for r in rows}]
+            for row in rows:
+                row["name"] = label(row["name"])
+            out[kind] = rows
+        out["library"] = self.app.vod.status(provider_id) if self.app.vod is not None else None
+        return out
+
+    def h_provider_vod_save(self, provider_id):
+        """Which of the provider's movie and series groups are available on the On demand page. A group made
+        unavailable leaves Channels DVR (its Add all and its hand-picks go); a group made available adds nothing
+        by itself: its titles show in the On demand catalog to be picked, or added whole with Add all."""
+        body = rename_groups(self._body_object(), self._group_name(provider_id))
+        groups = {}
+        for kind in ("movies", "series"):
+            value = body.get(kind, [])
+            if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+                raise bad_request("%s must be a list of group names" % kind)
+            groups[kind] = list(dict.fromkeys(value))
+        catalog, by_key = self.app.ondemand_titles.get(provider_id)   # before the config is locked
+
+        def mutate(cfg):
+            provider = find_provider(cfg, provider_id)
+            provider["vod"] = ondemand.apply_availability(ondemand.vodlib.materialize(provider.get("vod")),
+                                                          groups, by_key)
+        self.app.store.update(mutate)
+        log.info("provider %s: %d movie and %d series groups available for video on demand", provider_id,
+                 len(groups["movies"]), len(groups["series"]))
+        if self.app.vod is not None:
+            self.app.vod.request(provider_id, urgent=True)   # a running import must not go on adding what left
+        return self.h_provider_vod(provider_id)
+
+    # ------------------------------------------------------------ on demand page
+    def _ondemand_providers(self, cfg):
+        """Providers with at least one available movie or series group."""
+        out = []
+        for p in cfg.get("providers") or []:
+            m, s = ondemand.vodlib.selected(p)
+            if m or s:
+                out.append(p)
+        return out
+
+    def h_ondemand(self):
+        """The page's frame: each provider's available groups (counts, Add all, hand-picks) and library status."""
+        cfg = self.app.store.get()
+        providers, label = [], self._group_label()
+        for p in self._ondemand_providers(cfg):
+            titles, _by_key = self.app.ondemand_titles.get(p["id"])
+            choices = ondemand.Choices(p)
+            plex = ondemand.Choices(p, "plex", cfg)
+            jellyfin = ondemand.Choices(p, "jellyfin", cfg)
+            emby = ondemand.Choices(p, "emby", cfg)
+            present = self.app.vod.present(p["id"]) if self.app.vod is not None else set()
+            # (kind, group) -> [titles, picked, in Channels DVR, picked for Plex, in Plex, picked for Jellyfin,
+            # in Jellyfin, picked for Emby, in Emby]
+            counts = {}
+            for t in titles:
+                if not choices.offered(t):
+                    continue
+                via, plex_via, jellyfin_via, emby_via = choices.via(t), plex.via(t), jellyfin.via(t), emby.via(t)
+                for g in t.groups:
+                    if g not in choices.avail[t.kind]:
+                        continue
+                    c = counts.setdefault((t.kind, g), [0] * 9)
+                    c[0] += 1
+                    if via == "pick":
+                        c[1] += 1
+                    if via and t.key in present:
+                        c[2] += 1
+                    if plex_via == "pick":
+                        c[3] += 1
+                    if plex_via:
+                        c[4] += 1
+                    if jellyfin_via == "pick":
+                        c[5] += 1
+                    if jellyfin_via:
+                        c[6] += 1
+                    if emby_via == "pick":
+                        c[7] += 1
+                    if emby_via:
+                        c[8] += 1
+            groups = {}
+            for kind, name in (("m", "movies"), ("s", "series")):
+                order = list(p["vod"].get(name) or []) if isinstance(p.get("vod"), dict) else []
+                groups[name] = []
+                for g in order:
+                    c = counts.get((kind, g), [0] * 9)
+                    groups[name].append({"name": label(g), "count": c[0], "picked": c[1], "in_channels": c[2],
+                                         "add_all": g in choices.all[kind], "plex_picked": c[3], "in_plex": c[4],
+                                         "plex_all": g in plex.all[kind], "jellyfin_picked": c[5],
+                                         "in_jellyfin": c[6], "jellyfin_all": g in jellyfin.all[kind],
+                                         "emby_picked": c[7], "in_emby": c[8], "emby_all": g in emby.all[kind]})
+            providers.append({"id": p["id"], "name": p.get("name") or p["id"],
+                              "enabled": p.get("enabled", True) is not False,
+                              "has_catalog": bool(titles), "groups": groups,
+                              "library": self.app.vod.status(p["id"]) if self.app.vod is not None else None})
+        movies_now = 0   # movies coax has in Channels DVR, every provider (the DVR has one movie library)
+        if self.app.vod is not None:
+            for p in cfg.get("providers") or []:
+                movies_now += sum(1 for k in self.app.vod.present(p["id"]) if k.startswith("m:"))
+        return {"providers": providers, "running": self.app.vod is not None, "pace": ONDEMAND_PACE,
+                "movies_in_channels": movies_now,
+                "channels": {"enabled": ondemand.dest_on(cfg, "channels")},
+                "plex": {"enabled": configmod.plex_available() and bool((cfg.get("plex") or {}).get("enabled")),
+                         "available": configmod.plex_available()},
+                "jellyfin": {"enabled": bool((cfg.get("jellyfin") or {}).get("enabled"))},
+                "emby": {"enabled": bool((cfg.get("emby") or {}).get("enabled"))}}
+
+    def _ondemand_rows(self, cfg, draft_pending, plex_pending=None, jellyfin_pending=None, emby_pending=None):
+        """(provider id, Title, Choices, present, counts, draft changes, Plex Choices, Plex draft changes, Jellyfin
+        Choices, Jellyfin draft changes, Emby Choices, Emby draft changes) for every catalog title the filters keep.
+        The Content view lists what goes to any destination; the filters picked, add_all, draft, chosen and
+        not_added cover every destination, the rest are Channels DVR's own, in_plex is Plex's, in_jellyfin
+        Jellyfin's and in_emby Emby's."""
+        q = self.query
+        plex_pending = plex_pending or {}
+        jellyfin_pending = jellyfin_pending or {}
+        emby_pending = emby_pending or {}
+        view = q.get("view") or "catalog"
+        if view not in ("catalog", "content"):
+            raise bad_request("view must be catalog or content")
+        kind = {"": "", "movies": "m", "series": "s"}.get(q.get("kind") or "", None)
+        if kind is None:
+            raise bad_request("kind must be movies or series")
+        flt = q.get("filter") or ""
+        if flt not in ("", "duplicates", "pending", "picked", "add_all", "draft", "chosen", "not_added", "in_channels",
+                       "in_plex", "in_jellyfin", "in_emby"):
+            raise bad_request("unknown filter")
+        wanted, label = q.get("group") or "", self._group_label()
+        words = ondemand.query_words(q.get("q") or "")
+        logins = None if self.is_admin else lazy("app.guide").Logins(cfg)
+        providers = self._ondemand_providers(cfg)
+        if q.get("provider"):
+            providers = [p for p in providers if p["id"] == q["provider"]]
+        out = []
+        counts = self._all_counts(cfg, draft_pending)   # copies across every provider: Channels DVR merges them all
+        for p in providers:
+            pid = p["id"]
+            titles, by_key = self.app.ondemand_titles.get(pid)
+            choices = ondemand.Choices(p)
+            plex = ondemand.Choices(p, "plex", cfg)
+            jellyfin = ondemand.Choices(p, "jellyfin", cfg)
+            emby = ondemand.Choices(p, "emby", cfg)
+            group = wanted
+            if wanted and not self.is_admin:
+                group = next((g for g in choices.avail["m"] | choices.avail["s"] if label(g) == wanted), None)
+                if group is None:   # never looked for as it was sent: a search never tells what a hidden login is
+                    continue
+            present = self.app.vod.present(pid) if self.app.vod is not None else set()
+            changes = draft_pending.get(pid) or {}
+            plex_changes = plex_pending.get(pid) or {}
+            jellyfin_changes = jellyfin_pending.get(pid) or {}
+            emby_changes = emby_pending.get(pid) or {}
+            for t in titles:
+                if not choices.offered(t) or not ondemand.matches(t, kind, group, words):
+                    continue
+                # Also as it is shown: a search never tells what a hidden login is.
+                if words and logins and not all(w in ondemand.norm("%s %s" % (title_label(logins, t), t.year)) for w in words):
+                    continue
+                vias = (choices.via(t), plex.via(t), jellyfin.via(t), emby.via(t))
+                drafts = (changes.get(t.key, ""), plex_changes.get(t.key, ""), jellyfin_changes.get(t.key, ""),
+                          emby_changes.get(t.key, ""))
+                if view == "content" and not any(vias) and "add" not in drafts:
+                    continue
+                if flt:
+                    r = ondemand.row(pid, t, choices, present, counts, changes)
+                    if flt == "duplicates" and not r["duplicate"]:
+                        continue
+                    if flt == "pending" and not r["pending"]:
+                        continue
+                    if flt == "picked" and "pick" not in vias:
+                        continue
+                    if flt == "add_all" and "all" not in vias:
+                        continue
+                    if flt == "draft" and not any(drafts):
+                        continue
+                    if flt == "chosen" and not any(vias):
+                        continue
+                    if flt == "not_added" and any(vias):
+                        continue
+                    if flt == "in_channels" and not r["in_channels"]:
+                        continue
+                    if flt == "in_plex" and not vias[1]:
+                        continue
+                    if flt == "in_jellyfin" and not vias[2]:
+                        continue
+                    if flt == "in_emby" and not vias[3]:
+                        continue
+                out.append((pid, t, choices, present, counts, changes, plex, plex_changes, jellyfin,
+                            jellyfin_changes, emby, emby_changes))
+        if flt == "duplicates":   # the copies of one title together, best quality first
+            rank = {"DV": 0, "4K": 1, "HD": 2}
+            out.sort(key=lambda r: (r[1].hay, r[1].dup, rank.get(r[1].quality, 3), r[1].groups, r[0]))   # A to Z
+        elif len(providers) > 1:
+            out.sort(key=lambda r: -ondemand._num(r[1].added))   # newest first across providers too
+        return out
+
+    def _all_counts(self, cfg, draft_pending):
+        """{title: copies} over every provider with something available, the draft's adds included."""
+        total = {}
+        for p in self._ondemand_providers(cfg):
+            titles, by_key = self.app.ondemand_titles.get(p["id"])
+            changes = draft_pending.get(p["id"]) or {}
+            extra = [by_key[k] for k, c in changes.items() if c == "add" and k in by_key]
+            for dup, n in ondemand.wanted_counts(titles, ondemand.Choices(p), extra).items():
+                total[dup] = total.get(dup, 0) + n
+        return total
+
+    def h_ondemand_titles(self):
+        """One page of the Catalog (every title of the available groups) or the Content (every title that is or
+        will be in Channels DVR, Plex, Jellyfin or Emby, Add all titles included), newest first. ?keys=1 lists every
+        selectable key that matches instead (select all across pages), for the destinations in `dest` (a comma list
+        of channels, plex, jellyfin and emby; channels when left out): a title that every one of them carries by Add
+        all is never selectable."""
+        cfg = self.app.store.get()
+        d = self.app.ondemand_draft
+        with d.lock:
+            pending = dict(d.changes("channels"))
+            plex_pending = dict(d.changes("plex"))
+            jellyfin_pending = dict(d.changes("jellyfin"))
+            emby_pending = dict(d.changes("emby"))
+        plex_pending, jellyfin_pending, emby_pending = (
+            changes if ondemand.dest_on(cfg, dest) else {}   # off: its waiting changes are not shown
+            for dest, changes in (("plex", plex_pending), ("jellyfin", jellyfin_pending), ("emby", emby_pending)))
+        rows = self._ondemand_rows(cfg, pending, plex_pending, jellyfin_pending, emby_pending)
+        if self.query.get("keys") in ("1", "true"):
+            dests = [x for x in (self.query.get("dest") or "channels").split(",") if x]
+            if not dests or any(x not in ondemand.DESTS for x in dests):
+                raise bad_request("dest must be a comma list of channels, plex, jellyfin and emby")
+            if "plex" in dests and not configmod.plex_available():
+                raise bad_request("Plex is off: set PLEX=1 for coax and the coax-plex container")
+            keys = []
+            for pid, t, choices, _p, _c, changes, plex, plex_changes, jellyfin, jellyfin_changes, emby, \
+                    emby_changes in rows:
+                via = {"channels": choices.via(t), "plex": plex.via(t), "jellyfin": jellyfin.via(t),
+                       "emby": emby.via(t)}
+                if all(via[x] == "all" for x in dests):
+                    continue
+                key = {"provider": pid, "key": t.key, "via": via["channels"], "draft": changes.get(t.key, "")}
+                if "plex" in dests:
+                    key.update(plex_via=via["plex"], plex_draft=plex_changes.get(t.key, ""))
+                if "jellyfin" in dests:
+                    key.update(jellyfin_via=via["jellyfin"], jellyfin_draft=jellyfin_changes.get(t.key, ""))
+                if "emby" in dests:
+                    key.update(emby_via=via["emby"], emby_draft=emby_changes.get(t.key, ""))
+                keys.append(key)
+            return {"total": len(keys), "keys": keys}
+        offset = parse_int(self.query.get("offset"), "offset", 0, 0)
+        limit = parse_int(self.query.get("limit"), "limit", 100, 1, ondemand.MAX_LIMIT)
+        label = self._group_label()
+        items = [rename_groups(ondemand.row(*r), label) for r in rows[offset:offset + limit]]
+        if not self.is_admin:
+            logins = lazy("app.guide").Logins(cfg)
+            for item, r in zip(items, rows[offset:]):
+                item["name"] = title_label(logins, r[1])
+        return {"total": len(rows), "offset": offset, "limit": limit, "items": items}
+
+    def h_ondemand_draft_get(self):
+        """The unsaved changes, tidied: changes to titles the provider no longer offers are dropped, with a note."""
+        cfg = self.app.store.get()
+        d = self.app.ondemand_draft
+        with d.lock:
+            kept, notes = self._tidy_drafts(cfg)
+            if any(kept[dest] != d.changes(dest) for dest in ondemand.DESTS):
+                try:
+                    d.write(kept["channels"], now_iso(), kept["plex"], kept["jellyfin"], kept["emby"])
+                except OSError as exc:
+                    log.warning("could not save the On demand page's unsaved changes: %s", exc)
+            pending = d.changes("channels")
+            return {"rev": d.data.get("rev", 0), "pending": pending,
+                    "plex": d.changes("plex") if ondemand.dest_on(cfg, "plex") else {},
+                    "jellyfin": d.changes("jellyfin") if ondemand.dest_on(cfg, "jellyfin") else {},
+                    "emby": d.changes("emby") if ondemand.dest_on(cfg, "emby") else {},
+                    "saved_at": d.data.get("saved_at"),
+                    "notes": notes, "duplicates": self._draft_duplicates(cfg, pending)}
+
+    def _tidy_drafts(self, cfg):
+        """Every destination's stored changes as they can still be saved ({dest: changes}), and the notes on what
+        was dropped (Channels DVR's plain, the others named). The caller holds the draft lock."""
+        kept, notes = {}, []
+        for dest in ondemand.DESTS:
+            if not ondemand.dest_on(cfg, dest):
+                kept[dest] = self.app.ondemand_draft.changes(dest)   # off: its changes wait, untouched
+                continue
+            kept[dest], dest_notes = ondemand.tidy(self.app.ondemand_draft.changes(dest), cfg,
+                                                   self.app.ondemand_titles, dest)
+            notes += dest_notes if dest == "channels" else [ondemand.LABELS[dest] + ": " + n for n in dest_notes]
+        return kept, notes
+
+    def _draft_duplicates(self, cfg, pending):
+        """How many of the draft's adds are another copy of a title already chosen (on any provider) or added twice."""
+        if not any(c == "add" for changes in pending.values() for c in changes.values()):
+            return 0
+        counts = self._all_counts(cfg, pending)
+        n = 0
+        for p in cfg.get("providers") or []:
+            changes = pending.get(p.get("id")) or {}
+            _titles, by_key = self.app.ondemand_titles.get(p["id"])
+            n += sum(1 for k, c in changes.items() if c == "add" and k in by_key and counts.get(by_key[k].dup, 0) >= 2)
+        return n
+
+    def h_ondemand_draft_put(self):
+        """Keep the unsaved changes as they are (never applies them: Save does). `rev` must match the stored one,
+        so a stale page (another tab or device) cannot overwrite newer work. `pending` holds the Channels DVR
+        changes, `plex` the Plex ones, `jellyfin` the Jellyfin ones and `emby` the Emby ones (any left out: its
+        stored changes stay)."""
+        body = self._body_object()
+        pending, rev = body.get("pending"), body.get("rev")
+        if not ondemand.valid_pending(pending):
+            raise bad_request("pending must be an object of provider id -> {title key: add or remove}")
+        others = {}
+        for key in ("plex", "jellyfin", "emby"):
+            value = body.get(key)
+            if value is not None and not ondemand.valid_pending(value):
+                raise bad_request("%s must be an object of provider id -> {title key: add or remove}" % key)
+            others[key] = None if value is None else {pid: changes for pid, changes in value.items() if changes}
+        cfg = self.app.store.get()
+        for key in others:
+            if not ondemand.dest_on(cfg, key):
+                others[key] = None   # off: its stored changes stay as they are
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            raise bad_request("rev is required")
+        pending = {pid: changes for pid, changes in pending.items() if changes}
+        d = self.app.ondemand_draft
+        with d.lock:
+            if rev != d.data.get("rev", 0):
+                raise ApiError(409, "the unsaved changes changed in another window")
+            data = d.write(pending, now_iso(), others["plex"], others["jellyfin"], others["emby"])
+        return {"rev": data["rev"], "saved_at": data["saved_at"],
+                "duplicates": self._draft_duplicates(self.app.store.get(), pending)}
+
+    def h_ondemand_save(self):
+        """Apply the unsaved changes: adds become hand-picks (they go to Channels DVR ahead of any Add all import,
+        and into coax's Plex server at once, and to Jellyfin's and Emby's folders on their next sync, started now),
+        removes leave.
+        The draft is cleared."""
+        body = self._body_object()
+        rev = body.get("rev")
+        if not isinstance(rev, int) or isinstance(rev, bool):
+            raise bad_request("rev is required")
+        d = self.app.ondemand_draft
+        with d.lock:
+            if rev != d.data.get("rev", 0):
+                raise ApiError(409, "the unsaved changes changed in another window")
+            cfg = self.app.store.get()
+            kept, notes = self._tidy_drafts(cfg)
+            results = {dest: {} for dest in ondemand.DESTS}
+
+            saving = [dest for dest in ondemand.DESTS if ondemand.dest_on(cfg, dest)]   # off: its changes wait
+
+            def mutate(c):
+                for dest in saving:
+                    results[dest].update(ondemand.apply(c, kept[dest], dest))
+            if any(kept[dest] for dest in saving):
+                self.app.store.update(mutate)
+            data = d.write({}, now_iso(), *({} if dest in saving else None for dest in ("plex", "jellyfin", "emby")))
+        totals = {dest: (sum(a for a, _r in results[dest].values()), sum(r for _a, r in results[dest].values()))
+                  for dest in ondemand.DESTS}
+        log.info("On demand: saved %s", ", ".join("%d to add and %d to remove in %s" % (a, r, ondemand.LABELS[dest])
+                                                  for dest, (a, r) in totals.items()))
+        if self.app.vod is not None:
+            for pid in results["channels"]:
+                self.app.vod.request(pid, urgent=True)
+        if self.app.jellyfin is not None and results["jellyfin"]:
+            self.app.jellyfin.request()
+        if self.app.emby is not None and results["emby"]:
+            self.app.emby.request()
+        return {"rev": data["rev"], "added": totals["channels"][0], "removed": totals["channels"][1],
+                "plex_added": totals["plex"][0], "plex_removed": totals["plex"][1],
+                "jellyfin_added": totals["jellyfin"][0], "jellyfin_removed": totals["jellyfin"][1],
+                "emby_added": totals["emby"][0], "emby_removed": totals["emby"][1], "notes": notes}
+
+    def h_ondemand_preview(self):
+        """What a change would take out of (or bring into) Channels DVR, counted before the page asks to confirm:
+        {provider, add_all: {kind, group, on}} or {provider, available: {movies, series}}. Titles carried on by
+        another Add all group or still available are not counted as leaving; episodes are counted where coax has
+        read the show's episode list. `add_all.dest` (channels, the default, plex, jellyfin or emby) says which
+        destination's Add all; `dest` at the top level picks the destination counted for an availability change."""
+        body = self._body_object()
+        pid = body.get("provider")
+        if not isinstance(pid, str):
+            raise bad_request("provider is required")
+        change = body.get("add_all")
+        avail = body.get("available")
+        dest = (change.get("dest") if isinstance(change, dict) else body.get("dest")) or "channels"
+        if dest not in ondemand.DESTS:
+            raise bad_request("dest must be channels, plex, jellyfin or emby")
+        if dest == "plex" and not configmod.plex_available():
+            raise bad_request("Plex is off: set PLEX=1 for coax and the coax-plex container")
+        cfg = copy.deepcopy(self.app.store.get())
+        if not ondemand.dest_on(cfg, dest):
+            raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
+        provider = find_provider(cfg, pid)
+        titles, by_key = self.app.ondemand_titles.get(pid)
+        before = ondemand.Choices(provider, dest, cfg)
+        if isinstance(change, dict):
+            kind, group, on = change.get("kind"), change.get("group"), change.get("on")
+            if kind not in ("movies", "series") or not isinstance(group, str) or not isinstance(on, bool):
+                raise bad_request("add_all needs kind (movies or series), group and on")
+            group = self._group_name(pid)(group)
+            try:
+                ondemand.set_add_all(cfg, pid, "m" if kind == "movies" else "s", group, on, titles, dest)
+            except ValueError as exc:
+                raise bad_request(str(exc))
+        elif isinstance(avail, dict):
+            groups, avail = {}, rename_groups(avail, self._group_name(pid))
+            for kind in ("movies", "series"):
+                value = avail.get(kind, [])
+                if not isinstance(value, list) or not all(isinstance(g, str) for g in value):
+                    raise bad_request("%s must be a list of group names" % kind)
+                groups[kind] = list(dict.fromkeys(value))
+            provider["vod"] = ondemand.apply_availability(ondemand.vodlib.materialize(provider.get("vod")),
+                                                          groups, by_key)
+        else:
+            raise bad_request("add_all or available is required")
+        after = ondemand.Choices(find_provider(cfg, pid), dest, cfg)
+        m3u = (provider.get("type") or "xtream") != "xtream"
+        return ondemand.difference(titles, before, after, self.app.ondemand_episodes.counts(pid, m3u=m3u))
+
+    def h_ondemand_add_all(self):
+        """Switch a group's Add all on or off for one destination. Applies at once (the page confirms first):
+        {provider, kind, group, on, dest} (dest channels, the default, plex, jellyfin or emby). That destination's unsaved
+        changes inside the group are dropped (Add all takes the whole group in, or out); the others' stay."""
+        body = self._body_object()
+        pid, kind, group, on = body.get("provider"), body.get("kind"), body.get("group"), body.get("on")
+        dest = body.get("dest") or "channels"
+        if not isinstance(pid, str) or kind not in ("movies", "series") or not isinstance(group, str) \
+                or not isinstance(on, bool):
+            raise bad_request("provider, kind (movies or series), group and on (true or false) are required")
+        if dest not in ondemand.DESTS:
+            raise bad_request("dest must be channels, plex, jellyfin or emby")
+        if dest == "plex" and not configmod.plex_available():
+            raise bad_request("Plex is off: set PLEX=1 for coax and the coax-plex container")
+        if not ondemand.dest_on(self.app.store.get(), dest):
+            raise bad_request("%s is switched off in Settings" % ondemand.LABELS[dest])
+        k = "m" if kind == "movies" else "s"
+        find_provider(self.app.store.get(), pid)
+        group = self._group_name(pid)(group)
+        catalog, by_key = self.app.ondemand_titles.get(pid)   # before the config is locked
+
+        def mutate(cfg):
+            find_provider(cfg, pid)
+            try:
+                ondemand.set_add_all(cfg, pid, k, group, on, catalog, dest)
+            except ValueError as exc:
+                raise bad_request(str(exc))
+        with self.app.ondemand_draft.lock:   # a Save running now cannot add a pick inside the group meanwhile
+            self.app.store.update(mutate)
+        d = self.app.ondemand_draft
+        with d.lock:
+            pending = {p: dict(c) for p, c in d.changes(dest).items()}
+            mine = pending.get(pid) or {}
+            inside = [key for key in mine if key in by_key and by_key[key].kind == k and group in by_key[key].groups]
+            if inside:
+                for key in inside:
+                    mine.pop(key)
+                pending = {p: c for p, c in pending.items() if c}
+                try:
+                    d.write_dest(dest, pending, now_iso())
+                except OSError as exc:
+                    log.warning("could not save the On demand page's unsaved changes: %s", exc)
+        log.info("On demand: Add all %s for %s group %r of provider %s (%s)", "on" if on else "off", kind, group, pid,
+                 ondemand.LABELS[dest])
+        if self.app.vod is not None and dest == "channels":
+            self.app.vod.request(pid, urgent=not on)   # off: a running import stops adding the group's titles
+        server = {"jellyfin": self.app.jellyfin, "emby": self.app.emby}.get(dest)
+        if server is not None:
+            server.request()
+        return {"ok": True, "dropped": len(inside)}
+
+    def h_provider_vod_sync(self, provider_id):
+        find_provider(self.app.store.get(), provider_id)
+        if self.app.vod is None:
+            raise ApiError(503, "video on demand is not running")
+        self.app.vod.request(provider_id)   # Channels DVR
+        # ...and every other destination switched on: Plex's libraries, Jellyfin's and Emby's folders
+        if self.app.plex is not None:
+            self.app.plex.refresh_library()
+        for server in (self.app.jellyfin, self.app.emby):
+            if server is not None:
+                server.request()
+        return {"requested": True}
 
     # ------------------------------------------------------------ catalog
     def h_catalog_streams(self):
@@ -6607,13 +7183,14 @@ class Handler(BaseHTTPRequestHandler):
         stored = next((e for e in ((self.app.store.get().get("egress") or {}).get("endpoints") or [])
                        if isinstance(e, dict) and e.get("id") == endpoint.get("id")), {})
         addresses = {a for a in (endpoint.get("socks"), stored.get("socks")) if a}
-        playing = sum(hub.streams_on_route(a) for a in addresses) if hub is not None else 0
+        playing = sum(hub.streams_on_route(a, egress=(self.app.store.get().get("egress") or {}))
+                      for a in addresses) if hub is not None else 0
         # A loopback SOCKS address is a Gluetun coax shares a network with (docker-compose.vpn.yml): there every
         # stream, "direct" ones included, already leaves through that tunnel, so all of them would be moved.
         if hub is not None and any(egressmod._is_loopback_socks(a) for a in addresses):
             playing = max(playing, hub.streams_on_route(None, everything=True))
         if playing:
-            raise bad_request("%d stream(s) are going through this endpoint; changing its "
+            raise bad_request("%d stream(s) or on demand play(s) are going through this endpoint; changing its "
                               "location would move their exit address. Apply it when they have stopped." % playing)
         endpoint = configmod.unmasked_endpoint(endpoint, self.app.store.get())
         try:
@@ -6641,7 +7218,8 @@ class Handler(BaseHTTPRequestHandler):
                 "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 
     def h_status_stop(self):
-        """The Status page's Stop button: end a live channel's session now. The provider line is released."""
+        """The Status page's Stop button: end a live channel's session, or one viewer's play of an on demand title
+        (and the Plex conversion reading it), now. The provider line is released."""
         body = self._body_object()
         what = body.get("type")
         if what == "channel":
@@ -6661,7 +7239,21 @@ class Handler(BaseHTTPRequestHandler):
             except LookupError as exc:
                 raise bad_request(str(exc))
             return {"ok": True, "text": "%s stopped." % self._named({"channel_id": cid, "channel": name})["channel"]}
-        raise bad_request("type must be channel")
+        if what == "vod":
+            plays = self.app.vod_plays
+            ip, pid = str(body.get("client_ip") or ""), str(body.get("provider_id") or "")
+            kind, item = str(body.get("kind") or ""), str(body.get("item_id") or "")
+            if plays is None or not (ip and pid and kind and item):
+                raise bad_request("nothing to stop")
+            # A Plex conversion reads the title from coax itself: end this viewer's first, or its ffmpeg reconnects.
+            plex = self.app.plex
+            stopped = 0
+            if plex is not None and getattr(plex, "transcoder", None) is not None:
+                stopped += plex.transcoder.stop_reading(
+                    "/vod/%s/%s/%s." % (pid, "e" if kind in ("e", "episode") else "m", item), ip)
+            stopped += plays.stop_title(ip, pid, kind, item)
+            return {"ok": True, "text": "Stopped."} if stopped else {"ok": False, "text": "Nothing was playing."}
+        raise bad_request("type must be channel or vod")
 
     # -- Channels DVR monitor (app.dvrmon): what the DVR plays and records, its viewing history
     def _dvrmon(self, method, *args):
@@ -8678,8 +9270,8 @@ class Handler(BaseHTTPRequestHandler):
         opted = [dest for dest in ("jellyfin", "emby") if dest in lineup]
         # Mutate the config first, then hand the remote cleanup to each opted dest's
         # syncer as owed-gone work. Holding a syncer lock across connector.remove()
-        # (and, transitively, the connector's own lock) made a delete wait on
-        # unrelated in-flight sync work and on a slow dest server; instead the
+        # (and, transitively, the connector's own VOD lock) made a delete wait on
+        # unrelated in-flight sync/VOD work and on a slow dest server; instead the
         # delete returns as soon as the config write lands and the _gone markers are
         # seeded — the next background pass rechecks the lineup under its lock, sees
         # it gone, and removes its tuner/guide (a failure stays owed and retries).
@@ -8889,7 +9481,7 @@ class Handler(BaseHTTPRequestHandler):
         could otherwise each make and register a syncer, orphaning one with its thread running."""
         connector = getattr(self.app, dest, None)
         if connector is None:
-            raise ApiError(503, "%s live TV is not running" % LIVE_LABELS[dest])
+            raise ApiError(503, "%s live TV is not running" % ondemand.LABELS[dest])
         syncer = getattr(self.app, dest + "_live", None)
         if syncer is None:
             with self.app._live_lock:
@@ -8974,19 +9566,19 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
-            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % LIVE_LABELS[dest])
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
         # Preflight the two addresses provisioning cannot work without (the card disables
         # Add in exactly these states): opting in first would leave the lineup queued
         # behind a background pass that can only fail, over and over.
         if not ((cfg.get(dest) or {}).get("url") or "").strip():
             raise ApiError(400, "%s live TV needs its URL set in Settings, Outputs first"
-                           % LIVE_LABELS[dest])
+                           % ondemand.LABELS[dest])
         if not (((cfg.get("server") or {}).get("base_url") or "").strip()):
             raise ApiError(400, "coax's base URL must be set in Settings, General first")
         token_of = getattr(_connector, "access_token", None)
         if token_of is not None and not token_of(cfg.get(dest) or {}):
             raise ApiError(400, "%s live TV needs its API key set in Settings, Outputs first"
-                           % LIVE_LABELS[dest])
+                           % ondemand.LABELS[dest])
         # The opt-in block is what makes the lineup visible to background passes
         # (dest_lineups); queueing alone never provisions a lineup that has none,
         # because the connector only writes the block (with its recorded ids) as
@@ -9011,10 +9603,10 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         find_lineup(cfg, lineup_id)
         if not lazy("app.livetv").live_on(cfg, dest):
-            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % LIVE_LABELS[dest])
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
         lineup = find_lineup(cfg, lineup_id)
         if lazy("app.guide.livetv").DEST_BLOCKS[dest] not in lineup:
-            raise ApiError(400, "this lineup is not in %s live TV" % LIVE_LABELS[dest])
+            raise ApiError(400, "this lineup is not in %s live TV" % ondemand.LABELS[dest])
         result = self._live_call(syncer.sync_now, lineup_id)
         if result is None:
             raise ApiError(409, "the lineup changed during the sync; retry")
@@ -9022,7 +9614,7 @@ class Handler(BaseHTTPRequestHandler):
             if "changed during" in str(result.get("error") or "") or \
                     "switched off during" in str(result.get("error") or ""):
                 raise ApiError(409, "the lineup changed during the sync; retry")
-            raise ApiError(502, result.get("error") or "%s live sync failed" % LIVE_LABELS[dest])
+            raise ApiError(502, result.get("error") or "%s live sync failed" % ondemand.LABELS[dest])
         return result
 
     def _live_remove(self, dest, lineup_id):
@@ -9034,7 +9626,7 @@ class Handler(BaseHTTPRequestHandler):
             lineup = find_lineup(cfg, lineup_id)
             state_entry = ((getattr(connector, "state", {}) or {}).get("livetv") or {}).get(lineup_id) or {}
             if dest not in lineup and not (state_entry.get("tuner_id") or state_entry.get("guide_id")):
-                raise bad_request("this lineup is not in %s live TV" % LIVE_LABELS[dest])
+                raise bad_request("this lineup is not in %s live TV" % ondemand.LABELS[dest])
             result = self._live_call(connector.remove, lineup_id)
             syncer.forget(lineup_id)
             return result
@@ -9042,7 +9634,7 @@ class Handler(BaseHTTPRequestHandler):
     def _live_sync_all(self, dest):
         _connector, syncer = self._live(dest)
         if not lazy("app.livetv").live_on(self.app.store.get(), dest):
-            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % LIVE_LABELS[dest])
+            raise ApiError(400, "%s live TV is switched off in Settings, Outputs" % ondemand.LABELS[dest])
         syncer.request()
         return {"requested": True}
 
@@ -9087,9 +9679,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_backup_restore(self, name):
         try:
+            plex = getattr(self.app, "plex", None)
+            views = getattr(plex, "views", None) if plex is not None else None
+            writers = {"plex-viewstate.json": views.restore} if hasattr(views, "restore") else None
             before = {u["id"] for u in self.app.users.detail()}
             result = lazy("app.snapshots").restore(self.app.store, name, on_data_restored=self._reload_health,
-                                                    lock=getattr(self.app.health, "lock", None),
+                                                    writers=writers, lock=getattr(self.app.health, "lock", None),
                                                     users=self.app.users, sessions=self.app.sessions,
                                                     devices=self.app.devices)
             if "users.json" in result["files"]:
@@ -9267,46 +9862,112 @@ class Handler(BaseHTTPRequestHandler):
         return {"version": VERSION}
 
     def h_plex_status(self):
-        """Whether a Connect to Plex sign-in is kept (the guide reads with it): {account}."""
-        return {"account": bool(lazy("app.guide.plexguide").account_token())}
+        """The Plex server's health, plus `account`: whether a Connect to Plex sign-in is kept (the guide reads with
+        it, with or without a Plex server)."""
+        account = bool(lazy("app.guide.plexguide").account_token())
+        if not configmod.plex_available():
+            return {"enabled": False, "available": False, "running": False, "account": account,
+                    "reason": "Plex is off: set PLEX=1 for coax and the coax-plex container"}
+        plex = self.app.plex
+        if plex is None:
+            enabled = bool((self.app.store.get().get("plex") or {}).get("enabled"))
+            return {"enabled": enabled, "running": False, "account": account,
+                    "reason": "the Plex server did not start (see the log)" if enabled else "switched off in Settings"}
+        return dict(plex.status(), account=account)
 
-    # Connect to Plex is the one Plex sign-in (app.guide.plexaccount), kept for the guide.
+    # Connect to Plex is the one Plex sign-in (app.guide.plexaccount): it works without a Plex server, is kept for
+    # the guide, and sets up the Plex server when coax serves one.
     def h_plex_connect(self):
         """Connect to Plex: a plex.tv sign-in for the browser to open ({pin_id, auth_url})."""
-        from app import plextv
+        from app.plexserver import connect
         try:
             return self.app.plex_account.start()
-        except plextv.ConnectError as exc:
+        except connect.ConnectError as exc:
             raise ApiError(502, str(exc))
 
     def h_plex_connect_poll(self, pin_id):
-        """The sign-in's progress: {state: waiting|done|error, message}. Once signed in, this call keeps the token
-        and asks for a guide refresh."""
+        """The sign-in's progress: {state: waiting|done|error, message}. Once signed in, this call keeps the token,
+        asks for a guide refresh and sets up the sidecar (claim, name, control libraries) where there is one."""
         return self.app.plex_account.poll(pin_id)
 
     def h_plex_disconnect(self):
-        """Disconnect from Plex: the kept sign-in is forgotten. {message}; 409 when there was none."""
+        """Disconnect from Plex: the kept sign-in is forgotten, and where coax serves a Plex server, Coax's device
+        leaves the plex.tv account (deleted with the sidecar's own token) and coax stops serving until the next
+        Connect. {message}.
+        Without the Plex server: a sidecar claimed earlier is only put aside (_plex_leave_sidecar), its device
+        stays in the account and the message says so; 409 when there was no sign-in and no sidecar; 500 when the
+        sidecar could not be put aside.
+        With it: "Signed out of Plex." when there was a sign-in but no sidecar, 502 when there was neither; 502
+        when plex.tv could not be asked (after a kept sign-in the message says it was forgotten and Coax is still
+        in the account)."""
+        from app.plexserver import connect
         signed_in = bool(lazy("app.guide.plexguide").account_token())
-        self.app.plex_account.sign_out()   # also supersedes a sign-in still in flight
-        if not signed_in:
-            raise ApiError(409, "Plex is not connected")
-        return {"message": "Signed out of Plex."}
+        self.app.plex_account.sign_out()
+        def put_aside(or_else):
+            # The Plex server cannot be reached to take Coax out of the account: a sidecar claimed earlier is at
+            # least no longer used. `or_else` when there was neither a sign-in nor such a sidecar.
+            left = self._plex_leave_sidecar(signed_in)
+            if not signed_in and not left:
+                raise or_else
+            said = ["Signed out of Plex."] if signed_in else []
+            if left:
+                said.append("The Plex server's own sign-in is no longer used; Coax stays listed in your Plex "
+                            "account until you remove it there, or press Disconnect once the Plex server is "
+                            "set up.")
+            return {"message": " ".join(said)}
 
-    # Jellyfin and Emby live TV: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
+        if not configmod.plex_available() or self.app.plex is None:
+            return put_aside(ApiError(409, "Plex is not connected"))
+        try:
+            return {"message": self.app.plex.connector.disconnect()}
+        except connect.NoSidecar as exc:    # no identity URL, or no identity
+            return put_aside(ApiError(502, str(exc)))
+        except connect.ConnectError as exc:     # Coax is still in the account: say so
+            raise ApiError(502, ("The Plex sign-in was forgotten, but Coax is still in your Plex account: %s" % exc)
+                           if signed_in else str(exc))
+
+    def _plex_leave_sidecar(self, signed_in=False):
+        """Disconnect while coax serves no Plex server, or has no identity URL for it: a sidecar claimed earlier is
+        marked disconnected, so the guide stops reading with its token and coax does not serve it until the next Connect. Its device cannot be
+        taken out of the Plex account from here. True when there was such a sidecar. A marker that cannot be
+        written is said (500): the guide would go on reading with the sidecar's token."""
+        from app.plexserver import connect
+        data_dir = self.app.store.data_dir
+        try:
+            identity = connect.claimed_identity(self.app.store.get().get("plex"), data_dir)
+        except Exception:  # noqa: BLE001 - no identity to read: nothing to put aside
+            log.exception("Plex: could not read the sidecar's identity")
+            return False
+        if identity is None or not identity.machine_id:
+            return False
+        try:
+            connect.mark_disconnected(data_dir, identity.machine_id, listed=True)
+        except OSError as exc:
+            log.error("Plex: could not mark the sidecar disconnected: %s", exc)
+            raise ApiError(500, "%she guide still reads with the Plex server's own sign-in: coax could not write "
+                                "to its data folder (%s)."
+                           % ("The Plex sign-in was forgotten, but t" if signed_in else "T",
+                              exc.strerror or type(exc).__name__))
+        log.info("Plex: Disconnect without a Plex server to ask: its sidecar is no longer used")
+        return True
+
+    # Jellyfin and Emby: one set of handlers, `dest` "jellyfin" or "emby" (app.jellyfin.Jellyfin serves both).
     def _media_server(self, dest):
         server = getattr(self.app, dest)
         if server is None:
-            raise ApiError(503, "%s live TV is not running" % LIVE_LABELS[dest])
+            raise ApiError(503, "%s on demand is not running" % ondemand.LABELS[dest])
         return server
 
     def _media_status(self, dest):
-        """The status line: reachable with the key (GET /System/Info), plus the live TV summary (no HTTP)."""
+        """The status line: switched on, reachable with the key (GET /System/Info), coax's libraries, files, the
+        last sync and its error, plus the live TV summary (no HTTP)."""
         live_none = {"enabled": False, "lineups": [], "served": [], "last_sync": None, "error": "",
                      "syncing": False, "shadowed": False}
         if getattr(self.app, dest) is None:
-            enabled = lazy("app.livetv").live_on(self.app.store.get(), dest)
-            return {"enabled": enabled, "reachable": False, "server": None, "signed_in": "", "live": live_none,
-                    "message": "%s did not start (see the log)" % LIVE_LABELS[dest] if enabled else ""}
+            enabled = bool((self.app.store.get().get(dest) or {}).get("enabled"))
+            return {"enabled": enabled, "reachable": False, "libraries": [], "files": 0, "last_sync": None,
+                    "error": "%s on demand did not start (see the log)" % ondemand.LABELS[dest] if enabled else "",
+                    "running": None, "live": live_none}
         out = getattr(self.app, dest).status()
         syncer = getattr(self.app, dest + "_live", None)
         try:
@@ -9324,19 +9985,52 @@ class Handler(BaseHTTPRequestHandler):
                                "lineups": _opted, "served": _opted, "last_sync": None,
                                "error": "live sync did not start (see the log)" if _live_on else "",
                                "syncing": False, "shadowed": False}
-        except Exception:  # noqa: BLE001 - the live summary must never break the status line
+        except Exception:  # noqa: BLE001 - the live summary must never break the VOD status line
             log.exception("could not read the %s live summary", dest)
             out["live"] = live_none
         return out
 
+    def _media_sync(self, dest):
+        """Sync now: write the files and update the libraries in the background (the status line follows it)."""
+        server = self._media_server(dest)
+        if not (self.app.store.get().get(dest) or {}).get("enabled"):
+            raise bad_request("switch %s on in Settings first" % ondemand.LABELS[dest])
+        server.request()
+        return {"requested": True}
+
+    def _media_remove(self, dest):
+        """Take coax out of the server (only with it switched off): delete the libraries whose paths are all under
+        its folder, and coax's files in its folder."""
+        from app.jellyfin import JellyfinError
+        server = self._media_server(dest)
+        if (self.app.store.get().get(dest) or {}).get("enabled"):
+            raise bad_request("switch %s off in Settings and save first" % ondemand.LABELS[dest])
+        try:
+            return server.remove_all()
+        except JellyfinError as exc:
+            raise ApiError(502, str(exc))
+
     def h_jellyfin_status(self):
         return self._media_status("jellyfin")
+
+    def h_jellyfin_sync(self):
+        return self._media_sync("jellyfin")
 
     def _jellyfin(self):
         return self._media_server("jellyfin")
 
     def h_emby_status(self):
         return self._media_status("emby")
+
+    def h_emby_sync(self):
+        return self._media_sync("emby")
+
+    def h_emby_check(self):
+        """Folder check: does Emby see a file coax writes into its folder? {ok, message}."""
+        return self._media_server("emby").check_folder()
+
+    def h_emby_remove(self):
+        return self._media_remove("emby")
 
     def h_jellyfin_connect(self):
         """Connect to Jellyfin with Quick Connect at body.url: {id, code}; the code is entered in a Jellyfin app."""
@@ -9354,6 +10048,15 @@ class Handler(BaseHTTPRequestHandler):
     def h_jellyfin_disconnect(self):
         """Forget the Quick Connect token (an API key, if set, stays)."""
         return self._jellyfin().disconnect()
+
+    def h_jellyfin_check(self):
+        """Folder check: does Jellyfin see a file coax writes into its folder? {ok, message}."""
+        return self._jellyfin().check_folder()
+
+    def h_jellyfin_remove(self):
+        """Take coax out of Jellyfin (only with Jellyfin switched off): delete the libraries whose paths are all
+        under the Jellyfin folder, and everything in coax's folder."""
+        return self._media_remove("jellyfin")
 
     def h_languages(self):
         return configmod.languages()
@@ -9394,7 +10097,20 @@ class Handler(BaseHTTPRequestHandler):
                 log.warning("hub status failed: %s", exc)
         off = {p["id"] for p in cfg["providers"] if p.get("enabled", True) is False}
         shown = [c for c in cfg["channels"] if not switched_off(cfg, c, off)]
-        plays = playing.join(self.app.playing.rows(), sessions)
+        client_plays = playing.join(self.app.playing.rows(), sessions)
+        plays = []
+        if self.app.vod_plays is not None:
+            try:
+                now = time.time()
+                plays = [dict(p, seconds=round(max(0.0, now - p.pop("started")), 1))
+                         for p in self.app.vod_plays.status()]
+                transcoder = getattr(self.app.plex, "transcoder", None)
+                for p in plays:
+                    if p.get("converting") and transcoder is not None:
+                        p["encoder"] = transcoder.encoder_of(p["client_ip"], "/vod/%s/%s/%s." % (
+                            p["provider_id"], "e" if p["kind"] == "episode" else "m", p["item_id"]))
+            except Exception as exc:  # noqa: BLE001
+                log.warning("video on demand status failed: %s", exc)
         # Each viewer's host name and place, once a background lookup has answered (never waited for here).
         for s in sessions:
             for c in s.get("clients") or []:
@@ -9419,12 +10135,13 @@ class Handler(BaseHTTPRequestHandler):
                 rows += seen
             if named:
                 s["watchers"] = rows
-        direct = plays + self.app.drm.plays()
-        for p in direct:
+        direct = client_plays + self.app.drm.plays()
+        for p in plays + direct:
             seen = viewers.describe(p.get("client_ip"))
             if seen:
                 p.update(client_host=seen.get("host"), client_location=seen.get("location"))
         return self._named({
+            "vod_plays": plays,
             "drm_plays": direct,
             "uptime": round(time.time() - self.app.started, 1),
             "hub_running": hub is not None,

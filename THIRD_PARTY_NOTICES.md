@@ -3,6 +3,38 @@
 coax adapts code or design from the projects below, and its image bundles the software listed after them. Their
 licenses are reproduced or named here as they require.
 
+## WonkVOD
+
+<https://github.com/WonkWorks/wonkvod>
+
+Used for: coax's Plex server (`app/plexserver/`): a virtual Plex server that takes its identity, certificate and
+access checks from a claimed Plex Media Server beside it, with two control libraries granting Movies and TV Shows.
+coax's code is its own Python, not a translation of WonkVOD's Go files.
+
+```
+MIT License
+
+Copyright (c) 2026 Evan Cash / WonkWorks
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## ah4c (Android HDMI for Channels)
 
 <https://github.com/sullrich/ah4c>
@@ -102,3 +134,6 @@ SOFTWARE.
 - **Fonts**: Inter and JetBrains Mono, SIL Open Font License 1.1; the license texts are in `app/web/vendor/fonts/`.
 - **Debian packages** of the base image and the GPU drivers: their copyright files are in `/usr/share/doc` in the
   image.
+
+The `coax-plex` identity container runs the official Plex Media Server image (`plexinc/pms-docker`) unmodified, as
+a separate container under Plex's own terms; it is not part of the coax image.

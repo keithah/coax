@@ -1,4 +1,4 @@
-"""Xtream Codes client: account info, live categories and live streams.
+"""Xtream Codes client: account info, live categories and live streams, and the VOD lists (movies, series).
 
 Providers are inconsistent: numbers arrive as strings, fields are null, lists come back as
 empty objects, and errors are sometimes HTML pages with status 200. Everything here is
@@ -7,6 +7,7 @@ normalized to plain strings before it reaches the catalog.
 
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from urllib.parse import quote, urlencode
@@ -24,7 +25,8 @@ API_DEADLINE = 120
 EXPIRY_DEADLINE = 10   # the plan expiry read at a catalog refresh: a slow answer must not hold the refresh (the
                        # last read can run past it by up to its own timeout, so about 20 s at worst)
 # Response byte caps alongside the deadlines (read_body): lists can be legitimately huge, the rest cannot.
-LIST_ACTIONS = {"get_live_categories", "get_live_streams"}
+LIST_ACTIONS = {"get_live_categories", "get_live_streams", "get_vod_categories", "get_series_categories",
+                "get_vod_streams", "get_series"}
 API_LIST_CAP = 512 * 1024 * 1024
 API_SMALL_CAP = 16 * 1024 * 1024
 
@@ -108,7 +110,7 @@ def _api(provider, action=None, limit=None, **extra):
                stream=True, deadline=deadline)
     try:
         # Byte cap as well as the deadline: a hostile or broken panel streaming forever within the deadline
-        # must not exhaust memory. List actions legitimately run to hundreds of MB (tens of thousands of channels);
+        # must not exhaust memory. List actions legitimately run to hundreds of MB (137k-title VOD lists);
         # account info and one series' info are small. (Dec 2026 review)
         cap = API_LIST_CAP if action in LIST_ACTIONS else API_SMALL_CAP
         raw = read_body(resp, deadline, label, cap)
@@ -286,3 +288,150 @@ def xmltv_url(provider):
     line = first_line(provider)
     query = urlencode({"username": line.get("username") or "", "password": line.get("password") or ""})
     return "%s/xmltv.php?%s" % (base_url(line_server(provider, line)), query)
+
+
+# -- video on demand -------------------------------------------------------------------------------------------------
+
+# The movie and series lists of a large panel are tens of megabytes (one had 214,000 movies).
+VOD_DEADLINE = 600
+
+
+def _categories(action):
+    def get(provider):
+        out = []
+        for item in _as_list(_api(provider, action), "Xtream " + action):
+            cid = id_text(item.get("category_id"))
+            out.append({"category_id": cid,
+                        "category_name": text(item.get("category_name")) or ("Category %s" % cid if cid else UNCATEGORIZED)})
+        return out
+    return get
+
+
+get_vod_categories = _categories("get_vod_categories")
+get_series_categories = _categories("get_series_categories")
+
+
+def _category_ids(item):
+    """Every category an item is in: category_id, plus category_ids on panels that list several."""
+    ids = []
+    for value in [item.get("category_id")] + (item.get("category_ids") if isinstance(item.get("category_ids"), list) else []):
+        cid = id_text(value)
+        if cid and cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def _year(item):
+    for key in ("year", "releaseDate", "release_date", "releasedate"):
+        value = text(item.get(key))
+        if len(value) >= 4 and value[:4].isdigit() and value[:4] != "0000":
+            return value[:4]
+    return ""
+
+
+def _tmdb(item):
+    """The panel's TMDB id, ASCII digits only, canonical ("" when missing, 0 or junk).
+    Each candidate key is tried in order: a junk tmdb_id does not hide a good tmdb."""
+    for raw in (item.get("tmdb_id"), item.get("tmdb")):
+        if isinstance(raw, bool):
+            continue
+        value = text(raw).strip()
+        if not re.fullmatch(r"[0-9]+", value):
+            continue
+        value = value.lstrip("0")
+        if 0 < len(value) <= 19:
+            return value
+    return ""
+
+
+_EXT_RE = re.compile(r"[a-z0-9]{2,5}\Z")
+_ID_RE = re.compile(r"[A-Za-z0-9_-]+\Z")
+
+
+def _ext(value):
+    """A container extension the /vod/ route can address ([a-z0-9]{2,5}); anything else is mp4."""
+    v = text(value).lower()
+    return v if _EXT_RE.fullmatch(v) else "mp4"
+
+
+def _clean_id(sid):
+    """An item id the /vod/ route can address ([A-Za-z0-9_-]+); "" when the panel's id is not."""
+    return sid if sid and _ID_RE.fullmatch(sid) else ""
+
+
+def get_vod_streams(provider):
+    """Every movie: {"id", "name", "ext", "categories", "year", "tmdb", "logo", "added", "plot", "genre"}."""
+    out = []
+    for item in _as_list(_api(provider, "get_vod_streams", VOD_DEADLINE), "Xtream get_vod_streams"):
+        sid = _clean_id(id_text(item.get("stream_id")))
+        if not sid:
+            continue
+        out.append({"id": sid, "name": text(item.get("name")), "ext": _ext(item.get("container_extension")),
+                    "categories": _category_ids(item), "year": _year(item),
+                    "tmdb": _tmdb(item), "logo": text(item.get("stream_icon")),
+                    "added": to_int(item.get("added")), "plot": text(item.get("plot")),
+                    "genre": text(item.get("genre"))})
+    return out
+
+
+def get_series(provider):
+    """Every series: {"id", "name", "categories", "year", "tmdb", "logo", "modified", "plot", "genre", "backdrop",
+    "release"}."""
+    out = []
+    for item in _as_list(_api(provider, "get_series", VOD_DEADLINE), "Xtream get_series"):
+        sid = _clean_id(id_text(item.get("series_id")))
+        if not sid:
+            continue
+        backdrop = item.get("backdrop_path")
+        if isinstance(backdrop, list):
+            backdrop = backdrop[0] if backdrop else ""
+        out.append({"id": sid, "name": text(item.get("name")), "categories": _category_ids(item),
+                    "year": _year(item), "tmdb": _tmdb(item),
+                    "logo": text(item.get("cover")), "modified": to_int(item.get("last_modified")),
+                    "plot": text(item.get("plot")), "genre": text(item.get("genre")), "backdrop": text(backdrop),
+                    "release": text(item.get("releaseDate") or item.get("release_date"))})
+    return out
+
+
+def get_series_episodes(provider, series_id):
+    """One series' episodes: [{"id", "season", "episode", "title", "ext", "plot", "image", "air", "secs"}]. Panels answer the episodes as a dict
+    keyed by season, a list of seasons, or not at all for a series without any."""
+    data = _api(provider, "get_series_info", series_id=id_text(series_id))
+    _check_auth(data, "Xtream get_series_info")
+    if not isinstance(data, dict):
+        # An empty body is how some panels answer when they throttle: not "no episodes", so never cached as one.
+        raise ProviderError("Xtream get_series_info returned no series info")
+    episodes = data.get("episodes")
+    if isinstance(episodes, dict):
+        groups = list(episodes.items())
+    elif isinstance(episodes, list):
+        groups = [(None, group) for group in episodes]
+    else:
+        groups = []
+    out = []
+    for season_key, group in groups:
+        for ep in group if isinstance(group, list) else []:
+            if not isinstance(ep, dict) or not _clean_id(id_text(ep.get("id"))):
+                continue
+            season = to_int(ep.get("season"), to_int(season_key, 0))
+            if abs(season) > 10 ** 6:
+                season = 0
+            _epnum = to_int(ep.get("episode_num"))
+            if abs(_epnum) > 10 ** 6:
+                _epnum = 0
+            info = ep.get("info") if isinstance(ep.get("info"), dict) else {}
+            out.append({"id": _clean_id(id_text(ep.get("id"))), "season": season, "episode": _epnum,
+                        "title": text(ep.get("title")), "ext": _ext(ep.get("container_extension")),
+                        "plot": text(info.get("plot")), "image": text(info.get("movie_image")),
+                        "air": text(info.get("air_date") or info.get("releasedate")),
+                        "secs": to_int(info.get("duration_secs"))})
+    return out
+
+
+def vod_url(provider, line, kind, item_id, ext):
+    """{server}/movie/{username}/{password}/{id}.{ext} for a movie, /series/... for an episode."""
+    safe = "@:+!$&'()*,;=-._~"
+    return "%s/%s/%s/%s/%s.%s" % (
+        base_url(line_server(provider, line)), "series" if kind == "episode" else "movie",
+        quote(line.get("username") or "", safe=safe), quote(line.get("password") or "", safe=safe),
+        quote(id_text(item_id), safe=safe), quote(ext or "mp4", safe=safe))

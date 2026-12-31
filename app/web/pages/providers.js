@@ -1,9 +1,17 @@
 // Providers: Xtream or M3U sources, each with one or more lines (connection pools), test, refresh, group picker.
 import { api, ApiError } from "../api.js";
 import { $, $$, esc, icon, toast, toastError, openModal, confirmDialog, emptyState, skeletonCards, busy, switchHtml, checkHtml, signInBadge, fmtAgo, fmtInt, debounce } from "../ui.js";
-import { invalidate, normalizeGroups } from "../state.js";
+import { invalidate, loadConfig, normalizeGroups } from "../state.js";
 
-let root, providers = [], loadGen = 0, loadFailed = false, pageGen = 0;
+let root, providers = [], plexAvailable = false, loadGen = 0, loadFailed = false, pageGen = 0;
+
+// Plex exists only when coax runs with PLEX=1; without it, no text on this page mentions Plex.
+const plexPlace = () => (plexAvailable ? "Plex, " : "");
+function vodIntro() {
+  return `Choose which movie and series groups are available on the <b>On demand</b> page. Making a group available adds nothing by itself: on the On demand page you pick single titles from it for Channels DVR, ${plexPlace()}Jellyfin or Emby, or switch on Add all to add the whole group. Groups the provider adds later start unavailable. ${plexAvailable
+    ? "Titles play as the provider sends them; coax converts one only for a Plex app that cannot play it, and only with that switched on in Settings, Plex."
+    : "Titles play as the provider sends them; coax never transcodes them."}`;
+}
 
 let sub = null;   // the Limits page (#/providers/limits) while it is shown in place of the list
 
@@ -32,6 +40,7 @@ export function unmount() { sub?.unmount(); loadGen++; pageGen++; }   // a load/
 async function load() {
   const gen = ++loadGen;   // a load overtaken by a newer one (or by a move) never renders its older list
   try {
+    plexAvailable = (await loadConfig()).plex_available === true;
     const list = await api.listProviders();
     if (gen !== loadGen) return;
     providers = list; loadFailed = false;
@@ -144,6 +153,7 @@ function cardHtml(p) {
         <button class="btn btn-sm" data-act="refresh">${icon("refresh")}Refresh</button>
         <button class="btn btn-sm" data-act="groups">${icon("filter")}Groups</button>
         ${fc ? `<a class="btn btn-sm" href="#/providers/limits">${icon("gauge")}Limits</a>` : ""}
+        ${fc || p.type === "hdhomerun" ? "" : `<button class="btn btn-sm" data-act="vod">${icon("film")}On demand groups</button>`}
         <button class="btn btn-sm btn-ghost btn-icon" data-act="edit" aria-label="Edit ${esc(p.name)}">${icon("edit")}</button>
         <button class="btn btn-sm btn-ghost btn-icon btn-danger" data-act="delete" data-need="admin" aria-label="Delete ${esc(p.name)}">${icon("trash")}</button>
       </div>
@@ -192,6 +202,7 @@ async function onClick(e) {
     case "up": move(p, -1); break;
     case "down": move(p, 1); break;
     case "groups": groupsModal(p); break;
+    case "vod": vodModal(p); break;
     case "test":
       busy(a, async () => {
         try { showTest(await api.testProvider(p.id)); } catch (err) { toastError(`Test failed: ${p.name}`, err); }
@@ -211,7 +222,7 @@ async function onClick(e) {
       });
       break;
     case "delete": {
-      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams.", confirm: "Delete", danger: true });
+      const ok = await confirmDialog({ title: `Delete ${p.name}?`, message: "Its catalog cache is removed. Channels keep their other streams. Its movies and shows leave every place they were sent to (Channels DVR, " + plexPlace() + "Jellyfin, Emby), along with their watch history.", confirm: "Delete", danger: true });
       if (!ok) return;
       let r;
       try {
@@ -629,5 +640,107 @@ async function groupsModal(p) {
       m.close();
       await load();
     } catch (err) { toastError("Could not save groups", err); }
+  });
+}
+
+// ---------- Video on demand ----------
+// The provider's movie and series groups. Picked groups go to Channels DVR as Stream Files (Movies and TV Shows),
+// each labeled with its group; played straight from the provider through coax.
+async function vodModal(p) {
+  const m = openModal({
+    title: `On demand groups · ${p.name}`,
+    wide: true,
+    body: `<p class="muted small" style="margin-bottom:10px">${vodIntro()}</p>
+      <div class="tabs" role="tablist" id="vTabs"><button role="tab" data-kind="movies" aria-selected="true">Movies <span class="badge num" data-n="movies" style="display:none"></span></button><button role="tab" data-kind="series" aria-selected="false">Series <span class="badge num" data-n="series" style="display:none"></span></button></div>
+      <div class="row row-wrap" style="margin-bottom:12px">
+        <label class="search" style="flex:1;min-width:220px"><span class="sr-only">Search groups</span>${icon("search")}<input class="input" id="vQ" placeholder="Search groups"></label>
+        <button class="btn btn-sm" data-all>Select all</button><button class="btn btn-sm" data-none>Select none</button>
+        <span class="badge badge-accent num" id="vCount" style="display:none"></span></div>
+      <div class="group-list" id="vList">${Array.from({ length: 8 }, () => `<div class="group-item"><span class="skel" style="width:18px;height:18px"></span><span class="skel" style="flex:1"></span></div>`).join("")}</div>`,
+    foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>`,
+  });
+  const el = m.el;
+  let data = null, kind = "movies";
+  const sel = { movies: new Set(), series: new Set() };
+  const rows = () => (data && data[kind]) || [];
+  const filtered = () => { const q = $("#vQ", el).value.trim().toLowerCase(); return q ? rows().filter((g) => g.name.toLowerCase().includes(q)) : rows(); };
+  const counts = () => {
+    $("#vCount", el).textContent = `${sel[kind].size} of ${rows().length} selected`;
+    $("#vCount", el).style.display = "";
+    for (const k of ["movies", "series"]) {
+      const b = $(`[data-n="${k}"]`, el);
+      b.textContent = fmtInt(sel[k].size);
+      b.style.display = sel[k].size ? "" : "none";
+    }
+  };
+  const draw = () => {
+    const list = filtered();
+    counts();
+    $("#vList", el).innerHTML = list.length ? list.map((g) => `<div class="group-item vod-row"><label class="vod-pick">${checkHtml(sel[kind].has(g.name), `data-g="${esc(g.name)}"`)}<span class="gname">${esc(g.name)}</span></label><span class="gcount">${fmtInt(g.count)}</span></div>`).join("")
+      : `<div class="empty" style="padding:28px"><p>${rows().length ? "No groups match." : `This provider has no ${kind === "movies" ? "movie" : "series"} groups.`}</p></div>`;
+  };
+  const fill = (d) => {
+    data = d;
+    for (const k of ["movies", "series"]) {
+      sel[k] = new Set((d[k] || []).filter((g) => g.selected).map((g) => g.name));
+    }
+    draw();
+  };
+  try {
+    fill(await api.getVod(p.id));
+  } catch (err) {
+    // No Save without data (Dec 2026 review): the button was visible and enabled but unwired.
+    $("#vList", el).innerHTML = `<div class="empty" style="padding:28px">${icon("alert", 'style="width:28px;height:28px;color:var(--bad)"')}<p>${esc(err.message)}</p></div>`;
+    const save = $("[data-save]", el);
+    if (save) { save.disabled = true; save.textContent = "Save (unavailable)"; }
+    return;
+  }
+  $("#vTabs", el).onclick = (e) => {
+    const b = e.target.closest("[data-kind]");
+    if (!b) return;
+    kind = b.dataset.kind;
+    $$("#vTabs [role=tab]", el).forEach((t) => t.setAttribute("aria-selected", String(t === b)));
+    draw();
+  };
+  $("#vQ", el).addEventListener("input", debounce(draw, 80));
+  $("#vList", el).addEventListener("change", (e) => {
+    const { g } = e.target.dataset;
+    if (g == null) return;
+    e.target.checked ? sel[kind].add(g) : sel[kind].delete(g);
+    draw();
+  });
+  $("[data-all]", el).onclick = () => { filtered().forEach((g) => sel[kind].add(g.name)); draw(); };
+  $("[data-none]", el).onclick = () => { filtered().forEach((g) => sel[kind].delete(g.name)); draw(); };
+  $("[data-save]", el).onclick = (e) => busy(e.currentTarget, async () => {
+    try {
+      const picks = {};
+      for (const k of ["movies", "series"]) {
+        picks[k] = (data[k] || []).map((g) => g.name).filter((n) => sel[k].has(n));
+      }
+      // Groups made unavailable leave Channels DVR with everything chosen from them: say so first, with the
+      // server's exact count (a title another available group still carries stays).
+      const leaving = [];
+      for (const k of ["movies", "series"]) {
+        for (const g of data[k] || []) if (g.selected && !sel[k].has(g.name) && (g.add_all || g.picked)) leaving.push(g);
+      }
+      if (leaving.length) {
+        let l;
+        try { l = (await api.ondemandPreview({ provider: p.id, available: picks })).leaving; }
+        catch { l = null; }   // no count (the server is busy): still ask, without numbers
+        if (!l) {
+          const ok = await confirmDialog({ title: "Remove these titles?", message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes the titles chosen from ${leaving.length === 1 ? "it" : "them"} from every place they were sent to, along with their watch history.`, confirm: "Make unavailable", danger: true });
+          if (!ok) return;
+        } else if (l.titles) {
+          const parts = [];
+          if (l.movies) parts.push(`${fmtInt(l.movies)} movie${l.movies === 1 ? "" : "s"}`);
+          if (l.shows) parts.push(`${fmtInt(l.shows)} show${l.shows === 1 ? "" : "s"}${l.episodes ? ` (${fmtInt(l.episodes)} episodes)` : ""}`);
+          const ok = await confirmDialog({ title: `Remove ${fmtInt(l.titles)} title${l.titles === 1 ? "" : "s"} from Channels DVR?`, message: `Making ${leaving.length === 1 ? `"${leaving[0].name}"` : `these ${leaving.length} groups`} unavailable removes ${parts.join(" and ")} from Channels DVR, and their titles from ${plexPlace()}Jellyfin and Emby wherever they were sent, along with their watch history.`, confirm: "Make unavailable", danger: true });
+          if (!ok) return;
+        }
+      }
+      await api.setVod(p.id, picks);
+      toast("Groups saved", `${picks.movies.length} movie and ${picks.series.length} series group${picks.series.length === 1 ? "" : "s"} available. Choose titles on the On demand page.`, "ok");
+      m.close();
+    } catch (err) { toastError("Could not save", err); }
   });
 }

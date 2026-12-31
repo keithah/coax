@@ -747,6 +747,7 @@ class HubLiveEgressTest(unittest.TestCase):
 
         class Fake:
             _sessions = sessions
+            _slots = {}   # a real Hub always has it; _live_egress_locked also reports VOD holds' routes
             _lock = threading.Lock()
             live_egress = Hub.live_egress
             _live_egress_locked = Hub._live_egress_locked   # live_egress delegates to it
@@ -791,6 +792,23 @@ class HubLiveEgressTest(unittest.TestCase):
         from app.providers.net import NO_LIVE
         fn, hub = self.hub_with([self.session("p1", "127.0.0.1:1082")])
         self.assertIs(fn(hub, ""), NO_LIVE)
+
+    def test_a_vod_play_reports_its_pinned_route_without_a_live_session(self):
+        # Dec 2026 review: holds were invisible to live_egress, so a VOD play's reconnects could leave by a
+        # different exit than its first connection after a settings save. The hold pins its route at vod_hold.
+        from app.hub import VodHold
+        from app.providers.net import NO_LIVE
+        fn, hub = self.hub_with([])
+        hold = VodHold({"id": "p1", "name": "P1"}, {"id": "l1", "name": "L1"}, "VOD: a movie", lambda: None)
+        hold.egress_socks = "127.0.0.1:1083"
+        hub._slots[("p1", "l1")] = [hold]
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1083")
+        self.assertIs(fn(hub, "p9"), NO_LIVE)   # another provider is unaffected
+        probe = VodHold({"id": "p1", "name": "P1"}, {"id": "l2", "name": "L2"}, "egress probe", lambda: None)
+        probe.egress_socks = "127.0.0.1:9999"
+        hub._slots[("p1", "l2")] = [probe]
+        self.assertEqual(fn(hub, "p1"), "127.0.0.1:1083")   # the probe's own hold never speaks for the provider
+
 
 class NoiseTest(unittest.TestCase):
     """A single noisy round must not move a provider's path.
@@ -1240,7 +1258,7 @@ class TuneRouteTest(unittest.TestCase):
 
     def test_the_locked_lookup_does_not_deadlock(self):
         # The tuning path calls this while already holding `_lock`, which is a plain Lock. Routing that call
-        # through live_egress (which takes the lock again) hung the tune forever: the tests that tune a
+        # through live_egress (which takes the lock again) hung the tune forever: the vodproxy tests that tune a
         # stream never completed. This must return, not block.
         _, locked, hub = self._hub([self._session("p1", "127.0.0.1:1082")])
         started = time.monotonic()
@@ -2274,13 +2292,13 @@ class StreamProbeTest(unittest.TestCase):
         held = []
 
         class Hub:
-            def line_hold(self, pid, name, stop):
+            def vod_hold(self, pid, name, stop):
                 hold = type("Hold", (), {"line": provider["lines"][0], "stop": stop})()
                 held.append(hold)
-                threading.Timer(0.6, stop).start()     # a tune evicts the probe, as it would any held line
+                threading.Timer(0.6, stop).start()     # a tune evicts the probe, as it would a movie
                 return hold
 
-            def line_release(self, hold):
+            def vod_release(self, hold):
                 held.remove(hold)
 
         started = time.monotonic()
@@ -2306,15 +2324,15 @@ class StreamProbeTest(unittest.TestCase):
                     "lines": [{"id": "l1", "username": "u", "password": "p"}]}
         cfg = {"channels": [{"id": 1, "streams": [{"provider": "p2", "stream_id": "7"}]}]}
         released = []
-        hub = type("Hub", (), {"line_hold": lambda self, pid, name, stop: type("H", (), {"line": provider["lines"][0]})(),
-                               "line_release": lambda self, hold: released.append(hold)})()
+        hub = type("Hub", (), {"vod_hold": lambda self, pid, name, stop: type("H", (), {"line": provider["lines"][0]})(),
+                               "vod_release": lambda self, hold: released.append(hold)})()
         found = egressmod.probe_stream(hub, cfg, provider, None)
         self.assertIn("MPEG-TS", found["error"])
         self.assertEqual(found["host"], "localhost", "the host the redirect ended on")
         self.assertEqual(len(released), 1, "the line is given back")
 
     def test_no_free_line_means_no_sample(self):
-        hub = type("Hub", (), {"line_hold": lambda self, *a: None})()
+        hub = type("Hub", (), {"vod_hold": lambda self, *a: None})()
         provider = {"id": "p1", "lines": []}
         cfg = {"channels": [{"id": 1, "streams": [{"provider": "p1", "stream_id": "7"}]}]}
         self.assertIn("every line", egressmod.probe_stream(hub, cfg, provider, None)["error"])
@@ -2573,6 +2591,29 @@ class CodeRabbitRoundTwoTest(unittest.TestCase):
 
 class RevEngineRoundTest(unittest.TestCase):
     """Regression tests for RevEngine's review of fac8b66."""
+
+    def test_an_on_demand_read_uses_the_providers_route(self):
+        from app import vodproxy
+        from app.providers import net
+
+        seen = []
+
+        class Session:
+            def get(self, url, **kwargs):
+                seen.append(kwargs.get("proxies"))
+                resp = mock.Mock()
+                resp.status_code = 200
+                return resp
+
+        plays = vodproxy.Plays(None, lambda: {}, session=Session())
+        play = type("P", (), {"provider_id": "p1"})()
+        with mock.patch.object(net, "proxies_for", lambda pid: {"https": "socks5h://warp:1080"} if pid == "p1" else None):
+            plays._open(play, None, "http://panel.example/movie/u/p/1.mkv", None)
+        self.assertEqual(seen, [{"https": "socks5h://warp:1080"}])
+        seen.clear()
+        with mock.patch.object(net, "proxies_for", lambda pid: None):          # egress off: direct, as before
+            plays._open(play, None, "http://panel.example/movie/u/p/1.mkv", None)
+        self.assertEqual(seen, [None])
 
     def test_a_guide_download_uses_the_providers_route(self):
         from app.guide import xmltv

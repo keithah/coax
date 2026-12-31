@@ -1,25 +1,73 @@
-"""The Jellyfin connector for Live TV (app/livetv.py): sign-in (Quick Connect or an API key), API calls, the state file,
-and each lineup's tuner and guide.
+"""Video on demand in Jellyfin: the provider's movies and series as .strm files in a folder Jellyfin reads.
 
-coax only ever removes the tuner and guide it recorded for a lineup, in <data>/cache/jellyfin-state.json. Keys in that
-file that this module does not use are kept as they are.
+Jellyfin plays a ".strm" file (a text file holding one video address) as a regular library item, and it looks every
+title up itself (its own TMDB and TVDB access), so coax only writes the files and manages the libraries:
+
+  <folder>/Movies/<Title (Year)>/<Title (Year)>.strm, a 4K or Dolby Vision copy in <Title (Year)> [4K]/...
+  <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K.strm
+  <folder>/Movies/<Title (Year)>/<Title (Year)> - 4K Dolby Vision.strm
+  <folder>/TV Shows/<Show (Year)>/Season 01/<Show (Year)> - S01E02.strm
+
+Two folders, and two Jellyfin libraries (Movies and TV Shows), hold every title chosen for Jellyfin (by a group's Add
+all switch, or a hand-pick) of every provider. The HD, 4K and 4K Dolby Vision copies of a movie share one folder,
+each file named by its quality, which Jellyfin (and Emby) offer as versions of one title. A copy in another language
+than most of the provider's copies carry is a title of its own ("<Title (Year)> - FR"); a copy with no language tag
+is in that main language. A show is one copy: the HD one if there is one, else 4K, else Dolby
+Vision. Another provider's movie of the same name is one more version of it; its show of the same name is left out
+(the episode files would collide). Each file holds coax's own address (<Base URL>/vod/<provider>/<m|e>/<id>.<ext>), never the provider's: the
+login stays out of Jellyfin, and every play goes through coax, which holds a line slot for it (app/vodproxy.py).
+
+`folder` is where coax writes (mounted into coax); `jellyfin_folder` is the same folder as Jellyfin sees it, which is
+what its libraries point at. Libraries are made through Jellyfin's API with the API key from Settings (POST
+/Library/VirtualFolders), with chapter images and trickplay off: both make Jellyfin read every video through, and
+each read would hold a provider line for the length of the movie. coax only ever removes what it made: the folders and
+libraries it keeps in <data>/cache/jellyfin-state.json (Movies and TV Shows, and the folder and library per group that
+coax made before them, which go once the two are written), and only libraries whose every path is under
+jellyfin_folder (or is the path coax gave it). Inside its folders it removes only .strm files, and never one of a
+provider whose list of that kind is not read in this sync (switched off, or its movie or series list missing or
+empty); another provider never overwrites such a file. A jellyfin_folder that is empty or "/" is refused: every path
+on the server would count as inside it. A folder keeps the name it was given; when jellyfin_folder changes, its
+library moves to the new path and keeps its watch history.
+
+A sync runs on Save, Add all, Sync now, a provider refresh and when a provider's movie and series list changes, in
+its own thread. Episode lists are read the way the Channels DVR sync reads them (app/providers/vod.py episodes_for,
+the same cache): a budget of calls per sync, and none while the Channels DVR sync of that provider is reading, so the
+panel never gets two readers at once. After changes, Jellyfin is asked to scan (POST /Library/Refresh), at most every
+few minutes.
 """
 
-import json
+import collections
+import itertools
 import logging
+import math
 import os
+import posixpath
+import re
 import threading
 import time
 import uuid
 
+from app import vod as vodlib
+
 log = logging.getLogger("coax.jellyfin")
 
+TICK_SECONDS = 60
+REFRESH_EVERY = 300          # seconds between library scans asked of Jellyfin, at least
+EPISODE_BUDGET = 900         # seconds of get_series_info calls per sync; the next sync carries on
+BATCH_SERIES = 300           # episode lists read before the files are written...
+BATCH_SECONDS = 300          # ...or after this long
+CONTINUE_AFTER = 900         # a sync that ran out of time (or waited for the Channels DVR sync) carries on this soon
+DAILY = 86400                # a full sync at least this often: new episodes of shows already there
 STATUS_SECONDS = 30          # how long a reachability answer is reused by the status line
 TIMEOUT = 30
+LIBRARY_TIMEOUT = 120        # making a library starts its first scan, which Jellyfin may do before it answers
 QC_SECONDS = 600             # a Quick Connect code is polled at most this long
-LIBRARY_TIMEOUT = 120        # a tuner or guide save may scan before it answers
 GUIDE_POLL_TRIES = 12        # live TV: polls for programmes after saving a tuner/guide (the refresh queues async)
 GUIDE_POLL_DELAY = 1.0       # seconds between those polls (tests set 0)
+CHECK_FILE = "coax-check.txt"
+COAX_STRM = re.compile(r"(\S+)/vod/[A-Za-z0-9_-]{1,64}/[me]/[^/\s]+\.[^/\s]+")   # what coax writes in a .strm file
+
+
 class JellyfinError(Exception):
     """Jellyfin (or Emby) could not be reached or refused a call; the message is meant for the Status line.
     `status` is the HTTP status of a refusal (None when the server was not reached)."""
@@ -29,41 +77,276 @@ class JellyfinError(Exception):
         self.status = status
 
 
+KIND_NAMES = {"movies": "Movies", "series": "TV Shows"}   # the folder and library of each kind
+VERSION_LABELS = {"hd": "1080p", "4k": "4K", "dv": "4K Dolby Vision"}   # a movie's version name, by its copy tier
+TIER_ORDER = ("hd", "4k", "dv")   # a show is the first tier there is
+
+
+def library_names(planned):
+    """The library name of each planned folder ({folder: name}): Movies or TV Shows."""
+    return {folder: KIND_NAMES[entry[1]] for folder, entry in planned.items()}
+
+
+def _main_language(items):
+    """The language most of the provider's copies carry ("" for none), from its whole list so that picking titles
+    never renames another: it and "" get no suffix in a title's name."""
+    from app.providers import vod as vodcat
+    counts = collections.Counter(vodcat.copy_language(item) for item in items if isinstance(item, dict))
+    return counts.most_common(1)[0][0] if counts else ""
+
+
+def _title_name(item, main, year=""):
+    """"<Title (Year)>", with " - <LANG>" for a copy in another language than `main` (a title of its own). A
+    language tag in front of the name ("FR: ") goes, as the "4K:" tags do."""
+    from app.providers import vod as vodcat
+    raw = str(item.get("name") or "")
+    language = vodcat.copy_language(item)
+    tag = vodcat._LANG.match(raw)
+    if language and tag and tag.group(1).lower() == language and tag.group(1).isupper():
+        raw = raw[tag.end():]
+    title, year = vodcat.title_year(raw, year)
+    name = "%s (%s)" % (title, year) if year else title
+    return vodlib.safe_name("%s - %s" % (name, language.upper()) if language not in ("", main) else name)
+
+
+def _show_name(show, main):
+    return _title_name(show, main, show.get("year") or str(vodlib._year(show.get("release")) or ""))
+
+
+def owner(content):
+    """The provider id a .strm file plays from: "p1" from "<base>/vod/p1/m/123.mkv". The COAX_STRM shape is
+    required (Dec 2026 review): a user's own .strm whose URL merely contains a segment equal to a provider id
+    was treated as that provider's file (kept forever, forcing version renames on its same-named movies). The
+    base is deliberately NOT compared (RevEngine review): after a Base URL change every existing .strm still
+    carries the old base, and attribution must survive that or the keep-guard would delete protected files."""
+    match = COAX_STRM.fullmatch((content or "").strip())
+    if not match:
+        return ""
+    parts = match.group(0).split("/")
+    return parts[-3] if len(parts) >= 3 else ""
+
+
+def _chosen_groups(provider, vod, dest="jellyfin"):
+    """(provider id, kind, group) of every group still chosen for Jellyfin (or Emby, `dest`): its Add all is on, or
+    a title picked for it is in it."""
+    pid = provider["id"]
+    out = set()
+    for kind, groups in zip(("movies", "series"), vodlib.server_all(provider, dest)):
+        out.update((pid, kind, group) for group in groups)
+    available = dict(zip(("movies", "series"), vodlib.selected(provider)))
+    for kind, ids in zip(("movies", "series"), vodlib.server_picks(provider, dest)):
+        ids = set(ids)
+        for title in vod.get(kind) or []:
+            if str(title.get("id")) in ids:
+                out.update((pid, kind, group) for group in title.get("groups") or [] if group in available[kind])
+    return out
+
+
+def plan(provider, vod, episodes, base, dest="jellyfin"):
+    """Every file Jellyfin (or Emby, `dest`) should have for one provider: {kind: {"files": {path inside the kind's
+    folder: content}, "titles": n, "waiting": shows whose episodes are not read yet}}, kind "movies" or "series"."""
+    from app.providers import vod as vodcat
+    pid = provider["id"]
+    avail_m, avail_s = (set(g) for g in vodlib.selected(provider))
+    all_m, all_s = vodlib.server_all(provider, dest)
+    pick_m, pick_s = vodlib.server_picks(provider, dest)
+    out = {}
+
+    def chosen(item, avail, everything, picked):
+        """An Add all group carries a title; a hand-pick needs an available group that lists it."""
+        groups = item.get("groups") or []
+        return bool(everything.intersection(groups) or (picked and avail.intersection(groups)))
+
+    def bucket(kind):
+        return out.setdefault(kind, {"files": {}, "titles": 0, "waiting": 0})
+
+    movies = [m for m in vod.get("movies") or []
+              if m.get("id") is not None and chosen(m, avail_m, all_m, str(m["id"]) in pick_m)]
+    main = _main_language(vod.get("movies") or [])
+    titles, paths = set(), set()
+    for movie in movies:
+        b = bucket("movies")
+        name = _title_name(movie, main, movie.get("year"))
+        label = VERSION_LABELS[vodcat.copy_tier(movie)]
+        if label != VERSION_LABELS["hd"]:
+            name = "%s [%s]" % (name, label)   # a 4K or Dolby Vision copy is a title of its own
+        if name.lower() not in titles:
+            titles.add(name.lower())
+            b["titles"] += 1
+        # A second copy of the same title and tier (another provider) is a version of it, numbered.
+        for n in range(1, 10000):
+            rel = "%s/%s.strm" % (name, name) if n == 1 else "%s/%s - %d.strm" % (name, name, n)
+            if rel.lower() not in paths:
+                break
+        paths.add(rel.lower())
+        b["files"][rel] = "%s/vod/%s/m/%s.%s\n" % (base, pid, movie["id"], movie.get("ext") or "mp4")
+
+    series = [s for s in vod.get("series") or []
+              if s.get("id") is not None and chosen(s, avail_s, all_s, str(s["id"]) in pick_s)]
+    main = _main_language(vod.get("series") or [])
+    shows = {}   # lower-case show name -> (rank, name, show): the first tier there is, a hand-pick ahead of another
+    for show in series:   # copy of that tier
+        rank = (0, str(show["id"]) not in pick_s)
+        name = _show_name(show, main)
+        tier = vodcat.copy_tier(show)
+        if tier != "hd":
+            name = "%s [%s]" % (name, VERSION_LABELS[tier])   # a 4K or Dolby Vision copy is a show of its own
+        if name.lower() not in shows or rank < shows[name.lower()][0]:
+            shows[name.lower()] = (rank, name, show)
+    for _rank, name, show in shows.values():
+        b = bucket("series")
+        eps, seen = {}, set()
+        for ep in sorted((e for e in (episodes.get(show["id"]) or []) if isinstance(e, dict)),
+                         key=lambda e: (_num(e.get("season")), _num(e.get("episode")))):
+            if isinstance(ep.get("season"), bool) or isinstance(ep.get("episode"), bool):
+                continue
+            try:
+                season, number = int(ep.get("season") or 0), int(ep.get("episode") or 0)
+            except (TypeError, ValueError, OverflowError):
+                try:
+                    season, number = int(float(ep.get("season"))), int(float(ep.get("episode")))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+            if number <= 0 or abs(season) > 10 ** 6 or abs(number) > 10 ** 6 \
+                    or (season, number) in seen or ep.get("id") is None:
+                continue
+            seen.add((season, number))
+            eps["%s/Season %02d/%s - S%02dE%02d.strm" % (name, season, name, season, number)] = \
+                "%s/vod/%s/e/%s.%s\n" % (base, pid, ep["id"], ep.get("ext") or "mp4")
+        if not eps:
+            b["waiting"] += 1
+            continue
+        b["titles"] += 1
+        b["files"].update(eps)
+    return out
+
+
+def _version_path(rel, pid, taken, held):
+    """The path of another provider's copy of a movie: "<rel> - <provider id>.strm", numbered when a file already has
+    that name (a provider id can read like a copy's number), whatever the file system's case."""
+    stem = rel[:-len(".strm")]
+    for n in itertools.count(1):
+        path = "%s - %s%s.strm" % (stem, pid, "" if n == 1 else " %d" % n)
+        if path.lower() not in taken and held.get(path.lower(), pid) == pid:
+            return path
+
+
+def merge(plans, kept=None):
+    """Every provider's plan ({provider id: plan()}, in provider order) as one folder per kind: {kind: {"files",
+    "titles", "waiting"}}. Another provider's movie of the same name is one more version of it ("<Title (Year)> -
+    <provider id>.strm"); its show of the same name is left out (the episode files would collide). `kept` ({kind:
+    {lower-case path: provider id}}) lists the files of providers not read in this sync: they stay as they are, so a
+    movie that would land on one is a version beside it, and a show they hold files of is theirs."""
+    kept = kept or {}
+    held_shows = {rel.split("/", 1)[0]: who for rel, who in (kept.get("series") or {}).items()}
+    out = {}
+    for pid, planned in plans.items():
+        for kind, b in planned.items():
+            m = out.setdefault(kind, {"files": {}, "titles": 0, "waiting": 0, "owners": {}, "taken": set()})
+            m["waiting"] += b["waiting"]
+            held = kept.get(kind) or {}
+            for rel, content in b["files"].items():
+                top = rel.split("/", 1)[0].lower()
+                theirs = m["owners"].setdefault(top, pid) != pid
+                if kind == "series":
+                    if theirs or held_shows.get(top, pid) != pid:
+                        continue
+                elif theirs or rel.lower() in m["taken"] or held.get(rel.lower(), pid) != pid:
+                    rel = _version_path(rel, pid, m["taken"], held)   # " - <label>": a version of it
+                m["taken"].add(rel.lower())
+                m["files"][rel] = content
+    for m in out.values():
+        m["titles"] = len({rel.split("/", 1)[0].lower() for rel in m["files"]})
+        m.pop("owners")
+        m.pop("taken")
+    return out
+
+
+def wanted_shows(provider, vod, dest="jellyfin"):
+    """The provider's series that go to Jellyfin (or Emby, `dest`), hand-picks first, then newest (the panel's
+    last_modified)."""
+    avail = set(vodlib.selected(provider)[1])
+    all_s = vodlib.server_all(provider, dest)[1]
+    pick_s = vodlib.server_picks(provider, dest)[1]
+    shows = [s for s in vod.get("series") or [] if s.get("id") is not None and
+             (all_s.intersection(s.get("groups") or []) or
+              (str(s["id"]) in pick_s and avail.intersection(s.get("groups") or [])))]
+    return sorted(shows, key=lambda s: (str(s["id"]) not in pick_s, -_num(s.get("modified"))))
+
+
+def _inside(root, path):
+    """True when path is root itself or below it (both as given, after normalizing; never through '..')."""
+    root, path = os.path.normpath(root), os.path.normpath(path)
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
 class Jellyfin:
-    """The same class serves Emby (app/emby.py), whose API coax uses is Jellyfin's: DEST names the config block and the
-    state file."""
+    """Writes the .strm files, keeps the Movies and TV Shows libraries, asks Jellyfin to scan. The same class serves
+    Emby (app/emby.py), whose API coax uses is Jellyfin's: DEST names the config block, the destination of the
+    On demand choices ("<dest>_all", "<dest>_picks") and the state file."""
 
     DEST = "jellyfin"
     LABEL = "Jellyfin"
+    FOLDER_ENV = "JELLYFIN_FOLDER"
     NO_KEY = "Connect to Jellyfin in Settings (or set its URL and an API key)."
     REFUSED = ("Jellyfin refused the sign-in or API key (%s); Connect again, or make a key in Jellyfin's Dashboard, "
                "API Keys")
 
-    def __init__(self, store, data_dir):
+    def __init__(self, store, data_dir, busy=None):
         self.store = store
         self.log = logging.getLogger("coax." + self.DEST)
+        self.server_folder = self.DEST + "_folder"   # the folder as the server sees it (a config key)
         self.state_path = os.path.join(data_dir, "cache", "%s-state.json" % self.DEST)
-        self._lock = threading.Lock()              # one change to the server at a time
+        self.busy = busy or (lambda pid: False)   # True while the Channels DVR sync reads that provider's episodes
+        self._lock = threading.Lock()              # one sync at a time
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._wanted = False
+        self._thread = None
+        self._stamps = {}                          # provider id -> its movie and series list's (mtime, size)
         self._reach = (0.0, None, None)            # (when, (url, key), answer) for the status line
-        self._local = threading.local()            # a session per thread
+        self._local = threading.local()            # a session per thread: the sync thread and status requests
         self._qc = {}                              # Quick Connect id -> {"url", "secret", "code", "started"}
         self._lock_qc = threading.Lock()
+        self.running = ""
         self.state = self._load()
 
     # -- state ------------------------------------------------------------------------------------------------------
     def _load(self):
-        try:
-            with open(self.state_path, encoding="utf-8") as handle:
-                data = json.load(handle)
-        except FileNotFoundError:
-            data = None
-        except (OSError, ValueError) as exc:
-            self.log.warning("cannot read %s: %s", os.path.basename(self.state_path), exc)
-            data = None
+        from app.providers import vod as vodcat
+        data = vodcat._load_json(self.state_path)
         data = data if isinstance(data, dict) else {}
-        # Inner values are read as dicts: drop anything else. Every other key is kept as it is.
-        live = data.get("livetv")
-        data["livetv"] = {k: v for k, v in live.items() if isinstance(v, dict)} if isinstance(live, dict) else {}
+        for key in ("folders", "libraries", "livetv"):
+            if not isinstance(data.get(key), dict):
+                data[key] = {}
+            else:
+                # Inner values are read as dicts by status/sync: drop anything else.
+                data[key] = {k: v for k, v in data[key].items() if isinstance(v, dict)}
+        for key in ("last_sync", "last_try", "continue_at", "last_refresh"):
+            v = data.get(key)
+            # Finite bounded timestamps only (range-checked before any float conversion):
+            # a corrupt state file must not raise in _due()/status() on every tick.
+            data[key] = v if isinstance(v, (int, float)) and not isinstance(v, bool) \
+                and 0 <= v <= 4102444800 else 0
+        # Inner fields are read as hashable names / summable counts by _names()/status():
+        # coerce wrong shapes away (provider/kind/group names str-or-None, counts numeric).
+        for entry in data["folders"].values():
+            for k in ("provider", "kind", "group"):
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else None
+            for k in ("files", "titles", "waiting"):
+                if k in entry:
+                    entry[k] = _num(entry[k])
+        for entry in data["libraries"].values():
+            for k in ("folder", "path", "kind", "provider", "group"):
+                if k in entry:
+                    entry[k] = entry[k].strip() if isinstance(entry[k], str) else ""
+        if isinstance(data.get("error"), str):
+            data["error"] = data["error"].strip()
+        elif "error" in data:
+            data["error"] = ""
+        if "refresh_due" in data:
+            data["refresh_due"] = data["refresh_due"] is True
         if not isinstance(data.get("device_id"), str):
             data["device_id"] = ""   # empty regenerates on next use; a list/dict would corrupt the auth header
         else:
@@ -80,6 +363,9 @@ class Jellyfin:
                         if isinstance(vals, list) else []
             if "shadowed" in entry:
                 entry["shadowed"] = entry["shadowed"] is True
+        for key in ("files", "series_left"):
+            if key in data:
+                data[key] = _num(data[key])
         return data
 
     def _save(self):
@@ -124,8 +410,22 @@ class Jellyfin:
         except ValueError:
             return None
 
+    def _libraries(self, settings):
+        """Jellyfin's libraries: {name: {"paths": [...], "type": collection type}}."""
+        out = {}
+        answer = self._call(settings, "GET", "/Library/VirtualFolders") or []
+        if isinstance(answer, dict):
+            answer = answer.get("Items") or []   # the paged form ({"Items": [...]}) some versions answer with
+        for item in answer:
+            if isinstance(item, dict) and item.get("Name"):
+                out[item["Name"]] = {"paths": [str(p) for p in item.get("Locations") or []],
+                                     "type": item.get("CollectionType") or "",
+                                     "id": str(item.get("ItemId") or item.get("Id") or ""),   # Emby: id and Guid
+                                     "guid": str(item.get("Guid") or "")}
+        return out
+
     # -- Live TV (per-lineup tuner + XMLTV guide) -------------------------------------------------------------------
-    # The connector the live syncer (app/livetv.py) drives. Ownership discipline: the
+    # The connector the live syncer (app/livetv.py) drives. Same ownership discipline as the VOD libraries: the
     # server-issued tuner/guide Ids are recorded (lineup block + state["livetv"]) the moment they are known, and
     # nothing is ever deleted that coax did not record. Emby overrides only the _live_* hooks (app/emby.py).
 
@@ -590,8 +890,9 @@ class Jellyfin:
 
     def live_status(self, lineup_id):
         """What the server has for this lineup. Never raises for server problems (mirrors channels_dvr.status)."""
-        # Read the live records without taking self._lock: a provision holds that lock while the server refreshes its
-        # guide, and a status request must not wait for it (or time out in the browser).
+        # Read the live records without taking self._lock: the VOD sync holds that lock across
+        # provider episode fetches, and a status request must not wait for VOD work (or time
+        # out in the browser) when the live record itself is a cheap snapshot.
         cfg = self.store.get()
         settings = cfg.get(self.DEST) or {}
         entry = dict((self.state.get("livetv") or {}).get(lineup_id) or {})
@@ -636,7 +937,7 @@ class Jellyfin:
             if p.get("EnableAllTuners") or (tuner_id and tuner_id in (p.get("EnabledTuners") or [])):
                 out["shadowed"] = True
         if lineup_id in (self.state.get("livetv") or {}):     # persist, so the syncer's summary() can read it without HTTP
-            # Never wait on a provision for this best-effort write: if the lock is busy this
+            # Never wait on the VOD sync for this best-effort write: if the lock is busy this
             # poll skips the save and the next poll persists the flag.
             if self._lock.acquire(blocking=False):
                 try:
@@ -648,6 +949,542 @@ class Jellyfin:
                 finally:
                     self._lock.release()
         return out
+
+    def _library_options(self, path):
+        return {"PathInfos": [{"Path": path}], "EnableRealtimeMonitor": False, "SaveLocalMetadata": False,
+                # Chapter images and trickplay read the whole video: each would hold a provider line for hours.
+                "EnableChapterImageExtraction": False, "ExtractChapterImagesDuringLibraryScan": False,
+                "EnableTrickplayImageExtraction": False, "ExtractTrickplayImagesDuringLibraryScan": False}
+
+    def _add_library(self, settings, name, kind, path):
+        options = self._library_options(path)
+        self._call(settings, "POST", "/Library/VirtualFolders",
+                   params={"name": name, "collectionType": "movies" if kind == "movies" else "tvshows",
+                           "refreshLibrary": "true", "paths": path},
+                   body={"LibraryOptions": options}, timeout=LIBRARY_TIMEOUT)
+
+    def _rename_library(self, settings, name, new_name):
+        self._call(settings, "POST", "/Library/VirtualFolders/Name",
+                   params={"name": name, "newName": new_name, "refreshLibrary": "false"}, timeout=LIBRARY_TIMEOUT)
+
+    def _add_library_path(self, settings, name, path):
+        self._call(settings, "POST", "/Library/VirtualFolders/Paths", params={"refreshLibrary": "false"},
+                   body={"Name": name, "Path": path, "PathInfo": {"Path": path}}, timeout=LIBRARY_TIMEOUT)
+
+    def _remove_library_path(self, settings, name, path):
+        self._call(settings, "DELETE", "/Library/VirtualFolders/Paths",
+                   params={"name": name, "path": path, "refreshLibrary": "false"}, timeout=LIBRARY_TIMEOUT)
+
+    @staticmethod
+    def _candidates(wanted, kind, limit=100):
+        """Library names to try, in order: its own name (Movies, TV Shows), then with "coax"."""
+        yield wanted
+        for n in range(1, limit - 1):
+            yield vodlib.safe_name("%s (coax%s)" % (wanted, "" if n == 1 else " %d" % n))
+
+    def _remove_library(self, settings, name):
+        self._call(settings, "DELETE", "/Library/VirtualFolders", params={"name": name, "refreshLibrary": "false"},
+                   timeout=LIBRARY_TIMEOUT)
+
+    # -- files ------------------------------------------------------------------------------------------------------
+    def _existing(self, folder):
+        out = {}
+        for here, _dirs, names in os.walk(folder):
+            for name in names:
+                if name.endswith(".strm"):
+                    full = os.path.join(here, name)
+                    out[os.path.relpath(full, folder).replace(os.sep, "/")] = full
+        return out
+
+    @staticmethod
+    def _prune_dirs(folder):
+        """Remove the empty folders under folder, and folder itself when it is empty."""
+        for here in sorted((w[0] for w in os.walk(folder)), key=len, reverse=True):
+            try:
+                if not os.listdir(here):
+                    os.rmdir(here)
+            except OSError:
+                pass
+
+    def _write_folder(self, folder, files, kept=()):
+        """Make one folder hold exactly these .strm files (other files are left alone, and so are the .strm files in
+        `kept`, by lower-case path). Returns (written, deleted)."""
+        existing = self._existing(folder) if os.path.isdir(folder) else {}
+        written = deleted = 0
+        for rel, content in files.items():
+            # A surrogate in a title/id/base must not abort the whole pass (vod._write_one mirror).
+            rel = re.sub("[\ud800-\udfff]", "", rel)
+            content = re.sub("[\ud800-\udfff]", "", content)
+            full = os.path.join(folder, *rel.split("/"))
+            if rel in existing:
+                try:
+                    with open(full, encoding="utf-8") as handle:
+                        if handle.read() == content:
+                            continue
+                except OSError:
+                    pass
+            vodlib._makedirs(os.path.dirname(full))
+            tmp = full + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(content)
+            try:
+                os.chmod(tmp, 0o666)
+            except OSError:
+                pass
+            os.replace(tmp, full)
+            written += 1
+        for rel, full in existing.items():
+            if rel not in files:
+                if rel.lower() in kept:
+                    continue
+                try:
+                    os.unlink(full)
+                    deleted += 1
+                except OSError as exc:
+                    self.log.warning(self.LABEL + ": could not remove %s: %s", rel, exc)
+        if deleted:
+            self._prune_dirs(folder)
+        return written, deleted
+
+    @staticmethod
+    def _owner_of(full):
+        """The provider id a .strm file plays from, or "" when it cannot be read."""
+        try:
+            with open(full, encoding="utf-8") as handle:
+                return owner(handle.read(4096))
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    def _kept_files(self, folder, protect):
+        """The .strm files in folder of the providers in `protect`: {lower-case path: provider id}."""
+        owners = ((rel, self._owner_of(full)) for rel, full in self._existing(folder).items())
+        return {rel.lower(): who for rel, who in owners if who in protect}
+
+    @staticmethod
+    def _coax_base(full):
+        """The Base URL in a .strm file coax wrote ("<base>/vod/<provider>/<m|e>/<id>.<ext>"), None in any other."""
+        try:
+            with open(full, encoding="utf-8") as handle:
+                match = COAX_STRM.fullmatch(handle.read(4096).strip())
+        except (OSError, UnicodeDecodeError):
+            return None
+        return match.group(1) if match else None
+
+    def _drop_folder(self, folder, only=None):
+        """A folder that is no longer wanted: its .strm files (those `only` accepts) and the folders they leave empty
+        go."""
+        deleted = 0
+        if os.path.isdir(folder):
+            for full in self._existing(folder).values():
+                if only and not only(full):
+                    continue
+                try:
+                    os.unlink(full)
+                    deleted += 1
+                except OSError as exc:
+                    self.log.warning(self.LABEL + ": could not remove %s: %s", full, exc)
+            self._prune_dirs(folder)
+        return deleted
+
+    # -- sync -------------------------------------------------------------------------------------------------------
+    def sync(self):
+        """Bring the folder and the libraries up to date. Never raises."""
+        with self._lock:
+            started = time.time()
+            try:
+                self._sync()
+                self.state.update(error="", last_sync=started)
+            except Exception as exc:  # noqa: BLE001 - a Jellyfin sync must never take coax down
+                message = str(exc)
+                self.log.warning(self.LABEL + " sync failed: %s", message)
+                self.state.update(error=message, last_try=started)
+            finally:
+                self.running = ""
+                try:
+                    self._save()
+                except OSError as exc:
+                    self.log.warning(self.LABEL + ": could not save its state: %s", exc)
+
+    def _sync(self):
+        from app.providers import vod as vodcat
+        cfg = self.store.get()
+        settings = cfg.get(self.DEST) or {}
+        if not settings.get("enabled"):
+            return   # switched off is a pause: the files and libraries stay as they are
+        base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+        if not base:
+            raise JellyfinError("set coax's Base URL in Settings first: the .strm files point at it")
+        root = settings.get("folder") or ""
+        if not os.path.isdir(root):
+            raise JellyfinError("the %s folder %s is not mounted into coax (%s in the compose .env)"
+                                % (self.LABEL, root, self.FOLDER_ENV))
+        if not os.access(root, os.W_OK | os.X_OK):
+            raise JellyfinError("coax cannot write to the %s folder %s (uid 1000 needs write access)"
+                                % (self.LABEL, root))
+        self._server_root(settings)
+        self.state.pop("continue_at", None)
+        self.state.pop("series_left", None)
+        providers = cfg.get("providers") or []
+        paused = {p["id"] for p in providers if p.get("enabled", True) is False}
+        unread = set()   # providers whose catalog cannot be read now: their files stay as they are
+        empty = {kind: set() for kind in KIND_NAMES}   # providers with one list empty or missing: that kind's stay
+        still_on = set()   # kinds still chosen for Jellyfin: by an Add all or a hand-pick
+        names = self._names()
+        planned = {}   # folder name -> (None, kind, None, files)
+        plans = {}     # provider id -> plan(), of the providers read in this sync
+        pids = {p["id"] for p in providers}
+        spent, left = 0.0, 0
+        for provider in providers:
+            pid = provider["id"]
+            if pid in paused:
+                continue
+            self._stamps[pid] = self._stamp(pid)
+            vod = vodcat.load(pid) or {}
+            still_on.update(entry[1] for entry in _chosen_groups(provider, vod, self.DEST))
+            if not (vod.get("movies") or vod.get("series")):
+                # A missing or empty catalog never removes anything (Jellyfin would lose the watch history).
+                unread.add(pid)
+                continue
+            for kind in KIND_NAMES:
+                if not vod.get(kind):
+                    empty[kind].add(pid)
+            shows = wanted_shows(provider, vod, self.DEST)
+            info = {}
+            episodes = vodcat.episodes_for(provider, shows, fetch=False, info=info) if shows else {}
+            behind = info.get("left") or 0   # shows whose episode list is not read (or is out of date)
+            self._publish(root, base, names, provider, vod, episodes, planned, plans, pids, empty)
+            # Then those episode lists, in batches, each written as soon as it is read. Never while the Channels
+            # DVR sync is reading this provider's: the panel gets one reader at a time.
+            while behind and spent < EPISODE_BUDGET and not self._stop.is_set() and not self.busy(pid) \
+                    and (self.store.get().get(self.DEST) or {}).get("enabled"):   # switched off: stop reading
+                started = time.monotonic()
+                self.running = "reading episodes for %s (%s)" % (self.LABEL, provider.get("name") or pid)
+                info = {}
+                episodes = vodcat.episodes_for(provider, shows, max_fetch=BATCH_SERIES, info=info,
+                                               deadline=started + min(BATCH_SECONDS, EPISODE_BUDGET - spent))
+                spent += time.monotonic() - started
+                behind = info.get("left") or 0
+                if info.get("fetched"):
+                    self._publish(root, base, names, provider, vod, episodes, planned, plans, pids, empty, ("series",))
+                if info.get("throttled") or not info.get("fetched"):
+                    break
+            left += behind
+        # A Movies or TV Shows folder with nothing to write right now stays while something is still chosen for it
+        # (its episode lists not read, the panel briefly empty) or while it may hold files of a provider not read in
+        # this sync: removing its library would lose Jellyfin's watch history. A group folder coax made before the
+        # two stays only while its provider is switched off or its list of that kind unread (its titles are not in
+        # the two yet). Every other folder coax made and no longer plans goes, with its library.
+        keep = set()
+        for name, entry in self.state["folders"].items():
+            if name in planned:
+                continue
+            not_read = paused | unread | empty.get(entry.get("kind"), set())
+            if entry.get("group") is not None:   # a group folder from before Movies and TV Shows
+                if entry.get("provider") in not_read:
+                    keep.add(name)
+            elif entry.get("kind") in still_on or not_read:
+                keep.add(name)
+        self._finish(settings, root, planned, keep, library_names(planned))
+        self.state["files"] = sum(entry.get("files") or 0 for entry in self.state["folders"].values())
+        if left:
+            self.state.update(continue_at=time.time() + CONTINUE_AFTER, series_left=left)
+            self.log.info(self.LABEL + ": %d series still to read; the next batch in %d minutes", left, CONTINUE_AFTER // 60)
+        self._refresh_if_due(settings)
+
+    def _names(self):
+        """The folder name each (provider id, kind, group) was given, as recorded: Movies and TV Shows are (None,
+        kind, None), and keep their folder (and so their library) for good."""
+        names = {}
+        for name, entry in sorted(self.state["folders"].items()):
+            names.setdefault((entry.get("provider"), entry.get("kind"), entry.get("group")), name)
+        return names
+
+    def _name(self, root, names, kind):
+        """The Movies or TV Shows folder: its recorded name, else a new one that no folder or library coax keeps has
+        (case aside) and that is not a folder of someone else's in coax's folder already."""
+        key = (None, kind, None)
+        if key not in names:
+            used = {n.lower() for n in names.values()} | {n.lower() for n in self.state["folders"]} | \
+                {str(e.get("folder") or "").lower() for e in self.state["libraries"].values()}
+            used |= {n.lower() for n in os.listdir(root)}   # someone else's folder, whatever the file system's case
+            extras = itertools.chain(("", " (coax)"), (" (coax %d)" % n for n in itertools.count(2)))
+            names[key] = next(c for c in (vodlib.safe_name(KIND_NAMES[kind] + extra) for extra in extras)
+                              if c.lower() not in used)
+        return names[key]
+
+    def _publish(self, root, base, names, provider, vod, episodes, planned, plans, pids, empty,
+                 kinds=("movies", "series")):
+        """Write the Movies and TV Shows folders (those in `kinds`) as known now, with this provider's plan. Files of
+        a configured provider not planned yet in this sync (switched off, its catalog unread, or still to come), or
+        with that kind's list empty, stay and are never overwritten."""
+        pid = provider["id"]
+        self.running = "writing files for %s (%s)" % (self.LABEL, provider.get("name") or pid)
+        plans[pid] = plan(provider, vod, episodes, base, self.DEST)
+        kept = {}
+        for kind in kinds:
+            protect = (pids - set(plans)) | empty[kind]
+            if protect and (None, kind, None) in names:
+                kept[kind] = self._kept_files(os.path.join(root, names[(None, kind, None)]), protect)
+        merged = merge(plans, kept)
+        written = deleted = 0
+        for kind in kinds:
+            b = merged.get(kind)
+            if not b or not b["files"]:
+                continue   # nothing to write now: _sync keeps the folder while something is still chosen for it
+            name = self._name(root, names, kind)
+            folder = os.path.join(root, name)
+            if not _inside(root, folder) or \
+                    os.path.normpath(folder) == os.path.normpath(root):
+                continue
+            # Recorded before writing: a crash halfway still leaves a folder coax knows is its own.
+            entry = self.state["folders"].setdefault(name, {})
+            entry.update(provider=None, kind=kind, group=None)
+            self._save()
+            w, d = self._write_folder(folder, b["files"], kept.get(kind) or ())
+            written, deleted = written + w, deleted + d
+            entry.update(files=len(b["files"]), titles=b["titles"], waiting=b["waiting"])
+            planned[name] = (None, kind, None, b["files"])
+        if written or deleted:
+            self.state["refresh_due"] = True
+            self.log.info(self.LABEL + " provider %s: %d files written, %d removed", pid, written, deleted)
+        self._save()
+
+    def _finish(self, settings, root, planned, keep, labels=None):
+        """Libraries for the planned folders, then the folders no longer planned go. The folders go even when
+        Jellyfin cannot be reached: their libraries are removed on a later sync (coax keeps them listed)."""
+        try:
+            self._sync_libraries(settings, planned, keep, labels)
+        finally:
+            for name in [n for n in self.state["folders"] if n not in planned and n not in keep]:
+                folder = os.path.join(root, name)
+                if _inside(root, folder) and os.path.normpath(folder) != os.path.normpath(root):
+                    if self._drop_folder(folder):
+                        self.state["refresh_due"] = True
+                        self.log.info(self.LABEL + ": folder %s removed", name)
+                self.state["folders"].pop(name, None)
+            self._save()
+
+    def _sync_libraries(self, settings, planned, keep, labels=None):
+        self.running = "updating %s's libraries" % self.LABEL
+        jroot = self._server_root(settings)
+        libraries = self._libraries(settings)
+        mine = self.state["libraries"]   # library name -> {"folder", "path", "kind", "provider", "group"}
+        # Libraries coax made whose folder is no longer planned: removed, only while every path is under
+        # jellyfin_folder, or at the path coax gave it (a library the user pointed elsewhere since is theirs now).
+        for name, entry in list(mine.items()):
+            if entry.get("folder") in planned or entry.get("folder") in keep:
+                continue
+            there = libraries.get(name)
+            if there is not None:
+                if there["paths"] and all(_inside(jroot, p) or p == entry.get("path") for p in there["paths"]):
+                    self._remove_library(settings, name)
+                    libraries.pop(name)
+                    self.state["refresh_due"] = True
+                    self.log.info(self.LABEL + ": library %s removed", name)
+                else:
+                    self.log.warning(self.LABEL + ": library %s no longer points only inside %s; left as it is", name, jroot)
+            mine.pop(name)
+            self._save()
+        labels = labels or {}
+        for name, (pid, kind, group, _files) in sorted(planned.items()):
+            path = jroot + "/" + name
+            wanted = labels.get(name) or name
+            ours = [lib for lib, entry in mine.items() if entry.get("folder") == name]
+            there = [lib for lib in ours if lib in libraries]
+            if there:
+                lib = there[0]   # made before and still there
+                old, paths = mine[lib].get("path") or path, libraries[lib]["paths"]
+                if old != path and paths and set(paths) <= {old, path}:
+                    # The folder as Jellyfin sees it changed in Settings: the library follows it (its watch history
+                    # stays), the new path added before the old one goes.
+                    if path not in paths:
+                        self._add_library_path(settings, lib, path)
+                    if old in paths:
+                        self._remove_library_path(settings, lib, old)
+                    libraries[lib]["paths"] = [path]
+                    mine[lib]["path"] = path
+                    self.state["refresh_due"] = True
+                    self.log.info(self.LABEL + ": library %s moved to %s", lib, path)
+                    self._save()
+                if lib != wanted and wanted not in libraries and libraries[lib]["paths"] == [path]:
+                    # Its plain name is free again: the library that held it is gone (the user's, or a group
+                    # library coax made before Movies and TV Shows, say one named for a group called Movies).
+                    self._rename_library(settings, lib, wanted)
+                    libraries[wanted] = libraries.pop(lib)
+                    mine[wanted] = dict(mine.pop(lib), path=path)
+                    self.state["refresh_due"] = True
+                    self.log.info(self.LABEL + ": library %s renamed %s", lib, wanted)
+                    self._save()
+                continue
+            for lib in ours:
+                mine.pop(lib)   # deleted in Jellyfin while titles still go there: made again
+            covering = [lib for lib, there in libraries.items() if path in there["paths"]]
+            if covering and not any(lib in covering and libraries[lib]["paths"] == [path]
+                                    for lib in self._candidates(wanted, kind, 3)):
+                continue   # a library of the user's already reads this folder: it is theirs, never touched
+            taken = {lib for lib, entry in mine.items() if entry.get("folder") != name}
+            # Jellyfin keeps one library per name (its folder on disk is named after it): beside a library of the
+            # user's with that name, coax's gets a suffix.
+            lib = next(c for c in self._candidates(wanted, kind) if c not in taken and
+                       (c not in libraries or libraries[c]["paths"] == [path]))
+            if lib not in libraries:
+                self._add_library(settings, lib, kind, path)
+                self.state["refresh_due"] = True
+                self.log.info(self.LABEL + ": library %s made (%s)", lib, path)
+            mine[lib] = {"folder": name, "path": path, "kind": kind, "provider": pid, "group": group}
+            self._save()
+
+    def _refresh_if_due(self, settings, now=None):
+        """Ask Jellyfin to scan after changes, at most every REFRESH_EVERY seconds (a later tick does it when it
+        is too soon). True when it asked."""
+        now = time.time() if now is None else now
+        if not self.state.get("refresh_due") or now - (self.state.get("last_refresh") or 0) < REFRESH_EVERY:
+            return False
+        self._call(settings, "POST", "/Library/Refresh")
+        self.state.update(refresh_due=False, last_refresh=now)
+        self._save()
+        return True
+
+    def _server_root(self, settings):
+        """jellyfin_folder, without a trailing slash. Empty or "/" is refused: every path on the server would count as
+        inside coax's folder."""
+        jroot = (settings.get(self.server_folder) or "").strip().rstrip("/")
+        if not jroot:
+            raise JellyfinError("set the %s folder (as %s sees it) to a folder of its own, not empty or /"
+                                % (self.LABEL, self.LABEL))
+        return jroot
+
+    def _lost_folders(self, root, base):
+        """Direct subfolders of root that are coax's by their content: every .strm file in them holds coax's address
+        at this Base URL."""
+        out = set()
+        for entry in os.listdir(root):
+            full = os.path.join(root, entry)
+            if os.path.isdir(full) and not os.path.islink(full):
+                files = self._existing(full).values()
+                if files and all(self._coax_base(f) == base for f in files):
+                    out.add(entry)
+        return out
+
+    def remove_all(self):
+        """Take coax out of Jellyfin (Settings, with Jellyfin switched off). Only what coax made goes: the libraries
+        coax recorded (while every path is still a folder of coax's or the path coax gave it), then the .strm files
+        holding coax's address in coax's folders and the folders they leave empty. If that record is lost, coax's
+        folders are the direct subfolders whose every .strm file holds coax's address at its Base URL, and its
+        libraries are those with coax's own names (Movies, TV Shows) whose every path is one of those folders. Any
+        other library or file, in Jellyfin or in the folder, stays. Returns {"libraries": [names], "folder_cleared":
+        bool}; raises JellyfinError when Jellyfin cannot be asked (the files then stay, so a later try still finds
+        which libraries are coax's)."""
+        with self._lock:
+            cfg = self.store.get()
+            settings = cfg.get(self.DEST) or {}
+            jroot = self._server_root(settings)
+            root = settings.get("folder") or ""
+            usable = bool(root) and os.path.isdir(root) and os.path.normpath(root) != "/"
+            mine = self.state["libraries"]
+            folders = set(self.state["folders"])
+            lost = not folders and not mine
+            if lost and usable:
+                base = ((cfg.get("server") or {}).get("base_url") or "").strip().rstrip("/")
+                folders = self._lost_folders(root, base)
+            ours = {posixpath.join(jroot, name) for name in folders}
+            own_names = {c for kind, name in KIND_NAMES.items() for c in self._candidates(name, kind)}
+            removed = []
+            for name, there in self._libraries(settings).items():
+                paths = [p.rstrip("/") for p in there["paths"]]
+                allowed = ours | {(mine.get(name) or {}).get("path")}
+                if paths and all(p in allowed for p in paths) and (name in mine or (lost and name in own_names)):
+                    self._remove_library(settings, name)
+                    removed.append(name)
+                    self.log.info(self.LABEL + ": library %s removed (coax taken out of %s)", name, self.LABEL)
+            cleared = True
+            if usable:
+                for name in folders:
+                    folder = os.path.join(root, name)
+                    if _inside(root, folder) and os.path.normpath(folder) != os.path.normpath(root):
+                        self._drop_folder(folder, self._coax_base)
+                try:
+                    os.remove(os.path.join(root, CHECK_FILE))
+                except OSError:
+                    pass
+                cleared = not any(self._coax_base(full) for name in folders
+                                  for full in self._existing(os.path.join(root, name)).values())
+            self.state.update(folders={}, libraries={}, files=0, refresh_due=False, error="")
+            self._save()
+            return {"libraries": sorted(removed), "folder_cleared": cleared}
+
+    # -- schedule ---------------------------------------------------------------------------------------------------
+    @staticmethod
+    def _stamp(pid):
+        from app.providers import vod as vodcat
+        try:
+            st = os.stat(vodcat.cache_path(pid))
+            return (st.st_mtime, st.st_size)
+        except OSError:
+            return None
+
+    def request(self):
+        """Sync soon (Save, Add all, Sync now, a provider refresh)."""
+        self._wanted = True
+        self._wake.set()
+
+    def on_config(self, old, new):
+        """Config listener: a change to the Jellyfin settings or to what goes there starts a sync."""
+        def part(cfg):
+            cfg = cfg or {}
+            return (cfg.get(self.DEST), (cfg.get("server") or {}).get("base_url"),
+                    [(p.get("id"), p.get("name"), p.get("enabled", True)) +
+                     tuple((p.get("vod") or {}).get(k) for k in ("movies", "series", self.DEST + "_all",
+                                                                 self.DEST + "_picks"))
+                     for p in cfg.get("providers") or []])
+        if part(old) != part(new):
+            self.request()
+
+    def _due(self):
+        """"sync", "scan" (only Jellyfin's scan is owed) or "" (nothing to do)."""
+        cfg = self.store.get()
+        if not (cfg.get(self.DEST) or {}).get("enabled"):
+            return ""
+        now = time.time()
+        last_try, last_sync = self.state.get("last_try") or 0, self.state.get("last_sync") or 0
+        if last_try > last_sync and now - last_try < 600:
+            return ""   # failed a moment ago: try again in a while
+        if self.state.get("continue_at") and now >= self.state["continue_at"]:
+            return "sync"   # episode lists still to read
+        for p in cfg.get("providers") or []:
+            if p.get("enabled", True) is not False and self._stamp(p["id"]) != self._stamps.get(p["id"], False):
+                return "sync"   # the provider's movie and series list was read again (or never seen here)
+        if now - max(last_sync, last_try) >= DAILY:
+            return "sync"   # new episodes of shows already there
+        return "scan" if self.state.get("refresh_due") else ""
+
+    def run_once(self):
+        wanted, self._wanted = self._wanted, False
+        due = "sync" if wanted else self._due()
+        if due == "sync":
+            self.sync()
+        elif due == "scan":
+            try:
+                self._refresh_if_due(self.store.get().get(self.DEST) or {})
+            except JellyfinError as exc:
+                self.state.update(error=str(exc), last_try=time.time())
+
+    def start(self):
+        def loop():
+            while not self._stop.is_set():
+                try:
+                    self.run_once()
+                except Exception:  # noqa: BLE001
+                    self.log.exception(self.LABEL + " pass failed")
+                self._wake.wait(TICK_SECONDS)
+                self._wake.clear()
+        self._thread = threading.Thread(target=loop, name=self.DEST, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
 
     # -- status -----------------------------------------------------------------------------------------------------
     def reachable(self, settings):
@@ -666,7 +1503,16 @@ class Jellyfin:
 
     def status(self):
         settings = self.store.get().get(self.DEST) or {}
-        out = {"enabled": settings.get("live_enabled") is True, "reachable": False, "server": None, "message": ""}
+        libraries = dict(self.state["libraries"])   # a copy: the sync thread changes it meanwhile
+        folders = dict(self.state["folders"])
+        out = {"enabled": bool(settings.get("enabled")), "reachable": False, "server": None, "message": "",
+               "running": self.running or None, "files": self.state.get("files") or 0,
+               "last_sync": _iso(self.state.get("last_sync")), "error": self.state.get("error") or "",
+               "series_left": self.state.get("series_left") or 0, "scan_due": bool(self.state.get("refresh_due")),
+               "libraries": sorted(({"name": name, "path": info.get("path") or "", "kind": info.get("kind") or "",
+                                     "titles": (folders.get(info.get("folder")) or {}).get("titles") or 0}
+                                    for name, info in libraries.items()),
+                                   key=lambda x: (x["kind"] != "movies", x["name"].lower()))}
         out["signed_in"] = settings.get("user") or "" if settings.get("token") else ""
         if settings.get("url") and self._token(settings):
             ok, detail = self.reachable(settings)
@@ -679,7 +1525,7 @@ class Jellyfin:
             out["message"] = self.NO_KEY
         return out
 
-    # -- sign-in ----------------------------------------------------------------------------
+    # -- sign-in and folder check ----------------------------------------------------------------------------
     @staticmethod
     def _token(settings):
         return token_of(settings)
@@ -809,16 +1655,57 @@ class Jellyfin:
             jellyfin = cfg.setdefault("jellyfin", {})
             # Clear only the session that was logged out: a Quick Connect sign-in landing
             # during the logout call writes a newer token, and blindly clearing here
-            # would silently undo it (and force live TV off under it).
+            # would silently undo it (and force both outputs off under it).
             if (jellyfin.get("token") or "") == (settings.get("token") or ""):
                 jellyfin.update(token="", user="")
             if not (jellyfin.get("token") or "").strip() and not (jellyfin.get("api_key") or "").strip():
-                # Nothing left to call Jellyfin with: pause live TV, or validation rightly refuses it (and the token
+                # Nothing left to call Jellyfin with: pause both, or validation rightly
+                # refuses a live-only setup with no credential at all (and the token
                 # would survive the failed save, pointing at a logged-out session).
+                jellyfin["enabled"] = False
                 jellyfin["live_enabled"] = False
         self.store.update(forget)
         self._reach = (0.0, None, None)
         return {"disconnected": True}
+
+    def check_folder(self, settings=None):
+        """Write coax-check.txt into coax's folder and ask Jellyfin whether it sees it in jellyfin_folder (GET
+        /Environment/DirectoryContents, an administrator call), then delete it. {"ok", "message"}."""
+        settings = settings or self.store.get().get(self.DEST) or {}
+        folder, jpath = settings.get("folder") or "", settings.get(self.server_folder) or ""
+        if not settings.get("url") or not self._token(settings):
+            return {"ok": False, "message": self.NO_KEY}
+        try:
+            self._server_root(settings)
+        except JellyfinError as exc:
+            return {"ok": False, "message": str(exc)}
+        if not os.path.isdir(folder):
+            return {"ok": False, "message": "the folder %s is not mounted into coax (%s in the compose .env)"
+                    % (folder, self.FOLDER_ENV)}
+        name = CHECK_FILE
+        full = os.path.join(folder, name)
+        try:
+            with open(full, "w", encoding="utf-8") as handle:
+                handle.write("coax folder check: %s should see this file in %s\n" % (self.LABEL, jpath))
+        except OSError as exc:
+            return {"ok": False, "message": "coax cannot write to %s (%s)" % (folder, exc.strerror or exc)}
+        try:
+            listing = self._call(settings, "GET", "/Environment/DirectoryContents",
+                                 params={"path": jpath, "includeFiles": "true", "includeDirectories": "false"},
+                                 timeout=10)
+        except JellyfinError as exc:
+            return {"ok": False, "message": "%s could not list %s: %s" % (self.LABEL, jpath, exc)}
+        finally:
+            try:
+                os.unlink(full)
+            except OSError:
+                pass
+        names = {str(item.get("Name") or os.path.basename(str(item.get("Path") or "")))
+                 for item in listing or [] if isinstance(item, dict)}
+        if name in names:
+            return {"ok": True, "message": "%s sees coax's folder %s as %s." % (self.LABEL, folder, jpath)}
+        return {"ok": False, "message": "coax wrote %s into %s, but %s does not see it in %s: both must be the "
+                "same folder (check the mounts of both containers)" % (name, folder, self.LABEL, jpath)}
 
 
 def token_of(settings):
@@ -865,6 +1752,14 @@ def _iso(when):
     if isinstance(when, bool) or not isinstance(when, (int, float)) or not (0 < when <= 4102444800):
         return None
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
+
+
+def _num(value):
+    try:
+        got = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return got if math.isfinite(got) else 0.0
 
 
 def _str_or_empty(value):

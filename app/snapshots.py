@@ -6,7 +6,7 @@ A backup is one .tar.gz in /data/backups (mode 0600, it holds provider passwords
   feedhealth.json        Smart Standby history and blocks (cache/feedhealth.json)
   notifications.json     the bell
   history/*.jsonl        each channel's 10-minute stream history (cache/history)
-  plex-viewstate.json    resume points of the removed Plex server, kept for video on demand's return
+  plex-viewstate.json    Plex resume points and watched marks (cache/plex-viewstate.json)
   plex-client-id         the id plex.tv knows coax by (cache/plex-client-id)
   dvr_collections.json   the Channel collection entries coax added (without it, a restore would leave coax's old
                          entries in Channels DVR for good, unknown as coax's)

@@ -198,6 +198,32 @@ def start_sports(store, health=None, first=60, every=3600):
         return None
 
 
+def start_plex(store, plays):
+    """The Plex facade. It always runs its watcher, which listens only while Settings has Plex switched on and the
+    sidecar is claimed, so switching it on (or claiming the sidecar) needs no restart."""
+    try:
+        importlib.import_module("app.plexserver.control").ensure()   # the two tiny videos coax-plex needs
+    except Exception:  # noqa: BLE001 - never stops coax
+        log.exception("the Plex control videos were not made")
+    try:
+        plexserver = importlib.import_module("app.plexserver.server")
+        service = plexserver.PlexService(store.get, store.data_dir, plays=plays)
+    except Exception:  # noqa: BLE001 - coax works without Plex
+        log.exception("the Plex server failed to start")
+        return None
+    try:
+        library = importlib.import_module("app.plexserver.library")
+        service.library = library.PlexLibrary(
+            store.get, lambda: (store.get().get("server") or {}).get("base_url") or "",
+            facts=service.facts.get, view_state=service.views, details=service.metadata)
+    except Exception:  # noqa: BLE001 - the listener still answers, with 503 on the library routes
+        log.exception("the Plex library failed to load")
+    store.listeners.append(service.on_config)
+    if service.settings().get("enabled"):
+        service.refresh_library()   # builds the indexes in the Plex thread, not in the way of startup
+    return service.start()
+
+
 def set_data_dir(path):
     """Point every module that keeps files under /data at the directory holding config.json."""
     data_dir = os.path.dirname(os.path.abspath(path))
@@ -358,11 +384,26 @@ def main(argv=None):
             log.exception("livetv guide preparation failed")
     app.guide = start_guide(store, _guide_prepare)
     app.sports = start_sports(store, app.health)
+    try:
+        vod = importlib.import_module("app.vod")
+        app.vod = vod.Library(store, os.path.dirname(os.path.abspath(path))).start()
+        app.vod_plays = importlib.import_module("app.vodproxy").Plays(hub, store.get, title=app.vod.title)
+    except Exception:  # noqa: BLE001 - live TV works without video on demand
+        log.exception("video on demand failed to start")
+    app.plex = start_plex(store, app.vod_plays) if configmod.plex_available() else None
+    if app.plex is not None and app.vod_plays is not None:
+        app.vod_plays.duration_of = app.plex.facts.seconds   # each title's bitrate sizes its read-ahead
+    vod_lib = app.vod
     for dest, module, cls in (("jellyfin", "app.jellyfin", "Jellyfin"), ("emby", "app.emby", "Emby")):
         try:
-            setattr(app, dest, getattr(importlib.import_module(module), cls)(store, os.path.dirname(os.path.abspath(path))))
+            # The Channels DVR sync and these servers read episode lists from the same panel: never both at once.
+            server = getattr(importlib.import_module(module), cls)(
+                store, os.path.dirname(os.path.abspath(path)),
+                busy=lambda pid: bool(vod_lib is not None and vod_lib.running.get(pid)))
+            store.listeners.append(server.on_config)
+            setattr(app, dest, server.start())
         except Exception:  # noqa: BLE001 - coax works without Jellyfin and Emby
-            log.exception("%s live TV failed to start", cls)
+            log.exception("%s on demand failed to start", cls)
             setattr(app, dest, None)
     # Settle one lineup's livetv programmes doc before its snapshot is taken (the same
     # settler the server's lazy syncer wires; see app.livetv.make_prog_sync). Guarded like
@@ -454,6 +495,11 @@ def main(argv=None):
             app.fcsync.stop(timeout=30)   # bounded join: a mid-pass thread still finishes its save
         if app.guide is not None:
             app.guide.stop()
+        if app.plex is not None:
+            app.plex.stop()
+        for server in (app.jellyfin, app.emby):
+            if server is not None:
+                server.stop()
         for live in (app.jellyfin_live, app.emby_live):
             if live is not None:
                 live.stop()

@@ -55,9 +55,10 @@ def _dest_gate_on(cfg, dest):
     """The global switch for one dest (not per-lineup). Unknown dest -> False."""
     if dest == "channels-dvr":
         return (cfg.get("channels_dvr") or {}).get("enabled", True) is not False
-    if dest in ("jellyfin", "emby"):   # not "plex": a stored plex.live_enabled has no server to feed
+    if dest in ("plex", "jellyfin", "emby"):
         block = cfg.get(dest) or {}
-        # Live is gated on live_enabled alone, never on the stored `enabled` (on demand, not served now).
+        # Live is gated on live_enabled alone: live must not force-enable VOD, and
+        # VOD (enabled) must not gate live (spec Global gates, C1).
         return block.get("live_enabled", False) is True
     return False
 

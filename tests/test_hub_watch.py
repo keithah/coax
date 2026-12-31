@@ -22,8 +22,8 @@ def alive(pid):
         return False
 
 
-class HoldStop:
-    """A line hold's stop callback that gives the line back."""
+class VodStop:
+    """A VOD play's stop callback that gives its line back like vodproxy does."""
 
     def __init__(self, hub):
         self.hub = hub
@@ -32,7 +32,7 @@ class HoldStop:
 
     def __call__(self):
         self.calls += 1
-        self.hub.line_release(self.hold)
+        self.hub.vod_release(self.hold)
 
 
 class HubWatchTests(unittest.TestCase):
@@ -216,30 +216,20 @@ class HubWatchTests(unittest.TestCase):
         s.close()
         self.assertTrue(r2.finished.wait(5))
 
-    def test_tune_stops_a_watch_before_a_held_line(self):
+    def test_tune_stops_a_watch_before_a_vod_play(self):
         h, _ = make(config([provider("p1", 1, 1)], [channel(1, [("p1", "a")])]))
         w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
-        stop = HoldStop(h)
-        stop.hold = h.line_hold("p1", "probe", stop)
+        stop = VodStop(h)
+        stop.hold = h.vod_hold("p1", "Movie", stop)
         self.assertIsNotNone(stop.hold)
         s = h.open("uuid-1", "ip", "ua")
         self.assertIsNotNone(s)
         self.assertEqual(s.line_id, w.line_id)
         self.assertEqual(w.reason, "taken")
-        self.assertEqual(stop.calls, 0)          # the hold keeps its line
+        self.assertEqual(stop.calls, 0)          # the movie keeps its line
         self.assertTrue(h.holding(stop.hold))
         s.close()
-        h.line_release(stop.hold)
-
-    def test_tune_takes_the_line_from_a_hold(self):
-        h, _ = make(config([provider("p1", 1)], [channel(1, [("p1", "a")])]))
-        stop = HoldStop(h)
-        stop.hold = h.line_hold("p1", "probe", stop)
-        s = h.open("uuid-1", "ip", "ua")
-        self.assertIsNotNone(s)
-        self.assertEqual(stop.calls, 1)
-        self.assertFalse(h.holding(stop.hold))
-        s.close()
+        h.vod_release(stop.hold)
 
     def test_watch_never_charges_feedhealth(self):
         old = hubmod.WATCH_NO_VIDEO

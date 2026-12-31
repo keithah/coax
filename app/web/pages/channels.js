@@ -72,7 +72,7 @@ async function loadDraft() {
   const st = S;
   let d;
   try { d = await api.suggestions(); } catch (e) {
-    // Retry (Dec 2026 review): without the retry, draft.loaded stayed false forever,
+    // Retry like the On demand page (Dec 2026 review): without the retry, draft.loaded stayed false forever,
     // saveDraft no-opped, and the pending bar promised "kept" for changes that existed only in this tab.
     if (S !== st) return;
     if (!draft.warned) { draft.warned = true; toastError("Could not load unsaved suggestions; retrying", e); }

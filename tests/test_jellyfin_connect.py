@@ -117,7 +117,6 @@ class ConnectTests(unittest.TestCase):
         return self.store.get()["jellyfin"]
 
     def test_quick_connect_keeps_the_token_of_an_administrator(self):
-        self.settings().update(enabled=True, jellyfin_folder="/media/jf")   # stored on demand settings
         start = self.jelly.quick_connect(self.fake.url + "/")
         self.assertEqual(start["code"], "123456")
         self.assertEqual(self.jelly.quick_connect_poll(start["id"])["state"], "waiting")
@@ -128,8 +127,6 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.settings()["token"], TOKEN)
         self.assertEqual(self.settings()["url"], self.fake.url)
         self.assertEqual(self.settings()["user"], "dave")
-        self.assertEqual([self.settings()[k] for k in ("enabled", "folder", "jellyfin_folder")],
-                         [True, self.folder, "/media/jf"])
         # coax names itself with this install's device id, the same on every call.
         auths = {c[4] for c in self.fake.calls}
         self.assertEqual(len(auths), 1)
@@ -161,12 +158,13 @@ class ConnectTests(unittest.TestCase):
         self.assertTrue(self.settings()["enabled"])
         self.assertEqual(len(self.fake.called("/Sessions/Logout")), 1)
 
-    def test_disconnect_without_an_api_key_switches_live_tv_off(self):
-        # With no credential left, validation refuses live_enabled, so disconnect must clear it in the same save or
-        # the token survives a session Jellyfin was just told to end. The stored VOD switch is left alone.
+    def test_disconnect_without_an_api_key_switches_jellyfin_off(self):
+        # Live-only (and combined) setups too: with no credential left, validation refuses
+        # enabled/live_enabled, so disconnect must clear both in the same save or the
+        # token survives a session Jellyfin was just told to end.
         self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, enabled=True, live_enabled=True)
         self.jelly.disconnect()
-        self.assertTrue(self.settings()["enabled"])
+        self.assertFalse(self.settings()["enabled"])
         self.assertFalse(self.settings()["live_enabled"])
         self.assertEqual(self.settings()["token"], "")
 
@@ -183,6 +181,31 @@ class ConnectTests(unittest.TestCase):
         self.assertEqual(self.settings()["token"], "fresh-token")
         self.assertTrue(self.settings()["enabled"])
         self.assertTrue(self.settings()["live_enabled"])
+
+    def test_folder_check_sees_the_shared_folder_and_cleans_up(self):
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN)
+        answer = self.jelly.check_folder()
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual(os.listdir(self.folder), [])
+        listing = self.fake.called("/Environment/DirectoryContents")
+        self.assertEqual(listing[0][2]["path"], "/media/coax")
+
+    def test_folder_check_names_both_paths_when_the_mounts_differ(self):
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN)
+        self.fake.folder = os.path.join(self.tmp, "elsewhere")
+        os.makedirs(self.fake.folder)
+        answer = self.jelly.check_folder()
+        self.assertFalse(answer["ok"])
+        self.assertIn(self.folder, answer["message"])
+        self.assertIn("/media/coax", answer["message"])
+        self.assertEqual(os.listdir(self.folder), [])
+
+    def test_folder_check_needs_a_sign_in_and_a_mounted_folder(self):
+        self.assertFalse(self.jelly.check_folder()["ok"])
+        self.store.cfg["jellyfin"].update(url=self.fake.url, token=TOKEN, folder=os.path.join(self.tmp, "missing"))
+        answer = self.jelly.check_folder()
+        self.assertFalse(answer["ok"])
+        self.assertIn("not mounted", answer["message"])
 
     def test_the_api_key_takes_precedence_over_a_saved_token(self):
         # A saved API key is the credential provisioning uses (it carries the admin

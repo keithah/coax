@@ -123,7 +123,8 @@ class RealModules(unittest.TestCase):
         cache = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, cache, True)
         with mock.patch.object(guide, "CACHE_DIR", cache), mock.patch.object(servermod, "wake_scheduler") as wake, \
-                mock.patch("app.plextv.requests.Session", lambda: tv):
+                mock.patch.object(servermod.configmod, "plex_available", lambda: False), \
+                mock.patch("app.plexserver.connect.requests.Session", lambda: tv):
             self.assertEqual(self.request("GET", "/api/guide/plex")[1]["via"], "")
             self.assertEqual(self.request("GET", "/api/plex/status")[1]["account"], False)
             status, started = self.request("POST", "/api/plex/connect", {})
@@ -138,7 +139,7 @@ class RealModules(unittest.TestCase):
             status, got = self.request("GET", "/api/guide/plex")
             self.assertEqual((got["connected"], got["via"]), (True, "account"))
             plex = self.request("GET", "/api/plex/status")[1]
-            self.assertEqual(plex, {"account": True})
+            self.assertEqual((plex["account"], plex["available"]), (True, False))
             self.assertNotIn("tok-account", json.dumps(got) + json.dumps(done) + json.dumps(plex))
             status, out = self.request("POST", "/api/plex/disconnect", {})
             self.assertEqual(status, 200, out)

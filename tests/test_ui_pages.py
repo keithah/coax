@@ -148,6 +148,22 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
 """)
         self.assertEqual(got, [1, False, 0])
 
+    def test_a_plex_conversion_card_says_converting_not_original_format(self):
+        fn = re.search(r"^function vodCardInner\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
+                 "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const viewerAbout = () => '';")
+        play = {"name": "A", "kind": "movie", "client_ip": "192.168.1.9", "provider_id": "p1", "sent": 0}
+        got = run(stubs + fn + "console.log(JSON.stringify([vodCardInner(%s, 'k'), vodCardInner(%s, 'k')]))"
+                  % (json.dumps(dict(play, converting=True)), json.dumps(play)))
+        self.assertIn("Converting", got[0])
+        vaapi = run(stubs + fn + "console.log(JSON.stringify(vodCardInner(%s, 'k')))"
+                    % json.dumps(dict(play, converting=True, encoder="VAAPI")))
+        self.assertIn("Converting · VAAPI", vaapi)
+        self.assertNotIn("Original format", got[0])
+        self.assertIn("Original format", got[1])
+        self.assertNotIn("Converting", got[1])
+
     def test_a_drm_play_card(self):
         js = source("status.js")
         fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
@@ -199,11 +215,12 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
     def test_viewers_show_their_host_name_and_place(self):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
+        vod = re.search(r"^function vodCardInner\(.*?^}\n", js, re.S | re.M).group(0)
         card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
                        for n in ("viewerRows", "viewerHtml", "cardInner"))
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
-                 "const fmtBytes = () => ''; const stopChannelButton = () => '';"
+                 "const fmtBytes = () => ''; const stopVodButton = () => ''; const stopChannelButton = () => '';"
                  "const logo = () => ''; const cached = (x) => x; const tcBadge = () => ''; const speedBadge = () => ''; const feedBadge = () => '';"
                  "const fmtHtml = () => ''; const gameHtml = () => ''; const feedsHtml = () => ''; const eventsHtml = () => '';"
                  "const signalBadge = () => '';"
@@ -211,16 +228,19 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                  "function placeName(n) { return [n?.city, n?.region && n.region !== n.city ? n.region : null]"
                  ".filter(Boolean).join(', '); }")
         place = {"city": "Mountain View", "region": "California", "country": "US", "org": "AS15169 Google LLC"}
+        play = {"name": "A", "kind": "movie", "client_ip": "8.8.8.8", "provider_id": "p1", "sent": 0,
+                "client_host": "dns.google", "client_location": place}
         live = {"channel_id": 1, "channel": "Cat Courtroom", "clients": [
-            {"ip": "8.8.8.8", "host": "dns.google", "location": place},
             {"ip": "192.168.1.20", "host": "appletv.lan", "location": None},
             {"ip": "10.9.9.9"}]}
-        got = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(live))
-        self.assertIn('<span class="va-isp">Google LLC</span><span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got)
-        self.assertIn("appletv.lan", got)
-        self.assertIn("10.9.9.9", got)
-        self.assertNotIn("undefined", got)
-        self.assertEqual(got.count("viewer-about"), 2)      # nothing known yet: the bare address
+        got = run(stubs + about + vod + card + "console.log(JSON.stringify([vodCardInner(%s, 'k'), cardInner(%s, 'k'),"
+                  " vodCardInner(%s, 'k')]))" % (json.dumps(play), json.dumps(live),
+                                                 json.dumps({k: v for k, v in play.items() if k.startswith("client_ip") or not k.startswith("client")})))
+        self.assertIn('<span class="va-isp">Google LLC</span><span class="va-host">dns.google</span><span class="va-place">[US] Mountain View, California, US</span>', got[0])
+        self.assertIn("appletv.lan", got[1])
+        self.assertIn("10.9.9.9", got[1])
+        self.assertNotIn("undefined", got[1])
+        self.assertNotIn("viewer-about", got[2])            # nothing known yet: the bare address
         named = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
             live, watchers=[{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}])))
         self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
@@ -263,7 +283,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertEqual(got[3], [["Den", True], ["Porch", False]])
         both = [{"channel_id": 1, "watchers": [{"name": "Den"}, {"name": "Porch"}], "clients": [{}]}] * 2
         self.assertEqual(run(fns + "console.log(JSON.stringify(countViewers(%s, [{}], %s)))"
-                             % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 direct
+                             % (json.dumps(both), json.dumps(dvr))), 5)   # 2 on the channel, 2 other plays, 1 on demand
 
     def antenna_fns(self):
         js = source("status.js")
@@ -465,6 +485,35 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
 })();''')
         self.assertEqual(out, ["Error", "Error", "Error", 15000, "Getting ready", 2000, "Getting ready", "On", 7, 4])
 
+    def test_the_second_switches_follow_convert(self):
+        block = re.search(r"\} else if \(t\.dataset\.plx\) \{\n(.*?)\n    \} else if", source("settings.js"), re.S).group(1)
+        script = """
+const heavy = { hidden: true };
+const old = { hidden: true };
+const card = { querySelector: (sel) => ({
+  '[data-plx="convert_heavy"]': { closest: (c) => (c === ".switch" ? heavy : null) },
+  '[data-plx="convert_old_formats"]': { closest: (c) => (c === ".switch" ? old : null) } }[sel]) };
+const draft = { plex: {} };
+const seen = [];
+for (const checked of [true, false]) {
+  const t = { dataset: { plx: "convert" }, checked, closest: (c) => (c === ".card" ? card : null) };
+  %s
+  seen.push(heavy.hidden, old.hidden);
+}
+console.log(JSON.stringify(seen));""" % block
+        self.assertEqual(run(script), [False, False, True, True])
+
+    def test_bulk_add_warning_counts_channels_when_it_is_the_only_destination_shown(self):
+        line = re.search(r"^\s*const toChannels = .*;$", source("ondemand.js"), re.M).group(0)
+        script = """
+const S = { dests: { channels: false, plex: true } };   // Plex was switched off elsewhere: only Channels DVR shown
+const dests = () => ["channels"];
+const addsTo = () => ["channels"];
+const vals = [1, 2, 3];
+%s
+console.log(JSON.stringify(toChannels));""" % line
+        self.assertEqual(run(script), 3)
+
     def test_an_empty_measure_interval_saves_the_default(self):
         # Clearing "Measure every (minutes)" must save the server's default, not a far shorter interval that logs in
         # to every panel from every exit many times more often.
@@ -538,15 +587,15 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
             const esc = String, can = () => true, toast = none, keyHint = none, keySaved = none, jfKeySaved = none, jfSignedIn = none;
             const [invalidate, reloadDvrAdminIfDestChanged, drawSave, loadPlexStatus, loadJellyfinStatus, loadEmbyStatus, drawGuide] = Array(7).fill(none);
             const warnAt = (...x) => { throw new Error(x.join()); }, toastError = (_t, e) => { throw e; }, location = { port: "" };
-            const config = () => ({ quality: structuredClone(stored) });
+            const config = () => ({ plex_available: false, quality: structuredClone(stored) });
             const api = { putConfig: async (body) => { sent.push(body.quality); locked.push(selects.home.disabled && selects.away.disabled);
               if (fail) throw new Error("refused"); Object.assign(stored, body.quality); return config(); } };
-            let cfg = config(), dirty, tab = "", fail = false;
+            let cfg = config(), dirty, savedPlex, tab = "", fail = false;
             const locked = [];
             """ + re.search(r"^const fixUrl = .*?^}\n", src, re.S | re.M).group(0)
             + "".join(part("function %s(" % f) for f in ("sourceOut", "accessOf", "qualityOf")) + part("const QUALITY = ") + part("async function save(") + """
             const page = { base_url: "http://192.168.1.5:7780", dvr: "", xmltv_sources: [], regions: [], zap2it: [], backups: {}, egress: {},
-              jellyfin: { url: "" }, emby: { url: "" }, ...accessOf(cfg), quality: config().quality };
+              plex: {}, jellyfin: { url: "" }, emby: { url: "" }, ...accessOf(cfg), quality: config().quality };
             let draft = page;
             (async () => {
               stored.away = { max_kbps: 4000 };                    // another page
@@ -578,11 +627,11 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
         fns = "".join(re.search(r, src, re.S | re.M).group(0) for r in (
             r"^async function load\(.*?^}\n", r"^function render\(.*?^}\n", r"^let moving = false;\nasync function move\(.*?^}\n"))
         script = """
-let root = {}, providers = [], loadGen = 0;
+let root = {}, providers = [], plexAvailable = false, loadGen = 0;
 const list = { innerHTML: "" };
 const $ = (sel) => (sel === "#pList" ? list : null);
 const CSS = { escape: String }; const cardHtml = (p) => p.id + ","; const emptyState = () => "";
-const toastError = () => {}; const invalidate = () => {};
+const toastError = () => {}; const invalidate = () => {}; const loadConfig = async () => ({});
 let server = ["a", "b"]; const waiting = [];
 const api = {
   listProviders: () => { const snap = server.map((id) => ({ id })); return new Promise((ok) => waiting.push(() => ok(snap))); },
@@ -843,7 +892,7 @@ const openModal = () => m;
 
     def groups_script(self, groups, provider, steps):
         src = source("providers.js")
-        body = re.search(r"^const SLOT_ZONES = .*?\Z", src, re.S | re.M).group(0)
+        body = re.search(r"^const SLOT_ZONES = .*?(?=^// ---------- Video on demand)", src, re.S | re.M).group(0)
         return (source("../api.js").replace("export ", "")
                 + self.GROUPS_HARNESS.replace("GROUPS", json.dumps({"groups": groups}))
                 + body + "(async () => { const p = %s;\nawait groupsModal(p);\n%s return out; })().then((out) => console.log(JSON.stringify(out)));"
@@ -1279,7 +1328,7 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
             self.assertEqual(self.asked_tab(old)[0], "outputs", old)
 
     def test_no_page_links_to_an_old_section_name(self):
-        for name in ("settings.js", "guide.js", "lineups.js"):
+        for name in ("settings.js", "ondemand.js", "guide.js", "lineups.js"):
             for old in ("#/settings/vod", "#/settings/dvr"):
                 self.assertNotIn(old, source(name), name)
         for old in ('data-tab="vod"', 'data-tab="dvr"'):
@@ -1403,43 +1452,54 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         return js[js.index("function outputSummaries"):js.index("// Each menu entry's badge")]
 
     def test_outputs_board_lists_all_platforms_in_order_with_switches(self):
-        script = ("const draft = { dvr_on: true, dvr: 'http://dvr:8089',"
-                  "  jellyfin: { live_enabled: true }, emby: { live_enabled: false } };"
+        script = ("let cfg = {};"
+                  "const draft = { dvr_on: true, dvr: 'http://dvr:8089',"
+                  "  plex: { enabled: true, live_enabled: false }, jellyfin: { enabled: false, live_enabled: true }, emby: { enabled: false, live_enabled: false } };"
                   "const esc = (s) => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;');"
                   + self.outputs_fns() +
                   "console.log(JSON.stringify({ summaries: outputSummaries(draft), html: outputsBoardHtml(draft) }));")
         got = run(script)
-        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "jellyfin", "emby"])
+        self.assertEqual([s["id"] for s in got["summaries"]], ["dvr", "plex", "jellyfin", "emby"])
         html = got["html"]
-        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Jellyfin", "Emby")]
+        order = [html.index(">%s<" % name) for name in ("Channels DVR", "Plex", "Jellyfin", "Emby")]
         self.assertEqual(order, sorted(order))
-        for id in ("dvr", "jellyfin", "emby"):
+        for id in ("dvr", "plex", "jellyfin", "emby"):
             self.assertIn('data-out="%s"' % id, html)
             self.assertIn('data-out-tile="%s"' % id, html)
         states = {s["id"]: (s["on"], s["text"]) for s in got["summaries"]}
-        self.assertEqual(states, {"dvr": (True, "On"), "jellyfin": (True, "Live TV"), "emby": (False, "Off")})
+        self.assertEqual(states["dvr"], (True, "On"))
+        self.assertEqual(states["plex"], (True, "On demand"))
+        self.assertEqual(states["jellyfin"], (True, "Live TV"))
+        self.assertEqual(states["emby"], (False, "Off"))
 
-    def test_output_toggle_switches_jellyfin_and_emby_live_tv(self):
-        script = ("const draft = { jellyfin: { live_enabled: false }, emby: { live_enabled: true } };"
+    def test_outputs_board_leaves_out_plex_when_unavailable(self):
+        script = ("let cfg = { plex_available: false };"
+                  "const draft = { dvr_on: false, dvr: '', plex: { enabled: true, live_enabled: true },"
+                  "  jellyfin: { enabled: false, live_enabled: false }, emby: { enabled: false, live_enabled: false } };"
+                  "const esc = (s) => String(s);"
                   + self.outputs_fns() +
-                  "setOutputOn('jellyfin', true); setOutputOn('emby', false);"
-                  "console.log(JSON.stringify(draft));")
-        self.assertEqual(run(script), {"jellyfin": {"live_enabled": True}, "emby": {"live_enabled": False}})
+                  "console.log(JSON.stringify({ ids: outputSummaries(draft).map((s) => s.id), html: outputsBoardHtml(draft) }));")
+        got = run(script)
+        self.assertEqual(got["ids"], ["dvr", "jellyfin", "emby"])
+        self.assertNotIn('data-out="plex"', got["html"])
 
-    def test_the_plex_guide_card_holds_the_sign_in_outside_the_part_it_redraws(self):
-        tab, card = self.card_with('id="gPlex"')
-        self.assertEqual(tab, "outputs")
-        self.assertIn("<h2>Plex guide data</h2>", card)
-        for part in ("data-plexconnect>", 'id="plexAccount"', 'id="plexConnect"'):
-            self.assertLess(card.index(part), card.index('id="gPlex"'), part)
+    def test_output_toggle_off_clears_both_plex_jellyfin_emby_features(self):
+        script = ("const draft = { dvr_on: false, dvr: '',"
+                  "  plex: { enabled: true, live_enabled: true }, jellyfin: { enabled: true, live_enabled: true }, emby: { enabled: false, live_enabled: true } };"
+                  + self.outputs_fns() +
+                  "setOutputOn('plex', false); setOutputOn('jellyfin', true); setOutputOn('emby', false);"
+                  "console.log(JSON.stringify({ plex: draft.plex, jellyfin: draft.jellyfin, emby: draft.emby }));")
+        got = run(script)
+        self.assertEqual(got["plex"], {"enabled": False, "live_enabled": False})
+        self.assertEqual(got["jellyfin"], {"enabled": True, "live_enabled": True})
+        self.assertEqual(got["emby"], {"enabled": False, "live_enabled": False})
 
-    def test_a_save_sends_no_video_on_demand_settings(self):
-        src = source("settings.js")
-        body = src[src.index("cfg = await api.putConfig({"):src.index("invalidate(\"config\");", src.index("cfg = await api.putConfig({"))]
-        self.assertNotRegex(body, r"(?m)^\s*plex\b")
-        self.assertIn("const jellyfin = { live_enabled: !!jf.live_enabled, url: jf.url };", src)
-        self.assertIn("const emby = { live_enabled: !!em.live_enabled, url: em.url };", src)
-        self.assertNotRegex(src, r"\b(jellyfin|emby)\.(enabled|folder|jellyfin_folder|emby_folder)\s*=")
+    def test_the_plex_guide_card_is_in_the_outputs_section_right_after_plex(self):
+        cards = self.settings_cards()
+        at = [i for i, (_, c) in enumerate(cards) if 'id="gPlex"' in c]
+        self.assertEqual(len(at), 1)
+        self.assertEqual(cards[at[0]][0], "outputs")
+        self.assertIn("<h2>Plex</h2>", cards[at[0] - 1][1])
 
     def test_every_menu_badge_names_a_section(self):
         js = source("settings.js")
@@ -1468,8 +1528,9 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
     def test_the_outputs_section_names_channels_dvr_in_the_menu(self):
         js = source("settings.js")
         tabs = re.search(r"^const TABS = \[.*?^\];\n", js, re.S | re.M).group(0)
-        out = run(tabs + "console.log(JSON.stringify(TABS.find(([id]) => id === 'outputs')[2]))")
-        self.assertEqual(out, "Channels DVR, Kodi, Plex guide data, Jellyfin, Emby")
+        out = run("let cfg = {};" + tabs + "const d = TABS.find(([id]) => id === 'outputs')[2];"
+                  "const a = d(); cfg = { plex_available: false }; console.log(JSON.stringify([a, d()]))")
+        self.assertEqual(out, ["Channels DVR, Kodi, Plex, Jellyfin, Emby", "Channels DVR, Kodi, Jellyfin, Emby"])
 
     def test_there_is_one_plex_sign_in_on_the_page(self):
         js = source("settings.js")
@@ -1508,18 +1569,32 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         self.assertIn('data-xf="name"', out)
 
     def test_a_sign_in_that_ends_in_an_error_still_reads_the_plex_status_again(self):
-        # the sign-in may be kept after an error: the badge and Disconnect must follow
+        # the sign-in is kept even when the Plex server could not be set up: the badge and Disconnect must follow
         fn = re.search(r"^function pollConnect\(.*?^}\n", source("settings.js"), re.S | re.M).group(0)
         stubs = ("const calls = []; const CONNECT_EVERY = 0; const root = { isConnected: true };"
                  "const drawConnect = () => {}; const toast = (t) => calls.push('toast ' + t);"
                  "const loadPlexStatus = () => calls.push('status'); const loadGuide = () => calls.push('guide');"
                  "let answer; const api = { plexConnectPoll: async () => answer }; let connect;")
         got = run(stubs + fn + "(async () => { const out = [];"
-                  "for (const a of [{ state: 'error', message: 'denied' }, { state: 'done', message: 'ok' }]) {"
+                  "for (const a of [{ state: 'error', message: 'no sidecar' }, { state: 'done', message: 'ok' }]) {"
                   " answer = a; calls.length = 0; connect = { pin: 1, until: Date.now() + 60000, timer: null };"
                   " pollConnect(connect); await new Promise((r) => setTimeout(r, 30)); out.push([...calls]); }"
                   "console.log(JSON.stringify(out)); })();")
         self.assertEqual(got, [["status", "guide"], ["toast Connected to Plex", "status", "guide"]])
+
+    def test_the_plex_card_and_its_sign_in_are_shown_without_the_plex_server(self):
+        _, card = self.card_with("<h2>Plex</h2>")
+        before = source("settings.js").split("<h2>Plex</h2>")[0].rsplit("\n", 1)[1]
+        self.assertNotIn("plex_available", before)
+        connect, server = card.index("data-plexconnect>"), card.index('data-plx="enabled"')
+        guard = card.index("plex_available")
+        self.assertLess(connect, guard)         # the sign-in comes before the part only a Plex server has
+        self.assertLess(guard, server)
+
+    def test_the_plex_guide_card_is_shown_without_the_plex_server(self):
+        self.card_with('id="gPlex"')
+        before = source("settings.js").split('id="gPlex"')[0].rsplit("\n", 1)[1]
+        self.assertNotIn("plex_available", before)
 
     def test_plex_guide_card_has_no_sign_in_of_its_own(self):
         for status in (dict(self.PLEX, connected=False, via=""), dict(self.PLEX, via="account"), None):
@@ -1549,7 +1624,7 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
     def test_plex_guide_card_says_what_is_missing(self):
         out = self.plex_card(dict(self.PLEX, connected=False, region=False, stations=0, matched=[], suggested=[]))
         self.assertIn("Plex is not connected", out)
-        self.assertIn("Press Connect to Plex above", out)
+        self.assertIn("Press Connect to Plex in the Plex card above", out)
         self.assertNotIn("#/settings/outputs", out)
         self.assertIn("No Auto-match region", out)
         self.assertIn("#/settings/general", out)
@@ -1796,11 +1871,11 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         for name in ("sourceBad", "sourceOut", "accessOf", "qualityOf"):
             fn += re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
-        stubs = ("const location = { port: '' }; const calls = []; let dirty = true, root = {}, tab = '';"
+        stubs = ("const location = { port: '' }; const calls = []; let dirty = true, savedPlex = '', root = {}, tab = '';"
                  "let cfg = { server: { base_url: 'http://old:7780' } };"
                  "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
                  " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
-                 " jellyfin: {}, emby: {}, quality: {}, recorder: { keep_days: 7, max_gb: 45 } };"
+                 " plex: { port: 32499 }, jellyfin: { folder: '', jellyfin_folder: '' }, emby: { folder: '', emby_folder: '' },  quality: {}, recorder: { keep_days: 7, max_gb: 45 } };"
                  "const api = { putConfig: async (b) => { calls.push(b.recorder); return { server: b.server, recorder: { keep_days: 14, max_gb: 45 } }; } };"
                  "const $ = () => null, $$ = () => []; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
@@ -1820,7 +1895,7 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         js = source("settings.js")
         fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
         before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
-        after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    // The key fields empty again)", js, re.S | re.M).group(0)
+        after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    savedPlex = )", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
         got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
 const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
@@ -2494,7 +2569,7 @@ setImmediate(() => console.log(JSON.stringify(out)));""" % script)
             "status.js": ["data-job="],
             "providers.js": ['data-act="add"', 'data-act="delete"', "data-addline", "data-rmline="],
             "settings.js": ["data-bkrestore=", "data-bkdel=", 'href="/api/backups/', "data-rmsrc=", "data-plexconnect",
-                            "data-plexdisconnect", "data-jfconnect", "data-jfdisconnect",
+                            "data-plexdisconnect", "data-jfconnect", "data-jfdisconnect", "${SERVER[dest].remove}",
                             "api.dvrBackupDownloadURL("],
         }
         for page, controls in marks.items():

@@ -1,5 +1,5 @@
-// Unsaved work kept on the server as you work: the Channels page's Auto-match suggestions.
-// Only a holding area: nothing is applied until the page's Save. One request at a time and the
+// Unsaved work kept on the server as you work: the Channels page's Auto-match suggestions and the On demand page's
+// adds and removes. Only a holding area: nothing is applied until the page's Save. One request at a time and the
 // newest copy wins; `rev` stops a stale page (another tab or device) from writing over newer work.
 import { toastError } from "./ui.js";
 

@@ -3,7 +3,6 @@ import shutil
 import socket
 import tempfile
 import unittest
-from unittest import mock
 
 from app import providers
 from app.providers import catalog, m3u, net
@@ -20,19 +19,6 @@ def make_provider(m3u_url, **extra):
     }
     provider.update(extra)
     return provider
-
-
-class OnDemandEntriesTests(unittest.TestCase):
-    """Movies and episodes in a playlist never become live channels."""
-
-    def test_movie_and_series_entries_are_left_out(self):
-        urls = ["http://p/live/u/p/1.ts", "http://p/u/p/2", "http://p/hls/3.m3u8", "http://p/movie/u/p/4.ts",
-                "http://p/series/u/p/5.mkv", "http://cdn/film.MP4?token=1", "http://cdn/show.mkv"]
-        parsed = {"header": {}, "entries": [{"url": u, "name": u, "group": "g", "tvg_id": "", "tvg_name": "",
-                                             "logo": ""} for u in urls]}
-        with mock.patch.object(m3u, "download", return_value=parsed):
-            streams = m3u.fetch_catalog(make_provider("http://p/get.m3u"))["streams"]
-        self.assertEqual(len(streams), 3)
 
 
 class ParseTests(unittest.TestCase):

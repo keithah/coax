@@ -201,6 +201,12 @@ def refresh(provider, get_config=None):
                                                          lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
             atomic_write_json(cache_path(provider_id), catalog)
+        if fresh.get("vod") is not None:
+            from . import vod
+            try:
+                vod.save(provider_id, fresh["vod"])
+            except ProviderError as exc:
+                log.warning("provider %s VOD list not updated: %s", provider_id, exc)
 
     report = diff(previous, catalog, provider.get("groups") or [])
     log.info("provider %s refreshed: %d streams in %d groups, %d added, %d removed, %d updated",

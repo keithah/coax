@@ -25,6 +25,8 @@ export const routes = {
   providerRefresh: (id) => `/api/providers/${enc(id)}/refresh?wait=1`,
   providerSources: (id) => `/api/providers/${enc(id)}/sources`,
   providerGroups: (id) => `/api/providers/${enc(id)}/groups`,
+  providerVod: (id, refresh) => `/api/providers/${enc(id)}/vod${refresh ? "?refresh=1" : ""}`,
+  providerVodSync: (id) => `/api/providers/${enc(id)}/vod/sync`,
   // {provider, group, q, offset, limit, all_groups}
   streams: (p) => `/api/catalog/streams${qs(p)}`,
   channels: () => "/api/channels",
@@ -41,15 +43,27 @@ export const routes = {
   automatchStart: () => "/api/automatch/start",
   automatchJob: (result) => `/api/automatch/job${result ? "?result=1" : ""}`,
   suggestions: () => "/api/suggestions",
+  ondemand: () => "/api/ondemand",
+  ondemandTitles: (p) => `/api/ondemand/titles${qs(p)}`,
+  ondemandDraft: () => "/api/ondemand/draft",
+  ondemandSave: () => "/api/ondemand/save",
+  ondemandAddAll: () => "/api/ondemand/add-all",
+  ondemandPreview: () => "/api/ondemand/preview",
   plexStatus: () => "/api/plex/status",
   plexConnect: () => "/api/plex/connect",
   plexConnectPoll: (pin) => `/api/plex/connect/${enc(pin)}`,
   plexDisconnect: () => "/api/plex/disconnect",
   jellyfinStatus: () => "/api/jellyfin/status",
+  jellyfinSync: () => "/api/jellyfin/sync",
   jellyfinConnect: () => "/api/jellyfin/connect",
   jellyfinConnectPoll: (id) => `/api/jellyfin/connect/${enc(id)}`,
   jellyfinDisconnect: () => "/api/jellyfin/disconnect",
+  jellyfinCheck: () => "/api/jellyfin/check",
+  jellyfinRemove: () => "/api/jellyfin/remove",
   embyStatus: () => "/api/emby/status",
+  embySync: () => "/api/emby/sync",
+  embyCheck: () => "/api/emby/check",
+  embyRemove: () => "/api/emby/remove",
   guide: () => "/api/guide",
   guideSources: () => "/api/guide/sources",
   guidePlex: () => "/api/guide/plex",
@@ -239,6 +253,9 @@ export const api = {
     put(routes.providerGroups(id) + (dryRun ? '?dry_run=1' : ''), {
       groups, event_groups: eventGroups, tv_only_changes: tvOnlyChanges,
     }),
+  getVod: (id, refresh = false) => get(routes.providerVod(id, refresh), { timeout: 600000 }),
+  setVod: (id, picks) => put(routes.providerVod(id), picks, { timeout: 600000 }),
+  syncVod: (id) => post(routes.providerVodSync(id), {}),
 
   streams: (params) => get(routes.streams(params)),
 
@@ -299,23 +316,37 @@ export const api = {
   suggestions: () => get(routes.suggestions()),
   saveSuggestions: (draft) => put(routes.suggestions(), draft),
 
+  ondemand: () => get(routes.ondemand(), { timeout: 60000 }),
+  ondemandTitles: (p) => get(routes.ondemandTitles(p), { timeout: 60000 }),
+  ondemandDraft: () => get(routes.ondemandDraft()),
+  saveOndemandDraft: (d) => put(routes.ondemandDraft(), d),
+  ondemandSave: (b) => post(routes.ondemandSave(), b, { timeout: 60000 }),
+  ondemandAddAll: (b) => post(routes.ondemandAddAll(), b, { timeout: 60000 }),
+  ondemandPreview: (b) => post(routes.ondemandPreview(), b, { timeout: 60000 }),
   plexStatus: () => get(routes.plexStatus()),
   // {pin_id, auth_url}: a plex.tv sign-in for the user to finish in a new tab
   plexConnect: () => post(routes.plexConnect(), {}, { timeout: 30000 }),
   // {state: "waiting" | "done" | "error", message}
   plexConnectPoll: (pin) => get(routes.plexConnectPoll(pin), { timeout: 30000 }),
-  // {message}: forgets the Plex sign-in used for guide data; nothing in Plex changes
+  // {message}: Coax leaves the Plex account (plex.tv device removed) and stops serving until the next Connect
   plexDisconnect: () => post(routes.plexDisconnect(), {}, { timeout: 30000 }),
-  // {enabled, reachable, server, message, signed_in, live}
+  // {enabled, reachable, libraries, files, last_sync, error}
   // Status makes one upstream read (5 s for Jellyfin/Emby reachability); the browser budget outlasts it.
   jellyfinStatus: () => get(routes.jellyfinStatus(), { timeout: 75000 }),
+  jellyfinSync: () => post(routes.jellyfinSync(), {}),
   // {id, code}: a Quick Connect code to enter in a Jellyfin app
   jellyfinConnect: (url) => post(routes.jellyfinConnect(), { url }, { timeout: 30000 }),
   // {state: "waiting" | "done" | "error", message, user}
   jellyfinConnectPoll: (id) => get(routes.jellyfinConnectPoll(id), { timeout: 30000 }),
   jellyfinDisconnect: () => post(routes.jellyfinDisconnect(), {}),
+  // {ok, message}
+  jellyfinCheck: () => post(routes.jellyfinCheck(), {}, { timeout: 30000 }),
+  jellyfinRemove: () => post(routes.jellyfinRemove(), {}, { timeout: 600000 }),
   // Emby: the same as Jellyfin, without Quick Connect
   embyStatus: () => get(routes.embyStatus(), { timeout: 75000 }),
+  embySync: () => post(routes.embySync(), {}),
+  embyCheck: () => post(routes.embyCheck(), {}, { timeout: 30000 }),
+  embyRemove: () => post(routes.embyRemove(), {}, { timeout: 600000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
   applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
 

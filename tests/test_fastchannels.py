@@ -949,6 +949,11 @@ class CatalogTests(unittest.TestCase):
         self.assertFalse(result["ok"])
         self.assertIn("without a sign-in", result["error"])
 
+    def test_no_vod_for_fastchannels(self):
+        from app.providers import vod
+        self.assertIsNone(vod.summary("p9"))
+        self.assertIsNone(vod.refresh(self.provider))   # not Xtream: never downloads, returns what is stored
+
     def test_send_patch_is_single_attempt(self):
         self.fake.set("/api/x", (200, {}, b"{}"))
         resp = net.send("PATCH", self.fake.url + "/api/x", self.provider, json_body={"a": 1})

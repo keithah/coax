@@ -62,6 +62,10 @@ server. Everything you set lives in one folder, `./data`.
 - [Guide](#guide)
 - [Sports](#sports)
 - [Event channels](#event-channels)
+- [Video on demand](#video-on-demand)
+- [On demand in Plex](#on-demand-in-plex)
+- [On demand in Jellyfin](#on-demand-in-jellyfin)
+- [On demand in Emby](#on-demand-in-emby)
 - [Live TV in Jellyfin](#live-tv-in-jellyfin)
 - [Live TV in Emby](#live-tv-in-emby)
 - [Live TV in Kodi](#live-tv-in-kodi)
@@ -152,10 +156,19 @@ Channel names, providers and logos below are made up for the demo.
 - **Transcoding (recommended)** to one fixed format (1080p or 720p, 60/30/50/25 fps, AAC stereo or Dolby
   Digital 5.1 audio) on Intel or AMD graphics (VAAPI), NVIDIA (NVENC), or the CPU. It is also what makes
   automatic failover possible.
+- **Video on demand**: your providers' movies and series in **Plex**, through coax's own Plex server (named
+  Coax, in every official Plex app), or in Channels DVR's own library, listed in Movies and TV Shows (so search
+  finds them), each labeled with the provider group it came from. Adding a lot of titles to Channels DVR
+  makes it slow and unstable (tens of thousands can freeze it), so use Plex, Jellyfin or Emby for big groups. On the **On demand** page you search the
+  catalog and pick single movies and shows for Plex, Channels DVR or both, or add a whole group with **Add all**
+  and let it keep up with the provider. No transcoding, no remuxing, no ffmpeg: coax only relays the provider's
+  file, byte for byte, so it goes through coax's VPN and counts against your provider's lines. Jellyfin and Emby
+  work too, with a Movies and a TV Shows library. See [Video on demand](#video-on-demand), [On demand in Plex](#on-demand-in-plex),
+  [On demand in Jellyfin](#on-demand-in-jellyfin) and [On demand in Emby](#on-demand-in-emby).
 - **Optional VPN** for all provider traffic using Gluetun.
 - A web UI with a live Status page: sessions, viewers, line usage, throughput, and the log. Each playing
   channel lists all its streams, with **Switch** to move to another one now, **Disable** to stop using one, and
-  a grip to drag them into a new order. **Stop stream** on a channel ends it at once and
+  a grip to drag them into a new order. **Stop stream** on a channel or an on demand play ends it at once and
   frees its provider line. The sidebar shows the public IP address coax uses, with its country
   and city, so you can see your VPN exit at a glance. The UI works on a phone too.
 
@@ -186,18 +199,51 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # Port for the web UI and the streams. Base URL in coax Settings must use this port
       - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
+      - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server. Plex apps connect here. Unused until Plex is switched on in coax Settings
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
+      - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
+      - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
+      - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
+      - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
+      - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
       - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to a folder with room. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
     restart: unless-stopped
     networks:
       - default
       - egress # Settings > VPN and WARP only: reaches the endpoint containers of docker-compose.endpoints.yml by name. Unused without them
+
+  # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
+  # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
+  # stores or plays your titles; coax serves them on its own Plex port (PLEX_PORT, 32499).
+  # OFF by default: set PLEX=1 in .env and run docker compose up -d to start it. Nothing to uncomment here.
+  # Its identity server URL in coax Settings: http://coax-plex:32400 (this compose file's network), or
+  # http://<this host's LAN IP>:33400 (or your PLEX_IDENTITY_PORT).
+  coax-plex:
+    image: plexinc/pms-docker:latest # Not pinned on purpose: it talks to Plex's servers, so take Plex's fixes
+    container_name: ${PLEX_CONTAINER_NAME:-coax-plex}
+    hostname: Coax # The server's name in Plex. Keep it Coax
+    deploy:
+      replicas: ${PLEX:-0} # 0 = off (the default), 1 = on. Set PLEX=1 in .env for on demand in Plex
+    ports:
+      - ${PLEX_IDENTITY_PORT:-33400}:32400 # Its admin address, for coax only: http://<host>:33400. Never forward it to the internet
+    environment:
+      - TZ=${TZ:-Etc/UTC} # Your timezone
+      - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax claim it (Connect to Plex). coax switches it off once connected, because Plex lets anyone on these networks in without signing in. Leave as is
+      - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
+      - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
+      - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
+    volumes:
+      - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
+    restart: unless-stopped
 
 networks:
   # Settings > VPN and WARP only. The network the endpoint containers (docker-compose.endpoints.yml) join, so coax
@@ -258,6 +304,7 @@ HOST_PORT=7780
 #   Linux:     HOST_DIR=/opt/coax                  ->  files in /opt/coax/data
 #   Unraid:    HOST_DIR=/mnt/user/appdata/coax     ->  files in /mnt/user/appdata/coax/data
 #   Synology:  HOST_DIR=/volume1/docker/coax       ->  files in /volume1/docker/coax/data
+# With PLEX=1 the coax-plex container keeps its files in a coax-plex folder here too.
 # Leave it empty to keep coax's files in a data folder next to this file.
 # The folder is created on first start, and coax fixes its ownership by itself.
 # Back this folder up; it is everything coax knows.
@@ -290,6 +337,91 @@ GPU_DEVICE=
 # Do not set both: Intel/AMD uses GPU_DEVICE above, NVIDIA uses this one.
 # Default: runc
 DOCKER_RUNTIME=
+
+
+# ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
+# Lets coax put your providers' movies and series into Channels DVR's library (Movies and
+# TV Shows). Only needed for that; live TV works without it. See "Video on demand" in the README.
+# Type the Imports folder inside Channels DVR's recordings folder, as this machine sees it:
+#   1. In the Channels DVR web page, open Settings and find the storage location of your recordings.
+#   2. Inside that folder is a folder named Imports (with Movies, TV and Videos in it). Use its full path.
+#   3. If Channels DVR runs in Docker, use the folder on this machine that is mapped to that location.
+# Examples:
+#   Unraid:    CHANNELS_DVR_IMPORTS=/mnt/user/TV/DVR/Imports
+#   Synology:  CHANNELS_DVR_IMPORTS=/volume1/TV/DVR/Imports
+# Channels DVR on another machine: share its Imports folder over the network, mount the share on this
+# machine, and use the mount's path. coax only writes inside Imports/Movies/.coax and Imports/TV/.coax.
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+CHANNELS_DVR_IMPORTS=
+
+
+# ----- PLEX (on demand in Plex) ----------------------------------------------------------------------
+# Lets coax show your providers' movies and series in Plex, as its own Plex server named Coax. Only
+# needed for that; live TV and Channels DVR work without it. See "On demand in Plex" in the README.
+#   1  = also start the coax-plex container: a small official Plex Media Server that gives coax its
+#        Plex identity. It never stores or plays your titles; coax serves them on PLEX_PORT.
+#   0  = no Plex: the coax-plex container is not started and coax hides every Plex option.
+# After PLEX=1, run  docker compose up -d , then in coax Settings switch Plex on, save and press
+# Connect to Plex: coax claims the server for your Plex account and tells Plex where the apps find it.
+# Default: 0
+PLEX=0
+
+
+# ----- PLEX_PORT (on demand in Plex) -----------------------------------------------------------------
+# The port where the Plex apps reach coax's Plex server, the same number on this machine and inside coax.
+# If you change it, type the same port as Port in coax Settings > Outputs > Plex.
+# Default: 32499
+PLEX_PORT=32499
+
+
+# ----- PLEX_IDENTITY_PORT (on demand in Plex) --------------------------------------------------------
+# The port on this machine for the coax-plex container's admin address. Only coax uses it.
+# In coax Settings the identity server URL is http://coax-plex:32400, or
+# http://<this machine's LAN IP>:33400 (with this port).
+# Never forward it to the internet.
+# Default: 33400
+PLEX_IDENTITY_PORT=33400
+
+
+# ----- ADVERTISE_IP (on demand in Plex, optional) ----------------------------------------------------
+# Leave it empty: on Connect, coax tells Plex where the apps find it (Base URL's host and the Plex
+# port). Only to override that, the full address, for example http://192.168.1.50:32499
+# Default: empty
+ADVERTISE_IP=
+
+
+# ----- PLEX_CLAIM (on demand in Plex) ----------------------------------------------------------------
+# Only if Connect to Plex in coax Settings cannot claim the server: a claim token from
+# https://www.plex.tv/claim (valid 4 minutes). Start coax-plex once with it, then empty it again.
+# Default: empty
+PLEX_CLAIM=
+
+
+# ----- JELLYFIN_FOLDER (on demand in Jellyfin) -------------------------------------------------------
+# Lets coax show your providers' movies and series in Jellyfin. Only needed for that; live TV works
+# without it. See "On demand in Jellyfin" in the README.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Jellyfin reads them.
+# Mount the same folder into your Jellyfin container too (read-only is enough), at the path you type
+# as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     JELLYFIN_FOLDER=/opt/coax-jellyfin
+#   Unraid:    JELLYFIN_FOLDER=/mnt/user/appdata/coax-jellyfin
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+JELLYFIN_FOLDER=
+
+
+# ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
+# Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
+# without it. See "On demand in Emby" in the README.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Emby reads them.
+# Mount the same folder into your Emby container too (read-only is enough), at the path you type
+# as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     EMBY_FOLDER=/opt/coax-emby
+#   Unraid:    EMBY_FOLDER=/mnt/user/appdata/coax-emby
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+EMBY_FOLDER=
 
 
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
@@ -348,6 +480,12 @@ DISCOVERY_BROADCAST=
 | `HOST_DIR` | the compose folder | The folder for coax on the host, without `/data` (for example `/opt/coax`, `/mnt/user/appdata/coax` on Unraid, `/volume1/docker/coax` on Synology). coax keeps everything in a `data` folder inside it. |
 | `TZ` | `Etc/UTC` | Your timezone, for log timestamps and the daily backup. |
 | `GPU_DEVICE`, `DOCKER_RUNTIME` | `/dev/null`, `runc` | GPU transcoding. See [GPU transcoding](#gpu-transcoding). |
+| `CHANNELS_DVR_IMPORTS` | `/dev/null` (off) | Channels DVR's Imports folder, for your providers' movies and series. See [Video on demand](#video-on-demand). |
+| `PLEX` | `0` (off) | `1` also starts the `coax-plex` container. See [On demand in Plex](#on-demand-in-plex). |
+| `ADVERTISE_IP` | empty | Optional. Overrides the address Plex apps are given for coax (coax sets it itself on Connect). |
+| `PLEX_PORT`, `PLEX_IDENTITY_PORT` | `32499`, `33400` | The port Plex apps use for coax, and the `coax-plex` admin page. |
+| `PLEX_CLAIM` | empty | A claim token from [plex.tv/claim](https://www.plex.tv/claim), only if Connect to Plex in coax Settings cannot claim the server. |
+| `JELLYFIN_FOLDER` | `/dev/null` (off) | The folder for coax's `.strm` files, mounted into Jellyfin too. See [On demand in Jellyfin](#on-demand-in-jellyfin). |
 | `COMPOSE_FILE`, `DISCOVERY_PARENT`, `DISCOVERY_BROADCAST` | unset, empty, empty | Optional, Linux only. HDHomeRun discovery: see below. |
 
 
@@ -480,11 +618,12 @@ services:
     ports:
       - ${HOST_PORT:-7780}:7780 # coax shares Gluetun's network, so coax's port is published here. Base URL in coax Settings must use this port
       - 7782:7782 # The same over https, published here for the same reason, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
+      - ${PLEX_PORT:-32499}:${PLEX_PORT:-32499} # On demand in Plex only: coax's own Plex server, published here for the same reason. LAN traffic from the Plex apps, not VPN traffic. Unused until Plex is switched on in coax Settings
       - 65001:65001/udp # HDHomeRun discovery, published here for the same reason, for an app given coax's address. For apps that find coax by themselves, add docker-compose.vpn-discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
       # ── Your LAN ────────────────────────────────────────────────────────────
       - FIREWALL_OUTBOUND_SUBNETS=${LAN_SUBNETS:?set LAN_SUBNETS in .env} # Your LAN, for example 192.168.1.0/24, so coax can reach Channels DVR. Required
-      - FIREWALL_INPUT_PORTS=7780,7782,65001 # Lets your LAN in: 7780 for coax's web UI and streams, 7782 for the same over https, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers), not VPN traffic. Leave as is
+      - FIREWALL_INPUT_PORTS=7780,7782,${PLEX_PORT:-32499},65001 # Lets your LAN in: 7780 for coax's web UI and streams, 7782 for HTTPS, PLEX_PORT (32499) for coax's Plex server, 65001 for HDHomeRun discovery. LAN traffic (Channels DVR, browsers, the Plex apps), not VPN traffic. Leave as is
       # ── VPN ─────────────────────────────────────────────────────────────────
       # Set VPN_SERVICE_PROVIDER and VPN_TYPE, then the values your provider's page lists:
       # https://github.com/qdm12/gluetun-wiki/tree/main/setup/providers. Leave the rest empty; Gluetun ignores empty values.
@@ -529,9 +668,43 @@ services:
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
+      - PLEX=${PLEX:-0} # On demand in Plex: 1 = on (also starts the coax-plex container below), 0 = off (the default). Off hides every Plex option in coax
     volumes:
       - ${HOST_DIR:-.}/data:/data # Everything coax keeps (settings, backups, caches) goes in a data folder inside HOST_DIR. Created on first start; coax fixes its ownership itself
+      - ${CHANNELS_DVR_IMPORTS:-/dev/null}:/imports # Video on demand only. Set CHANNELS_DVR_IMPORTS to the Imports folder inside Channels DVR's recordings folder. The default /dev/null always exists and leaves video on demand off
+      - ${HOST_DIR:-.}/coax-plex/config:/plex-identity:ro # On demand in Plex only: the coax-plex container's config (its certificate and server id), read-only
+      - ${HOST_DIR:-.}/coax-plex/control-media:/plex-control # On demand in Plex only: coax makes the two tiny control videos the coax-plex container needs here, on its own
+      - ${JELLYFIN_FOLDER:-/dev/null}:/jellyfin # On demand in Jellyfin only. Set JELLYFIN_FOLDER to a folder for coax's .strm files and mount the same folder into Jellyfin (see the README). The default /dev/null always exists and leaves it off
+      - ${EMBY_FOLDER:-/dev/null}:/emby # On demand in Emby only. Set EMBY_FOLDER to a folder for coax's .strm files and mount the same folder into Emby (see the README). The default /dev/null always exists and leaves it off
       - ${RECORDINGS_FOLDER:-/dev/null}:/recordings # Recordings of protected channels only. Set RECORDINGS_FOLDER to a folder with room. The default /dev/null always exists and leaves recording off. Outside /data, so backups stay small
+    restart: unless-stopped
+
+  # On demand in Plex only. A small official Plex Media Server that gives coax a real Plex identity: it is claimed with your
+  # Plex account (Connect to Plex in coax Settings), holds the certificate and checks who may see the titles. It never
+  # stores or plays your titles; coax serves them on its own Plex port (PLEX_PORT, 32499).
+  # OFF by default: set PLEX=1 in .env and run docker compose up -d to start it. Nothing to uncomment here.
+  # In this VPN file it does NOT go through Gluetun: it sits on its own network and talks only to Plex's servers
+  # (plex.tv); your IPTV provider never sees it. Plex's servers see your home address, as with any Plex server.
+  # coax lives inside Gluetun's network, so its identity server URL in coax Settings is
+  # http://<this host's LAN IP>:33400 (or your PLEX_IDENTITY_PORT).
+  coax-plex:
+    image: plexinc/pms-docker:latest # Not pinned on purpose: it talks to Plex's servers, so take Plex's fixes
+    container_name: ${PLEX_CONTAINER_NAME:-coax-plex}
+    hostname: Coax # The server's name in Plex. Keep it Coax
+    deploy:
+      replicas: ${PLEX:-0} # 0 = off (the default), 1 = on. Set PLEX=1 in .env for on demand in Plex
+    ports:
+      - ${PLEX_IDENTITY_PORT:-33400}:32400 # Its admin address, for coax only: http://<host>:33400. Never forward it to the internet
+    environment:
+      - TZ=${TZ:-Etc/UTC} # Your timezone
+      - ADVERTISE_IP=${ADVERTISE_IP} # Optional. On Connect, coax tells Plex where the apps find it (Base URL's host and the Plex port). Only to override that, for example http://192.168.1.50:32499
+      - ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 # Lets coax claim it (Connect to Plex). coax switches it off once connected, because Plex lets anyone on these networks in without signing in. Leave as is
+      - PLEX_CLAIM=${PLEX_CLAIM} # Only if Connect to Plex in coax Settings cannot claim the server: a token from https://www.plex.tv/claim (valid 4 minutes). Empty it again afterwards
+      - PLEX_UID=${PLEX_UID:-1000} # Owner of its config files. 1000 is coax's own user, so coax can read the certificate
+      - PLEX_GID=${PLEX_GID:-1000} # Group of its config files. 1000 is coax's own group
+    volumes:
+      - ${HOST_DIR:-.}/coax-plex/config:/config # Its Plex settings, claim and certificate. Created on first start
+      - ${HOST_DIR:-.}/coax-plex/control-media:/control-media:ro # The two tiny control videos for the Coax Movies and Coax TV Shows libraries. coax makes them
     restart: unless-stopped
 ```
 
@@ -596,6 +769,7 @@ HOST_PORT=7780
 #   Linux:     HOST_DIR=/opt/coax                  ->  files in /opt/coax/data
 #   Unraid:    HOST_DIR=/mnt/user/appdata/coax     ->  files in /mnt/user/appdata/coax/data
 #   Synology:  HOST_DIR=/volume1/docker/coax       ->  files in /volume1/docker/coax/data
+# With PLEX=1 the coax-plex container keeps its files in a coax-plex folder here too.
 # Leave it empty to keep coax's files in a data folder next to this file.
 # The folder is created on first start, and coax fixes its ownership by itself. Back it up.
 # Default: the folder this file is in (so ./data)
@@ -627,6 +801,93 @@ GPU_DEVICE=
 # Do not set both: Intel/AMD uses GPU_DEVICE above, NVIDIA uses this one.
 # Default: runc
 DOCKER_RUNTIME=
+
+
+# ----- CHANNELS_DVR_IMPORTS (video on demand) --------------------------------------------------------
+# Lets coax put your providers' movies and series into Channels DVR's library (Movies and
+# TV Shows). Only needed for that; live TV works without it. See "Video on demand" in the README.
+# Type the Imports folder inside Channels DVR's recordings folder, as this machine sees it:
+#   1. In the Channels DVR web page, open Settings and find the storage location of your recordings.
+#   2. Inside that folder is a folder named Imports (with Movies, TV and Videos in it). Use its full path.
+#   3. If Channels DVR runs in Docker, use the folder on this machine that is mapped to that location.
+# Examples:
+#   Unraid:    CHANNELS_DVR_IMPORTS=/mnt/user/TV/DVR/Imports
+#   Synology:  CHANNELS_DVR_IMPORTS=/volume1/TV/DVR/Imports
+# Channels DVR on another machine: share its Imports folder over the network, mount the share on this
+# machine, and use the mount's path. coax only writes inside Imports/Movies/.coax and Imports/TV/.coax.
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+CHANNELS_DVR_IMPORTS=
+
+
+# ----- PLEX (on demand in Plex) ----------------------------------------------------------------------
+# Lets coax show your providers' movies and series in Plex, as its own Plex server named Coax. Only
+# needed for that; live TV and Channels DVR work without it. See "On demand in Plex" in the README.
+#   1  = also start the coax-plex container: a small official Plex Media Server that gives coax its
+#        Plex identity. It never stores or plays your titles; coax serves them on PLEX_PORT.
+#   0  = no Plex: the coax-plex container is not started and coax hides every Plex option.
+# After PLEX=1, run  docker compose up -d , then in coax Settings switch Plex on, save and press
+# Connect to Plex: coax claims the server for your Plex account and tells Plex where the apps find it.
+# Default: 0
+PLEX=0
+
+
+# ----- PLEX_PORT (on demand in Plex) -----------------------------------------------------------------
+# The port where the Plex apps reach coax's Plex server, the same number on this machine and inside coax.
+# Because coax lives inside Gluetun's network, this port is published on the Gluetun container and
+# allowed in its firewall. That is LAN traffic from the Plex apps, not VPN traffic.
+# If you change it, type the same port as Port in coax Settings > Outputs > Plex.
+# Default: 32499
+PLEX_PORT=32499
+
+
+# ----- PLEX_IDENTITY_PORT (on demand in Plex) --------------------------------------------------------
+# The port on this machine for the coax-plex container's admin address. Only coax uses it.
+# coax lives inside Gluetun's network, so in coax Settings the identity server URL is
+# http://<this machine's LAN IP>:33400 (with this port).
+# Never forward it to the internet.
+# Default: 33400
+PLEX_IDENTITY_PORT=33400
+
+
+# ----- ADVERTISE_IP (on demand in Plex, optional) ----------------------------------------------------
+# Leave it empty: on Connect, coax tells Plex where the apps find it (Base URL's host and the Plex
+# port). Only to override that, the full address, for example http://192.168.1.50:32499
+# Default: empty
+ADVERTISE_IP=
+
+
+# ----- PLEX_CLAIM (on demand in Plex) ----------------------------------------------------------------
+# Only if Connect to Plex in coax Settings cannot claim the server: a claim token from
+# https://www.plex.tv/claim (valid 4 minutes). Start coax-plex once with it, then empty it again.
+# Default: empty
+PLEX_CLAIM=
+
+
+# ----- JELLYFIN_FOLDER (on demand in Jellyfin) -------------------------------------------------------
+# Lets coax show your providers' movies and series in Jellyfin. Only needed for that; live TV works
+# without it. See "On demand in Jellyfin" in the README.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Jellyfin reads them.
+# Mount the same folder into your Jellyfin container too (read-only is enough), at the path you type
+# as "Folder (Jellyfin)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     JELLYFIN_FOLDER=/opt/coax-jellyfin
+#   Unraid:    JELLYFIN_FOLDER=/mnt/user/appdata/coax-jellyfin
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+JELLYFIN_FOLDER=
+
+
+# ----- EMBY_FOLDER (on demand in Emby) ---------------------------------------------------------------
+# Lets coax show your providers' movies and series in Emby. Only needed for that; live TV works
+# without it. See "On demand in Emby" in the README.
+# A shared folder: coax writes its .strm files here, in a Movies and a TV Shows folder, and Emby reads them.
+# Mount the same folder into your Emby container too (read-only is enough), at the path you type
+# as "Folder (Emby)" in coax Settings (/media/coax unless changed). Examples:
+#   Linux:     EMBY_FOLDER=/opt/coax-emby
+#   Unraid:    EMBY_FOLDER=/mnt/user/appdata/coax-emby
+# Empty means /dev/null, a harmless placeholder (Docker needs a path that exists) that leaves it off.
+# Default: /dev/null
+EMBY_FOLDER=
 
 
 # ----- RECORDINGS_FOLDER (recordings of protected channels) -------------------------------------------
@@ -851,8 +1112,9 @@ Everything from the table above applies, plus:
    can catch IPTV provider, guide and logo servers, so the compose file turns all three off
    (`BLOCK_MALICIOUS`, `BLOCK_SURVEILLANCE`, `BLOCK_ADS`; Gluetun itself turns the malware list on by
    default). To turn one on, add it to `.env`, for example `BLOCK_MALICIOUS=on`.
-4. **Ports.** coax shares Gluetun's network, so `HOST_PORT` is published on the `gluetun` service, and Gluetun's
-   firewall lets your LAN in on it (`FIREWALL_INPUT_PORTS`).
+4. **Ports.** coax shares Gluetun's network, so `HOST_PORT` (and `PLEX_PORT`, for
+   [On demand in Plex](#on-demand-in-plex)) is published on the `gluetun` service, and Gluetun's firewall lets
+   your LAN in on both (`FIREWALL_INPUT_PORTS`).
 
 5. **HDHomeRun discovery** (optional, Linux only). `docker-compose.vpn-discovery.yml` does for the VPN setup what
    [`docker-compose.discovery.yml`](#run-it-without-a-vpn) does without one: coax shares Gluetun's network, so
@@ -1291,32 +1553,47 @@ skips backups on a provider that is playing elsewhere by another route.
 
 Compose is the supported way to run coax. If you only have plain `docker`, these commands build exactly what the
 compose files build. Set the values in the first lines, then paste the whole block into a shell in the folder
-where coax should keep its files.
+where coax should keep its files. Leave out the `coax-plex` lines (and `PLEX=1`) if you don't want
+[On demand in Plex](#on-demand-in-plex); coax then hides every Plex option.
 
 **Without a VPN**
 
 ```sh
 TZ=America/New_York   # your time zone
+PLEX=1                # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 
 docker network create coax
 docker network create coax-egress   # for the VPN and WARP endpoints (Choosing the path)
 
 docker run -d --name coax --network coax --restart unless-stopped \
-  -p 7780:7780 -p 7782:7782 -p 65001:65001/udp \
-  -e TZ="$TZ" \
+  -p 7780:7780 -p 7782:7782 -p 32499:32499 -p 65001:65001/udp \
+  -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
+  -v "$PWD/coax-plex/config:/plex-identity:ro" \
+  -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/keithah/coax:latest
 docker network connect coax-egress coax
+
+[ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
+  -p 33400:32400 \
+  -e TZ="$TZ" -e ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -e PLEX_UID=1000 -e PLEX_GID=1000 \
+  -v "$PWD/coax-plex/config:/config" \
+  -v "$PWD/coax-plex/control-media:/control-media:ro" \
+  plexinc/pms-docker:latest
 ```
+
+The identity server URL in coax Settings is `http://coax-plex:32400`.
 
 **With a VPN (Gluetun)**
 
 Gluetun's settings depend on your VPN; the lines below are for a WireGuard provider, and the
 [Gluetun wiki](https://github.com/qdm12/gluetun-wiki) lists what yours needs. coax shares Gluetun's network, so
-its ports are published on Gluetun.
+its ports are published on Gluetun. `coax-plex` is not attached to Gluetun: it talks to Plex directly, never
+through the VPN.
 
 ```sh
 TZ=America/New_York        # your time zone
+PLEX=1                     # 1 = on demand in Plex (starts coax-plex), 0 = no Plex
 LAN_SUBNETS=192.168.1.0/24 # your home network, so your devices can reach coax
 VPN_SERVICE_PROVIDER=      # for example mullvad, windscribe or custom
 WIREGUARD_PRIVATE_KEY=     # from your VPN provider
@@ -1326,21 +1603,34 @@ docker network create coax
 
 docker run -d --name coax-gluetun --network coax --restart unless-stopped \
   --cap-add NET_ADMIN --device /dev/net/tun:/dev/net/tun \
-  -p 7780:7780 -p 7782:7782 -p 65001:65001/udp \
-  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,7782,65001 \
+  -p 7780:7780 -p 7782:7782 -p 32499:32499 -p 65001:65001/udp \
+  -e TZ="$TZ" -e FIREWALL_OUTBOUND_SUBNETS="$LAN_SUBNETS" -e FIREWALL_INPUT_PORTS=7780,7782,32499,65001 \
   -e VPN_SERVICE_PROVIDER="$VPN_SERVICE_PROVIDER" -e VPN_TYPE=wireguard \
   -e WIREGUARD_PRIVATE_KEY="$WIREGUARD_PRIVATE_KEY" -e WIREGUARD_ADDRESSES="$WIREGUARD_ADDRESSES" \
   -e BLOCK_MALICIOUS=off -e BLOCK_SURVEILLANCE=off -e BLOCK_ADS=off \
   qmcgaw/gluetun:latest
 
 docker run -d --name coax --network container:coax-gluetun --restart unless-stopped \
-  -e TZ="$TZ" \
+  -e TZ="$TZ" -e PLEX="$PLEX" \
   -v "$PWD/data:/data" \
+  -v "$PWD/coax-plex/config:/plex-identity:ro" \
+  -v "$PWD/coax-plex/control-media:/plex-control" \
   ghcr.io/keithah/coax:latest
+
+[ "$PLEX" = 1 ] && docker run -d --name coax-plex --hostname Coax --network coax --restart unless-stopped \
+  -p 33400:32400 \
+  -e TZ="$TZ" -e ALLOWED_NETWORKS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16 -e PLEX_UID=1000 -e PLEX_GID=1000 \
+  -v "$PWD/coax-plex/config:/config" \
+  -v "$PWD/coax-plex/control-media:/control-media:ro" \
+  plexinc/pms-docker:latest
 ```
 
-To add GPU transcoding or recordings of protected channels, add the matching option to the `coax` line
-(the compose files show each one): `--device /dev/dri` or `--runtime nvidia`, `-v <recordings folder>:/recordings`. To update, `docker pull` each image, then remove and run the containers again
+Behind the VPN, coax reaches `coax-plex` through your home network: the identity server URL in coax Settings is
+`http://<this host's LAN IP>:33400`, and that address must be inside `LAN_SUBNETS`.
+
+To add GPU transcoding, video on demand in Channels DVR, Jellyfin or Emby, or recordings of protected channels, add the matching option to the `coax` line
+(the compose files show each one): `--device /dev/dri` or `--runtime nvidia`, `-v <Imports folder>:/imports`,
+`-v <Jellyfin folder>:/jellyfin`, `-v <Emby folder>:/emby`, `-v <recordings folder>:/recordings`. To update, `docker pull` each image, then remove and run the containers again
 with the same commands; everything coax keeps is in `data`.
 
 ## First run
@@ -1348,7 +1638,7 @@ with the same commands; everything coax keeps is in `data`.
 1. **Settings.** Set the *Base URL* to the address your DVR uses to reach coax, for example
    `http://192.168.1.50:7780` (use the host's LAN IP, not `localhost`). Set the *DVR server URL* to your
    Channels DVR, for example `http://192.168.1.60:8089`. coax needs it for Gracenote search, tuner sharing,
-   recordings, event channel guide data, its channels on the Guide page and the one-click Add to
+   recordings, event channel guide data, its channels on the Guide page, video on demand and the one-click Add to
    Channels DVR.
 2. **Providers.** Add a provider:
    - *Xtream Codes*: the server URL (`http://host:port`) and a username and password.
@@ -1604,17 +1894,18 @@ history in `dvr-history.jsonl` in the data folder.
 ## Settings reference
 
 The *Settings* page, in six sections picked from the menu beside it (above it on narrower screens): **General**,
-**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels go: Channels DVR,
-Kodi, Plex guide data, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for Channels DVR,
-Jellyfin and Emby, with each platform's settings below it. The menu shows what three sections are set to: the transcode format, which outputs are on,
+**Guide**, **Transcode**, **Outputs**, **VPN** and **Access**. Outputs is where channels and on demand titles go: Channels DVR,
+Kodi, Plex, Jellyfin and Emby, any number of them at once. A board at the top has an on/off switch for each platform but
+Kodi, which needs none, with each platform's settings below it. The Plex, Jellyfin and Emby switches cover both their on demand and Live TV features;
+switching one off clears both. The menu shows what three sections are set to: the transcode format, which outputs are on,
 and whether the VPN is on with how many of its endpoints are switched on. One *Save* covers every section. Everything is
 saved in `data/config.json`.
 
 | Section | Setting | What it does |
 | --- | --- | --- |
-| General | Base URL | Required. The address written into the M3U stream links. Must be reachable from the DVR. |
-| Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
-| Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page and Add to Channels DVR. |
+| General | Base URL | Required. The address written into the M3U stream links and the video on demand files. Must be reachable from the DVR. |
+| Outputs | Channels DVR | The Channels DVR switch in the Outputs board (on by default). Off is a pause: coax stops syncing lineups (and refuses *Add to Channels DVR*), stops extending recordings, and adds no on demand titles to Channels DVR; the lineup playlists are still served, and what is already in Channels DVR stays. Switched back on, it pushes what changed meanwhile. |
+| Outputs | DVR server URL | In the Channels DVR card. Your Channels DVR, `http://IP:8089`. Needed for Gracenote search, tuner sharing, recordings, event channels, Channels DVR's channels on the Guide page, video on demand and Add to Channels DVR. |
 | Outputs | Channels DVR backups, maintenance, clients and Trash | Four cards that read your Channels DVR and, for an admin, change it. Each has its own Refresh, and nothing here is part of Save. **Backups** lists the backups Channels DVR keeps: *Back up now* makes one, and each can be downloaded, deleted or restored; *Restore from file* restores a backup you pick from this device. A restore restarts Channels DVR and cuts every recording in progress, so coax asks first and then says whether the DVR came back. **Maintenance** has a button for each upkeep job of Channels DVR (scan personal media, prune removed media, reindex search, update movie info, update audio fingerprints, fetch guide updates, download the whole guide again, refresh virtual channels, refresh station logos, reprocess commercials, clear the streaming cache). A button only starts the job; Channels DVR does the work. Downloading the whole guide again and clearing the cache ask first. *Move missing content to Trash* moves the listed items whose file is gone, and leaves alone a file that is back on disk. **Clients** lists every device Channels DVR knows. Click one to see its settings beside the global ones, rename it, remove it, set one setting or put it back to its default, pick its sidebar (15 items at most), type its channel collections, copy every setting from another client or from the global settings, or reset its settings (the sidebar and channel collections are kept). **Trash** is a list only: empty it or bring files back in Channels DVR. A manager sees the lists without the buttons. |
 | Outputs | Kodi | The address and each lineup's ID to type in the `pvr.coax` add-on. There is nothing to switch on. See [Live TV in Kodi](#live-tv-in-kodi). |
 | General | Recordings | Limit saved recordings by age in days or total size in GB. Zero disables that limit. Cleanup runs daily and after a recording ends. |
@@ -1622,16 +1913,17 @@ saved in `data/config.json`.
 | General | Port | The port coax listens on inside the container (7780). Takes effect after a restart; leave it unless you know you need it, and change `HOST_PORT` instead. |
 | General | Auto-match region | Country and postal code. Auto-match only trusts Gracenote stations in these areas' lineups. Add several if you watch channels from several countries. The [Guide](#guide) page matches by name only for these countries. |
 | Guide | Standalone XMLTV sources | Extra guide feeds for the per-channel XMLTV picker, each with its own refresh interval, besides each provider's own feed. |
-| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests, and the accounts with what each may watch (see [Users](#users)). *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
+| General | Backups | Daily backup on or off, the time (03:30 by default) and how many to keep (14). Backups hold every setting, provider, channel and lineup, plus Smart Standby history, the bell, each channel's stream history, the Channels DVR viewing history, the game channels' numbers and Record requests, Plex's resume points and watched marks, and the accounts with what each may watch (see [Users](#users)). *Back up now*, *Restore* (which backs up the current state first), *Download* and delete are on the same card. |
 | Transcode | Transcode | `off` (the default, passthrough) or one fixed format such as `1080p60` (recommended). Antenna channels that play through coax are converted even when off. See [GPU transcoding](#gpu-transcoding). |
 | General | Sports schedules | *TheSportsDB API key* (optional): adds leagues ESPN does not cover and is a fallback when ESPN is down, and describes event slots no league covers. A paid (premium) key adds every game of the day and TV listings by country. See [Sports](#sports) and [Event channels](#event-channels). |
 | Transcode | Always send Dolby Digital 5.1 (640 kbps) | Transcoding only. Every channel goes out as Dolby Digital 5.1; off means AAC stereo at 192 kbps. See [Presets](#presets). |
 | Transcode | Audio language | Transcoding only. The language coax plays when a channel carries it; otherwise the provider's main track. |
 | Transcode | Quality limits for coax's apps | The most a live stream may use, one choice for Home and one for Away: no limit (the default), a picture height or a bitrate. See [Quality limits](#quality-limits). |
-| Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex**, on the same card (any Plex account; no Plex Media Server, nothing to install and no variable to set; **Disconnect** forgets the sign-in), and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
+| Outputs | Plex | Serve on demand titles to Plex (off by default), the identity server URL (the `coax-plex` admin address, `http://IP:33400`, required when on), the identity folder (`/plex-identity`, where the compose file mounts `coax-plex`'s config) and the port Plex apps use (32499). **Connect to Plex** is the one Plex sign-in for everything coax does with Plex. It works without the Plex server: coax keeps the sign-in to read Plex's guide (*Plex guide data*, below). With the Plex server switched on, the same sign-in claims the server for your Plex account and sets it up. **Disconnect** forgets the sign-in and takes Coax out of your Plex account (a coax started without the Plex server cannot remove it: Coax stays listed in your Plex account until you remove it there, or press Disconnect once the Plex server is set up). The status line shows the port, the certificate, the connection, the libraries and the metadata progress (*Plex details looked up*). *Convert for apps that cannot play a title as it is* (on by default), *Always convert old formats* (off by default) and *Also convert 4K, HDR and Dolby Vision video* decide whether coax converts for apps that cannot play a title directly. See [On demand in Plex](#on-demand-in-plex). |
+| Outputs | Plex guide data | *Fill channels without programs from Plex's guide* (off by default). It needs **Connect to Plex** (any Plex account; no Plex server) and an Auto-match region. After each guide refresh coax looks for each channel's Plex station by call sign and name, and keeps it only when the station lists the same shows at the same time as the channel's own guide. A channel that got no programs from its own guide in a lineup then gets that station's programs in the lineup's XMLTV, for Kodi, Jellyfin and any other player that reads it. A channel with programs of its own is left alone. The card lists what was matched. |
 | Guide | Free Gracenote listings | Lineups from the public listings grid that zap2it became (United States and Canada, no account). Pick a country, type a postal code, press *Find lineups* and add your cable, satellite or antenna lineup; add as many as you like, then save. A channel with a Gracenote station and no programs from another guide then gets that station's next 14 days in the XMLTV coax serves to Kodi, Jellyfin and other players. Each lineup is downloaded in the background twice a day, and at once when a channel gets a station it carries. A failed download keeps the listings already there and is tried again after an hour. Channels DVR keeps using its own Gracenote guide, and the Guide page's search does not include these programs. It is an unofficial web address that the site can change or block at any time. |
-| Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
-| Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
+| Outputs | Jellyfin | Put on demand titles in Jellyfin (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full); the folder as coax sees it (`/jellyfin`, where the compose file mounts `JELLYFIN_FOLDER`) and as Jellyfin sees it (`/media/coax` by default). **Disconnect** forgets the Quick Connect sign-in, *Check folder* tests that coax can write the folder, and *Sync now* updates Jellyfin at once. See [On demand in Jellyfin](#on-demand-in-jellyfin). *Serve live channels to Jellyfin* (off by default) is separate: same URL and credential (an API key or a Quick Connect sign-in is accepted, but a Quick Connect token may lack the *ManageLiveTV* permission and Jellyfin refuses provisioning then — use an API key if that happens), one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically. Off is a pause: the tuners stay in Jellyfin. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
+| Outputs | Emby | Put on demand titles in Emby (off by default): the Emby URL and API key (both required when on; the key is never shown again in full), the folder as coax sees it (`/emby`, where the compose file mounts `EMBY_FOLDER`) and as Emby sees it (`/media/coax` by default). *Check folder* tests that coax can write the folder, and *Sync now* updates Emby at once. See [On demand in Emby](#on-demand-in-emby). *Serve live channels to Emby* (off by default) is separate and uses the same URL and API key: one tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. To find the ads of protected channels, the apps send their captions to coax also with this off: it then writes none down, and holds the last words in memory only while the channel plays. With it on, the channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
@@ -1671,7 +1963,7 @@ listed in Logs > Audit. The app gets every channel of the
 lineups that are switched on that its user may watch (see [Users](#users)), each once, sorted into its group, with
 the lineups' guide. On your home network an app password picks that user's channels; any other login gets the
 default user's. Streams play through coax
-like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no
+like a Channels DVR tune, so they use your provider lines the same way. Live channels only: no on demand or
 catch-up through this.
 
 **Plex (HDHomeRun).** coax shows each lineup as an HDHomeRun tuner for Plex Live TV, or Emby and Jellyfin set up
@@ -1682,7 +1974,8 @@ or if Plex does not list them (Plex on the same machine as coax, or on another n
 `<coax>:7780` adds the first lineup that is switched on, and `http://<coax>:7780/hdhr/<lineup id>` any lineup (the
 lineup id is in the lineup's M3U address). Home network only.
 
-Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add) are on the *Providers* page; see [First run](#first-run).
+Per-provider settings (stream format, refresh interval, lines and stream limits, groups, auto add, video on
+demand) are on the *Providers* page; see [First run](#first-run).
 
 ### Mail server
 
@@ -2675,21 +2968,446 @@ list also has TheSportsDB's leagues.
   picture and the venue.
 - The Slots notes above about the Gracenote station and the confirmation apply to teams too.
 
+## Video on demand
+
+Most providers also have a large library of movies and series. coax can show the ones you choose in two places,
+and each title can go to either or both:
+
+- **Plex** (recommended): coax serves them as its own Plex server, named Coax, to every official Plex app.
+  Nothing is imported, so a whole group of tens of thousands of titles is there at once and Plex stays fast. See
+  [On demand in Plex](#on-demand-in-plex).
+- **Channels DVR**: coax puts them into Channels DVR's own library, under **Movies** and **TV Shows** next to
+  your recordings and your own media, where Channels DVR's search finds them, each labeled with its provider
+  group. They get artwork and descriptions and remember where you stopped. They never appear in the guide.
+
+> [!WARNING]
+> **Adding a lot of titles to Channels DVR makes it slow and unstable.** Every movie screen and every new movie makes Channels
+> DVR walk its whole movie list, so tens of thousands of titles make it crawl (at about 92,000 movies, adding a
+> couple of dozen at once took minutes each, and its apps waited behind them). Keep Channels DVR to hand-picked
+> titles and small groups, and use Plex, Jellyfin or Emby for big groups.
+
+You choose in two ways, on the **On demand** page, with the **Channels**, **Plex**, **Jellyfin** and **Emby**
+boxes next to *Add* saying where the titles go (Plex, Jellyfin and Emby show once they are switched on in
+Settings):
+
+- **Pick titles one by one.** Search the catalog, check a movie or a show, press *Add* and *Save*. Good for
+  watching one title soon: only what you pick goes to Channels DVR, ahead of anything else coax is adding or
+  removing, and a pick for Plex is there at once.
+- **Add all** for a whole group, with a switch for each destination. Every title in the group goes there, and so
+  does everything the provider adds to it later. In Channels DVR a large group takes hours to add, keeps
+  Channels DVR busy meanwhile and slows it down for good once it is in: use Plex, Jellyfin or Emby for it.
+  With three or more destinations shown, the switches are compact pills: **C**, **P**, **J** and **E**.
+
+**Passthrough only.** Video on demand is never transcoded or remuxed, and ffmpeg is not involved at all. coax is
+only a relay: the Channels app asks coax for the movie, coax fetches the provider's file over its own connection
+(through the VPN, if you use one) and hands the bytes on exactly as the provider sends them. coax sits in the
+middle for two reasons: your provider's address and login stay out of Channels DVR and go through the VPN, and
+coax can count the movie against your provider's lines like a channel (live TV and recordings come first). The
+Transcode setting applies to live TV only.
+
+**Setting it up for Channels DVR** (for Plex, see [On demand in Plex](#on-demand-in-plex))
+
+1. Give coax Channels DVR's **Imports** folder: set `CHANNELS_DVR_IMPORTS` in the `.env` to the `Imports`
+   folder inside the folder where Channels DVR keeps its recordings, then run `docker compose up -d`. If Channels
+   DVR runs on another machine, share that folder over the network and mount it on the coax machine first.
+   coax (uid 1000) needs to be able to write in `Imports/Movies` and `Imports/TV`. It never changes an owner:
+   the folders and files it makes are open to every user (folders 777, files 666), so whatever user Channels
+   DVR or your other tools run as can still manage them. The *On demand* page says so when the folder is
+   missing or not writable.
+2. Set the *Base URL* and the *DVR server URL* in coax Settings (they are needed for live TV anyway).
+3. On the **Providers** page, press **On demand groups** on a provider and check the movie and series groups to
+   make available. This adds nothing to Channels DVR by itself: it decides which groups the On demand page
+   shows, so the groups you never want (other languages, adult content) stay out of the catalog. Groups the
+   provider adds later start unavailable.
+4. Open the **On demand** page and pick titles, or switch on *Add all* for a group.
+
+**The On demand page.** It works like the Channels page:
+
+- **Groups** on the left, with the number of titles in each and an *Add all* switch for each destination,
+  *Channels*, *Plex*, *Jellyfin* and *Emby* (on a phone, the *Groups* button). With three or more shown the
+  switches become small *C*, *P*, *J* and *E* buttons so the group names still fit; hover or focus one to see
+  which it is.
+  Click a group to show only its titles.
+- The **Catalog** lists every title in the available groups, newest first. Each row shows the year, the
+  group, the copy's quality (*DV*, *4K* or *HD*, from the provider's labels; a copy without one counts as HD) and
+  where it stands: *In Channels*, *Pending* (saved, on its way), *Hand-picked* or *Add all* for Channels DVR,
+  *In Plex* or *Plex · Add all* for Plex, *In Jellyfin* or *Jellyfin · Add all* for Jellyfin, and *In Emby* or
+  *Emby · Add all* for Emby. Search ignores
+  case, accents and a leading *The*, *A* or *An*, and matches the year too (`heat 1995`). Filters: Movies, TV
+  Shows or both, provider, group, and *Not added*, *Added* (saved for any destination), *In Channels*, *In Plex*,
+  *In Jellyfin* or *In Emby*.
+- The **Content** list shows everything that is or will be in one of the destinations, including every title of
+  an *Add all* group. A title that *Add all* sends to every destination is grayed out without a checkbox: an
+  *Add all* group is all or nothing, so to remove its titles switch *Add all* off. A title *Add all* sends to one
+  of them can still be picked for the others. Hand-picked titles can be checked and removed. Filters:
+  *Hand-picked*, *Add all*, *Pending*, *Duplicates* and *Unsaved*.
+- Check rows, click a row, Shift-click for a range, *Select this page*, or *Select all that match* for every page at
+  once. The **Channels**, **Plex**, **Jellyfin** and **Emby** boxes next to *Add* (and *Remove*) say where the change goes:
+  one or several. Only the destinations switched on in Settings, Outputs are offered, and when Plex
+  is on but not connected yet, or Jellyfin or Emby cannot be reached, the page links to Settings. The page remembers your
+  last choice; the first time it starts on Plex when Plex is switched on in Settings, else on Channels. *Add* and
+  *Remove* go into your unsaved changes: a bar shows what is to be added and removed in each with **Save** and
+  **Dismiss**. Nothing reaches any destination until you press Save. When
+  thousands of titles are headed for Channels DVR, the page warns that this makes Channels DVR slow and unstable and points
+  to Plex, Jellyfin or Emby. The unsaved changes are kept in coax as you
+  work, so a reload, another device or a restart never loses them; another open window shows the newest copy
+  instead of saving over it. A change to a title the provider has stopped offering is dropped, and the page says so.
+- **Hand-picks go first.** Saved picks are added before anything an *Add all* group is still importing, so a
+  movie never waits behind a long import.
+- **Duplicates.** The same movie is often offered more than once. Of the copies with the same title, language
+  and quality, coax keeps only the best one (an HD copy listed twice shows once, in every group either copy was
+  in). HD, 4K and 4K Dolby Vision copies, and copies in another language, are separate titles, and you can pick
+  more than one of them. The page tags them *Duplicate* and the save bar says how many of the titles to add are
+  another copy. Channels DVR lists
+  copies as one title under Movies, and each copy carries its own group's label; a 4K or Dolby Vision copy
+  has it in its name (*Heat (4K)*, *Heat (4K Dolby Vision)*). Within *Add all* groups
+  the same title in two groups is added once and labeled with both.
+- A hand-picked show brings all its episodes and keeps getting new ones; removing it removes them all.
+- Switching *Add all* for Channels DVR on asks first, with the number of movies, shows and episodes and about
+  how long they take (from the speeds measured below; movies go in more slowly as the movie library grows), and
+  warns when the group is large. The group's hand-picked titles become part of it. Switching it off asks first
+  too: every title of the group leaves Channels DVR, including titles you had picked by hand before. The *Plex*,
+  *Jellyfin* and *Emby* switches turn on at once, without asking; switching *Jellyfin* or *Emby* off asks first,
+  with the counts, since their titles leave with their watch history. Each switch only changes its own
+  destination.
+- The page also shows the library's progress (titles being added, TMDB details still to fill in, the last
+  sync), **Sync now**, and a warning when the Imports folder is not connected or Channels DVR answers with an
+  error.
+
+**How titles get into Channels DVR.** coax creates each title through Channels DVR's own API, with the
+provider's name, year, artwork, plot and TMDB id, instead of waiting for Channels DVR's folder scanner (which
+looks every title up one after another, about two seconds a movie). Hand-picked titles go first, then movies,
+newest first, then the shows and their episodes. Each title is visible and playable as soon as it is added, with its labels.
+
+**Channels DVR stays usable meanwhile.** Channels DVR saves titles largely one at a time, and each new movie
+costs it more as its movie library grows. Sending it more at once does not make it faster: the extra requests
+only queue inside Channels DVR, every app waits behind them (long enough to disconnect), and it starts
+answering *busy*. So coax lets at most 4 changes (new titles, labels, removals, TMDB matches) into Channels
+DVR at once, starting with 2. A slow answer (over 12 seconds) or a *busy* answer halves that and pauses for 15
+seconds; a run of quick answers lets it climb back. A title that gets no answer is never added twice: on the
+next sync coax first looks for the item Channels DVR made anyway and takes it in.
+
+How fast that is depends on your Channels DVR server. Measured on a real server: movies go in at about 95 a
+minute into an empty library, slowing steadily as the movie library grows (about 45 a minute at 92,000
+movies), and episodes at about 110 a minute. A provider with about 92,000 movies and 39,000 episodes takes
+about a day and a half to add in full, and Channels DVR then works through its own processing of the new titles
+for hours more. Hand-picking titles, or Add all for a few groups, keeps this short. Large libraries also make
+Channels DVR's own Movies screen slower to open: it reads its whole movie list for each view, so tens of
+thousands of movies mean a few seconds per screen. For big groups use [Plex](#on-demand-in-plex) instead.
+
+Series need one request to the provider per show for its episode list, so they come in batches, newest shows
+first: about every 300 shows (or every 10 minutes) the batch goes to Channels DVR. A sync reads episode lists
+for up to half an hour, then carries on 15 minutes later (an hour later if the provider starts refusing), until
+every show is in. The On demand page shows how many series are still to read.
+
+**Filling in the details.** Providers' metadata is often thin: a name and a poster, sometimes not even a year.
+coax fills the gaps in two steps:
+
+1. **Before a title goes to Channels DVR**, coax looks it up on TMDB itself (through Channels DVR's built-in TMDB
+   search, so no API key is needed) and picks the result with the same name and year; the provider's own TMDB id
+   wins when it has one. What the provider lacks (poster, description, year, genres, TMDB id) is taken from TMDB,
+   so a title has its poster and description the moment it appears.
+2. **After the titles are added**, coax has Channels DVR match each movie and show on TMDB, a few at a time,
+   shows first. Channels DVR then fetches the rest: runtime, cast, content rating and background art, and for a
+   show every episode's title, description and runtime. This waits while titles are being added, so the two do
+   not compete for Channels DVR, and on a large library it takes many hours. Until a movie's turn comes its
+   runtime shows as 1 second. The On demand page shows how many titles are still waiting. A title with no match keeps
+   the details from step 1.
+
+**How it looks in Channels DVR.** Every title carries a Channels DVR label named after the provider and the
+group it came from (for example *My Provider · New Releases*; an episode, its show's), so you can filter by group
+or build your own Smart Rule on it. coax makes no collections or sections: a collection of tens of thousands of
+titles is slow to open. Any collection or section coax finds that it made itself is deleted on the next sync
+(only those coax made), and titles in Channels DVR without their labels get them in the background, at the
+same gentle pace as new titles; the On demand page shows *labeling titles in Channels DVR (N of M)* meanwhile.
+Labels you add yourself are kept. The titles are listed in Movies and TV
+Shows next to your own media:
+Channels DVR's search only finds titles listed there, and a provider with tens of thousands of titles is
+unusable without search.
+
+**Staying up to date.** coax syncs on *Save*, on *Sync now*, and on the provider's refresh schedule
+(*Refresh every (hours)*, at least 12 hours apart; a provider set to 0 syncs only on *Save* and *Sync now*).
+Titles the provider adds to an *Add all* group appear, new episodes of a hand-picked show appear, and titles the
+provider removes are removed. A list that suddenly has less than half its titles is treated as a provider hiccup
+and ignored, unless the provider keeps answering that way for three days. Switch *Add all* off, or make a group
+unavailable on the Providers page, and its titles go away. A hand-picked title you delete
+inside Channels DVR (for a show: all its episodes) stops being a pick, so coax does not add it back; titles of
+an *Add all* group you delete there are not added back either. A provider
+switched off keeps its library (watch state and resume included) but does not sync or play until it is back
+on. Nothing else in Channels DVR is touched: coax only writes inside `Imports/Movies/.coax` and
+`Imports/TV/.coax` (the dot keeps Channels DVR's scanner out of them), one folder per movie. The files stay
+there because Channels DVR plays a title, and keeps it, only while its file exists.
+
+**How it plays.** Each title is a Channels DVR *Stream File*: a small text file holding a coax address, never the
+provider's (your login stays out of Channels DVR). When you press play, the Channels app asks coax, and coax
+fetches the file from the provider through its own connection (and the VPN, if you use one) and passes the
+bytes on exactly as they are. There is no transcoding and no remuxing: 4K, HDR, Dolby Vision and Atmos reach
+your player untouched. A movie downloads much faster than it plays, so the player keeps its own buffer and the
+reserve that live TV needs is not used.
+
+**Provider connections.** A movie uses one of your provider's connections while it plays, like a channel, and
+never more than one, however the player reads the file:
+
+- The Channels app opens several connections to coax for one movie: one at the start, one to read the file's
+  index at its end, and a burst of them when you fast forward. coax turns these into a single connection to the
+  provider: a new read closes the old provider connection first, a burst of seeks connects only for the last
+  one, and the index (read once and kept in memory) is answered by coax itself.
+- If the provider answers "too many connections" right after a seek (it has not yet noticed the old connection
+  close), coax retries for a few seconds.
+- A line is held only while it's needed, for every player: it goes back at once when the app reports a stop, 8 seconds
+  after the reads end when the app reports a pause, and 45 seconds after the reads end when the app says nothing. The next
+  read takes a line again. A player with a lot buffered can keep playing with no line in use and no card on the Status page.
+- **Live TV and recordings come first.** If every line is busy and a channel is tuned or a recording starts,
+  coax stops the movie to free its line.
+- When no line is free, the movie does not start. On the Status page every movie or episode playing has its
+  own card next to the channels (title, viewer, provider and line, bitrate, time playing and data sent), and it
+  counts in the line usage like a channel. **Stop stream** on its card ends the play and frees the line.
+
+Movies and episodes play from coax's Base URL, so they play on your home network. Outside it they play only if
+the device can reach coax.
+
+**M3U providers.** In an M3U playlist, movies and episodes are told apart from live channels by their address
+(a video file such as `.mkv` or `.mp4`, or a `/movie/` or `/series/` path). They are kept out of the channel
+catalog and offered under **On demand** instead. An entry whose name has `S01E02` (or `1x02`) is an episode;
+the others are movies.
+
+## On demand in Plex
+
+coax can be a Plex server of its own. It shows up as **Coax** in every official Plex app (Apple TV, Roku, phones,
+smart TVs, the web), with two libraries: **Movies** (every movie you send to Plex on the **On demand** page, from
+every provider) and **TV Shows** (every show). Each title carries real genres (Plex's own, else the
+provider's, plus any group of it that is a genre, such as Comedy), so a library's genre list browses by genre. This is the way to go for big groups:
+nothing is imported anywhere, so a group of tens of thousands of titles is in Plex as soon as its *Add all*
+switch is on, and browsing stays fast. Titles you pick for Plex appear at Plex's next refresh after *Save*. When
+a provider has a title in HD, 4K and 4K Dolby Vision, each copy is a title of its own, labeled *Heat (4K)* and
+*Heat (4K Dolby Vision)* (the HD copy keeps the plain name), each with its own watched state; copies in another
+language are titles of their own too. coax fills in posters, summaries, ratings and cast from Plex's own metadata service as it
+matches each title, a few at a time in the background, starting with what you open.
+
+**How it works.** A Plex app needs a real Plex server: one claimed with your Plex account, with Plex's own
+certificate, that Plex's servers know about. coax gets that from a small companion container, `coax-plex`: an
+official, unmodified Plex Media Server whose only jobs are that identity, its certificate and checking who may
+see the titles. It never stores, scans or plays your titles. coax reads its certificate and server id (its
+config folder is mounted into coax read-only), answers the Plex apps itself on port 32499 with the catalog,
+artwork and details, and asks `coax-plex` whether each app's Plex account may see Movies, TV Shows or
+both. Plex apps play the provider's file as it is (Direct Play): coax relays it byte for byte, like
+every other on demand play, through the VPN if you use one, and it counts against your provider's lines (live TV
+and recordings come first). Where you stopped and what you watched are kept by coax.
+
+**Converting for apps that cannot play a file as is.** Some Plex apps cannot play every file directly: Plex in a
+web browser does not take MKV, DTS, TrueHD, E-AC-3, HEVC or Dolby Vision, and a desktop app may ask for a
+conversion too. coax converts for them itself, as a Plex Media Server would: it keeps the picture as it is when the
+app can take it (H.264, or HEVC when the app says so) and only turns the sound into AAC stereo; the picture is
+converted to H.264 only when it has to be (a codec the app cannot play, or a lower quality picked in the app), on
+the graphics card when coax has one (the same Intel/AMD or NVIDIA detection as live TV transcoding), else on the
+CPU. HDR and Dolby Vision become SDR when the picture is converted. A conversion still reads the title once,
+through coax, on one provider line like any other play; a seek restarts it at the new point, it reads at about twice real time after a quick start, and one that nobody
+watches is stopped within a minute. Apps that play the file directly (Apple TV and most TV apps) are not affected.
+
+Direct play always comes first; coax converts only for an app that cannot play the title as it is. Converting is
+on by default and can be switched off on the Plex card in Settings (*Convert for apps that cannot play a title as it
+is*), for a server without a GPU or anyone who never wants it: such an app then says it cannot play the title. Re-encoding
+the picture of a 4K, HDR or Dolby Vision title is heavy work, so it also needs *Also convert 4K, HDR and Dolby
+Vision video*; while that is off, such a title is not converted and the app says so.
+
+A title's file is read once, the first time it's played, so that play can take a second or two longer. Browsing never reads a file or opens a line.
+
+**Always convert old formats** (off by default) is for files many players cannot read at all, an old AVI for example, where they just show an error. It applies to every Plex app and costs GPU or CPU time while a title converts. It only applies to coax's Plex server: Jellyfin and Emby decide this for themselves.
+
+- **Never converted:** H.264, HEVC (H.265, including HDR and Dolby Vision), AV1, VP9 and VVC (H.266) video in MKV, WebM, MP4, M4V, MOV, TS (M2TS) or MPG.
+- **Everything else is converted.**
+
+**Setting it up**
+
+1. **Start `coax-plex`.** In the `.env`, set `PLEX=1` and run `docker compose up -d` (with
+   `-f docker-compose.vpn.yml` for the VPN compose). Its files go in a `coax-plex` folder inside `HOST_DIR`, next
+   to coax's `data` folder; Docker and coax make everything in it, including the two tiny control videos the
+   Coax Movies and Coax TV Shows libraries need. This also publishes port 32499 (`PLEX_PORT`) for coax.
+2. **Switch it on in coax.** In coax *Settings*, under **Plex**, fill in the identity server URL
+   (`http://<this-host>:33400`), keep the identity folder `/plex-identity` and the port 32499, switch on
+   *Serve on demand titles to Plex* and save.
+3. **Connect to Plex.** On the same card, press **Connect to Plex**. A Plex sign-in page opens in a new tab: sign
+   in with your Plex account and allow coax. Back in coax the card says *Connected* within a few seconds (it
+   waits up to five minutes for you). coax then claims `coax-plex` for your account, names it **Coax** and
+   creates its two control libraries, **Coax Movies** (`/control-media/movies`) and **Coax TV Shows**
+   (`/control-media/tv`). Your Plex sign-in is used for these steps only and is never stored or logged. Pressing
+   it again on a server that is already claimed only checks the name and the control libraries. Connecting also
+   clears `coax-plex`'s allowed networks: `ALLOWED_NETWORKS` in the compose file only lets coax claim it, and
+   once claimed Plex would let anyone on those networks in without signing in.
+
+   > [!NOTE]
+   > **With the VPN compose, Plex shows a Security Alert** ("Another device is attempting to sign in using your
+   > Plex account") with an address and city that are not yours. That device is coax: it runs inside Gluetun, so
+   > its sign-in request reaches Plex from your VPN's address. Press **Sign In**. The `coax-plex` container
+   > itself is not behind the VPN.
+4. **Share it, if you like.** The two control libraries are the keys: an account that can see *Coax Movies* sees
+   the Coax server's Movies, and one that can see *Coax TV Shows* sees its TV Shows. To
+   share with your household, share these two libraries with them (or grant them to managed users in Plex
+   Home), as with any Plex server.
+5. **Pick titles.** On the **On demand** page, check *Plex* next to *Add* and add titles, or switch on a group's
+   *Plex* *Add all*. Save, and they are in the Coax server in your Plex apps.
+
+The status line on the Plex card shows whether coax's Plex server is running and on which port, whether the
+certificate was found, whether it is connected to your Plex account and how far
+the details from Plex have come (*Plex details looked up: 12,400 of 92,000 titles*). coax looks up Plex's own
+posters, summaries and cast for every title in the background, a few at a time; whatever a Plex app opens is
+looked up first, so what you browse already has them.
+
+**Watching in a web browser?** Chrome, Edge and other Chromium browsers ask before app.plex.tv may reach a server
+on your network. In the site settings of app.plex.tv, allow **Local network access**, then reload. The Plex apps (Apple TV, Roku, phones, smart TVs) need nothing.
+
+If Connect cannot claim the server, claiming by hand still works: get a token at
+[plex.tv/claim](https://www.plex.tv/claim), put it in `PLEX_CLAIM`, run `docker compose up -d` again within 4
+minutes, empty `PLEX_CLAIM` again, then press Connect to Plex for the name and the control libraries.
+
+Plex apps reach coax on your home network at Base URL's host and port 32499 (coax tells Plex on Connect). Never forward the `coax-plex` admin port
+(33400) to the internet.
+
+**Taking titles out.** Turning a group's *Plex* *Add all* off, or removing a hand-pick, takes those titles out
+of the Coax server at once (a title another group still sends stays, without that group's genre). Switching off *Serve on demand titles to Plex* in Settings stops coax's Plex server
+right away: every Coax library disappears from the Plex apps.
+
+### Uninstalling (Plex)
+
+1. In coax *Settings*, under **Plex**, press **Disconnect from Plex**. Coax leaves your Plex account and the Plex
+   apps stop showing it. Nothing in your own Plex server changes.
+2. Switch off *Serve on demand titles to Plex* and save.
+3. Stop and remove the `coax-plex` container (turn it off in the `.env` and run `docker compose up -d`, or
+   `docker rm -f coax-plex`), then delete its folder, `coax-plex` inside `HOST_DIR`.
+
+## On demand in Jellyfin
+
+coax can also put the titles you send to Jellyfin into your own Jellyfin server. Jellyfin plays a `.strm` file
+(a small text file holding a video address) like any other video, so coax writes one for each movie and episode
+into a folder that both containers share, and makes the libraries itself through Jellyfin's API: two libraries,
+*Movies* with every movie you send to Jellyfin and *TV Shows* with every show, from all your providers together.
+You still choose by group on the **On demand** page (*Add all*, or single titles); the group only decides what
+goes, not where it lands. Jellyfin keeps one library per name, so if you already have a library called *Movies*,
+coax's is *Movies (coax)*. Jellyfin looks the titles up on its own (posters, plots, cast) the way it does for any
+library.
+
+**How it works.** Each `.strm` file holds coax's own address (your Base URL, `/vod/...`), never the provider's,
+so your provider login stays out of Jellyfin and every play goes through coax: through the VPN if you use one,
+counted against your provider's lines (live TV and recordings come first), byte for byte with no transcoding.
+The folder holds a Movies and a TV Shows folder:
+
+```
+Movies/Heat (1995)/Heat (1995).strm
+Movies/Heat (1995) [4K]/Heat (1995) [4K].strm
+Movies/Heat (1995) [4K Dolby Vision]/Heat (1995) [4K Dolby Vision].strm
+Movies/Heat (1995) - FR/Heat (1995) - FR.strm
+TV Shows/Lost (2004)/Season 01/Lost (2004) - S01E01.strm
+```
+
+The HD, 4K and 4K Dolby Vision copies of a movie or show are separate titles, each in its own folder: the HD copy
+under the plain name, the others with *[4K]* or *[4K Dolby Vision]* after it. A copy in another language than most
+of the provider's titles is a title of its own, with the language after its name. A title in two groups is there
+once. coax makes each library with chapter
+images and trickplay previews off: both read every video from start to end, and for coax that would mean holding a
+provider line for every movie in the library. When you turn a group off for Jellyfin (its *Add all* switch, or its
+last hand-pick), its titles leave the two libraries. coax only ever removes files and libraries it made: nothing
+outside its folder, and no library of yours, even one that points at its folder.
+
+coax writes the files after *Save* and *Add all* on the **On demand** page, after a provider refresh, whenever a
+provider's movie and series lists change, and when you press *Sync now* in Settings. Series need their episode
+lists, which coax reads from the provider a few at a time, never while the Channels DVR sync reads them. A big
+group can take more than one pass; Settings shows how many series are still to read. After changes coax asks
+Jellyfin to scan its libraries, at most once every five minutes.
+
+**Setting it up**
+
+1. **Pick a folder for the files** on the machine running coax, for example `/opt/coax-jellyfin`, and set
+   `JELLYFIN_FOLDER` to it in the `.env`. Run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN
+   compose): coax sees it as `/jellyfin`.
+2. **Mount the same folder into Jellyfin**, read-only is enough, for example at `/media/coax`:
+   `- /opt/coax-jellyfin:/media/coax:ro` under `volumes:` of your Jellyfin container. If Jellyfin runs on
+   another machine, share the folder over the network and mount it there.
+3. **Connect coax to Jellyfin.** In coax *Settings*, under **Jellyfin**, type the Jellyfin URL (for example
+   `http://192.168.1.50:8096`) and press **Connect to Jellyfin**. coax shows a Quick Connect code: enter it in a
+   Jellyfin app signed in as an administrator (*Quick Connect* in the user menu). coax keeps the sign-in it gets.
+   If Quick Connect is off in your Jellyfin, make an API key instead (*Dashboard*, *API Keys*, the plus button,
+   name it `coax`) and paste it into *API key*.
+4. **Switch it on in coax.** On the same card, fill in the folder as coax sees it (`/jellyfin`) and as Jellyfin
+   sees it (`/media/coax`), switch it on and save. *Check folder* confirms Jellyfin sees coax's files. The status
+   line shows whether coax reaches Jellyfin, its libraries and files, and the last sync.
+5. **Pick titles.** On the **On demand** page, check *Jellyfin* next to *Add* and add titles, or switch on a
+   group's *Jellyfin* *Add all*. Save, and they show up in Jellyfin after its scan.
+
+With the VPN compose, coax reaches Jellyfin on your LAN through `LAN_SUBNETS`, like Channels DVR. Jellyfin and its
+apps play the files from coax's Base URL, so that address must work from wherever Jellyfin and its apps run.
+
+Jellyfin decides how each title plays: directly when the app can, otherwise it converts the title itself, on its
+own hardware. Whether and how it converts (hardware acceleration, who may transcode) is set in Jellyfin's
+dashboard, not in coax.
+
+### Uninstalling (Jellyfin)
+
+1. In coax *Settings*, under **Jellyfin**, switch it off and save. Switched off is a pause: the files and
+   libraries stay until you remove them.
+2. Press **Remove coax's libraries and files from Jellyfin** and confirm. coax deletes the libraries it made
+   and the `.strm` files it wrote, with the folders they leave empty. Any other library in Jellyfin, and any
+   other file in the folder, stays.
+3. Press **Disconnect** on the Jellyfin card (or, if you used an API key, delete the `coax` key in Jellyfin,
+   *Dashboard*, *API Keys*). Then remove the folder's mount from Jellyfin's
+   container, empty `JELLYFIN_FOLDER` in coax's `.env` and delete the folder.
+
+## On demand in Emby
+
+Emby works the same way as [Jellyfin](#on-demand-in-jellyfin) (Jellyfin started as a copy of Emby): coax writes a
+`.strm` file for each movie and episode into a folder both containers share, and makes the same two libraries,
+*Movies* and *TV Shows*, through Emby's API, with the same folders as Jellyfin (a 4K or Dolby Vision copy is a
+title of its own, *[4K]* or *[4K Dolby Vision]*). Each file holds coax's own address, so every play goes
+through coax. Chapter images, video preview thumbnails and intro detection are off in coax's libraries: each reads
+every video through and would hold a provider line for it. Emby, Jellyfin, Plex and Channels DVR are chosen apart
+on the **On demand** page: a title can go to any of them.
+
+Emby's own apps on phones and game consoles need Emby Premiere for full playback; coax does not.
+
+**Setting it up**
+
+1. **Pick a folder for the files** on the machine running coax, for example `/opt/coax-emby`, and set
+   `EMBY_FOLDER` to it in the `.env`. Run `docker compose up -d` (with `-f docker-compose.vpn.yml` for the VPN
+   compose): coax sees it as `/emby`.
+2. **Mount the same folder into Emby**, read-only is enough, for example at `/media/coax`:
+   `- /opt/coax-emby:/media/coax:ro` under `volumes:` of your Emby container. If Emby runs on another machine,
+   share the folder over the network and mount it there.
+3. **Make an API key in Emby**: *Dashboard*, *API Keys* (under *Advanced*), *New API Key*, name it `coax`.
+4. **Switch it on in coax.** In coax *Settings*, under **Emby**, type the Emby URL (for example
+   `http://192.168.1.50:8096`), paste the API key, fill in the folder as coax sees it (`/emby`) and as Emby sees
+   it (`/media/coax`), switch it on and save. *Check folder* confirms Emby sees coax's files. The status line
+   shows whether coax reaches Emby, its libraries and files, and the last sync.
+5. **Pick titles.** On the **On demand** page, check *Emby* next to *Add* and add titles, or switch on a group's
+   *Emby* *Add all*. Save, and they show up in Emby after its scan.
+
+With the VPN compose, coax reaches Emby on your LAN through `LAN_SUBNETS`, like Channels DVR. Emby and its apps
+play the files from coax's Base URL, so that address must work from wherever Emby and its apps run.
+
+Emby decides how each title plays: directly when the app can, otherwise it converts the title itself, on its own
+hardware. Whether and how it converts is set in Emby's dashboard, not in coax.
+
+### Uninstalling (Emby)
+
+1. In coax *Settings*, under **Emby**, switch it off and save. Switched off is a pause: the files and libraries
+   stay until you remove them.
+2. Press **Remove coax's libraries and files from Emby** and confirm. coax deletes the libraries it made and the
+   `.strm` files it wrote, with the folders they leave empty. Any other library in Emby, and any other file in
+   the folder, stays.
+3. Delete the `coax` key in Emby (*Dashboard*, *API Keys*). Then remove the folder's mount from Emby's container,
+   empty `EMBY_FOLDER` in coax's `.env` and delete the folder.
+
 ## Live TV in Jellyfin
 
 Coax can put your lineups into Jellyfin as live TV, managed from coax the same way as Channels DVR: one click
 on a lineup's card (*Add to Jellyfin live TV*), then coax keeps that tuner and its guide in step automatically
-whenever you change the lineup.
+whenever you change the lineup. This is separate from on demand titles above: live TV has its own switch and
+shares nothing with the `.strm` libraries except the server URL and its Jellyfin credential (API key or
+Quick Connect sign-in).
 
 **Setting it up**
 
-1. **Connect coax to Jellyfin and switch live TV on.** In coax *Settings*, under **Jellyfin**, type the Jellyfin
-   URL (for example `http://192.168.1.50:8096`) and press **Connect to Jellyfin**. coax shows a Quick Connect code:
-   enter it in a Jellyfin app signed in as an administrator (*Quick Connect* in the user menu). If Quick Connect is
-   off in your Jellyfin, make an API key instead (*Dashboard*, *API Keys*, the plus button, name it `coax`) and
-   paste it into *API key*. Then switch on *Serve live channels to Jellyfin* and save. With the VPN compose, coax
-   reaches Jellyfin on your LAN through `LAN_SUBNETS`, like Channels DVR. Saving accepts an **API key** or a
-   **Quick Connect** sign-in, but a Quick Connect token may lack the *ManageLiveTV* permission, in which case
+1. **Switch live TV on.** In coax *Settings*, under **Jellyfin**, switch on *Serve live channels to Jellyfin* and
+   save. It uses the same URL and the same Jellyfin credential as on demand: saving accepts an **API key** or a
+   **Quick Connect** sign-in — but a Quick Connect token may lack the *ManageLiveTV* permission, in which case
    Jellyfin refuses provisioning when coax tries to set up a lineup's tuner and guide. If that happens, make
    an API key in Jellyfin's *Dashboard*, *API Keys*, paste it into *API key*, and save again (a saved API
    key takes precedence over the Quick Connect token; clear it to go back to Quick Connect).
@@ -2723,9 +3441,7 @@ whenever you change the lineup.
 The same, in Emby: one-click *Add to Emby live TV* per lineup, one M3U tuner and one coax-XMLTV guide per
 lineup, kept in step automatically, with the same overlap and shadowing warnings, the same Base URL caution,
 and the same pause-on-switch-off and Remove-only-what-coax-made rules as [Live TV in Jellyfin](#live-tv-in-jellyfin).
-In coax *Settings*, under **Emby**, type the Emby URL (for example
-`http://192.168.1.50:8096`), paste an API key made in Emby (*Dashboard*, *API Keys* under *Advanced*, *New API Key*,
-name it `coax`), switch on *Serve live channels to Emby* and save.
+It uses the same Emby URL and API key as on demand.
 
 One Emby fact to know once: coax provisions the tuner and guide with the API key, but Emby only honors
 timers and recordings with Emby Premiere (single timers are cancelled and series timers are not created
@@ -2860,7 +3576,7 @@ come back, and restoring the copy coax saved just before does not remove them ag
 
 coax has an API for its own apps on phones, TVs and computers: `/client/v1`. coax does not come with an app. An app signs in with it, lists your
 lineups, channels and guide, plays live channels and makes
-[recordings of protected channels](#recordings-of-protected-channels). The API is written
+[recordings of protected channels](#recordings-of-protected-channels). On demand is not part of it. The API is written
 down in [docs/client-api/openapi.yaml](docs/client-api/openapi.yaml) for anyone building an app. The
 [Kodi add-on](#live-tv-in-kodi) uses it too. Channels DVR, Plex, Jellyfin, Emby and IPTV apps do not, and nothing about
 them depends on it.
@@ -3041,7 +3757,7 @@ Pick one on the *Settings* page, under *Transcode*. Every channel leaves coax in
   at least 3 Mbps or 720p, else AAC stereo.
 - **Closed captions stay.** The captions carried in the picture (CEA-608 and 708) are in the limited version too. A separate
   subtitle track of the provider's (DVB subtitles, for one) is not, as with any transcoded channel.
-- **Not limited:** *Watch* in the browser (at home and away, also when you open it in VLC), and channels a
+- **Not limited:** on demand titles, *Watch* in the browser (at home and away, also when you open it in VLC), and channels a
   device plays straight from the source because they are encrypted.
 - A limited device gets live channels as MPEG-TS, never as HLS: coax serves HLS as the provider's own video, which nothing
   can hold to a limit. With an Away limit, the playlist of a lineup set to direct HLS therefore does not play outside your home.
@@ -3248,7 +3964,7 @@ access is down while the VPN is.
 
 **What works from outside.** The web UI and Watch in the browser, once signed in, as far as the account's role goes,
 IPTV apps with an app password, and coax's own [client apps](#client-apps). Channels DVR, the playlist and guide
-addresses, stream addresses in other players, *Open in VLC* and files are fetched by apps that cannot sign
+addresses, stream addresses in other players, *Open in VLC* and on demand files are fetched by apps that cannot sign
 in, so they work on your LAN and over Tailscale only.
 
 **Watching through Cloudflare.** Cloudflare's terms let it limit or switch off a site that serves mostly video
@@ -3349,6 +4065,7 @@ data/
   notifications.json     the bell's list
   dvr-history.jsonl      a year of what Channels DVR played, for the DVR page
   suggestions.json       Auto-match suggestions waiting for Save or Discard
+  ondemand-draft.json    On demand page changes waiting for Save or Dismiss
   automatch.json         the last finished Auto-match
   users.json             accounts, roles, what each may watch and profiles (mode 0600, passwords and PINs as hashes)
   invites.json           invite links waiting to be accepted (mode 0600, links as hashes only; not in backups)
@@ -3371,6 +4088,9 @@ data/
     espn-teams-<league>.json  ESPN's team names and logos, for event channels; read again after a week
     espn-days.json            ESPN's scoreboards the last guide rebuild read, for event channels
     gracenote-teams.json      Gracenote team ids seen in Channels DVR's guide, for event channels
+    vod-<provider>*.json      each provider's movie and series lists, group summary and episode lists
+    vod-<provider>-titles.json, vod-state.json
+                              video on demand titles and what coax created in Channels DVR
     history/<channel>.jsonl   each channel's 10-minute stream summaries
     hlsloop-jobs-<channel>.json, tsloop-jobs-<channel>.json
                               original length of recordings coax extended; dropped after 24 hours
@@ -3424,10 +4144,23 @@ can rebuild, except recordings, which go only by the limits you set. When it del
 - **No automatic failover.** With transcoding off coax switches to a backup on its own only before a channel
   shows its first picture; turn on a
   *Transcode* preset. See [Offline placeholders and failover](#offline-placeholders-and-failover).
+- **Video on demand titles do not appear.** Open the *On demand* page: it says when the Imports folder is not
+  mounted or not writable, or when the *DVR server URL* or *Base URL* is missing, and shows progress. A title
+  only goes to Channels DVR when it is hand-picked and saved, or its group has *Add all* on. The catalog is
+  empty until a group is made available under *On demand groups* on the Providers page.
 - **Every tune fails with `response is not an m3u8 playlist`.** The provider sends MPEG-TS; set its *Stream
   format* to MPEG-TS. See [HLS or MPEG-TS](#hls-or-mpeg-ts).
 - **Viewer head start or recording extension missing.** Both need the *DVR server URL*. The log explains
   lines starting with `viewer buffer: off` or `viewer buffer: waiting`.
+- **Infuse is slow, stuck indexing or crashes on a big Coax library.** Infuse's *Library Mode* copies every title
+  into a local index on the device, which Firecore recommends for small or medium libraries; a provider's on
+  demand catalog easily holds 100,000 titles. In Infuse, edit the Coax share and turn off *Library Mode* on its
+  *Advanced* tab (*Direct Mode*, which Firecore recommends for large libraries, fetches titles as you browse).
+  Or keep Library Mode and leave Coax's libraries you do not need unchecked under *Settings > Library*. coax
+  answers Library Mode's background sync from what it already knows and never starts a file lookup for it, so
+  the sync does not hold provider lines. See
+  Firecore's [Streaming from Plex, Emby, and Jellyfin](https://support.firecore.com/hc/en-us/articles/360006462093).
+
 ### Check that it's working
 
 Tune a channel and open the Status page or the log (`docker logs coax`). Engine lines start with
@@ -3562,6 +4295,11 @@ Actions by commit SHA.
 
   How a slot name is looked up (Gracenote first, then ESPN) and one listing per game across team and event
   channels are coax's own.
+- coax's Plex server (`app/plexserver/`) adapts the design of
+  [WonkVOD](https://github.com/WonkWorks/wonkvod) by Evan Cash / WonkWorks (MIT): a virtual Plex server whose identity,
+  certificate and access checks come from a small claimed Plex Media Server beside it, with two control
+  libraries granting Movies and TV Shows. coax's code is its own Python, written from what WonkVOD's Go code
+  shows of the Plex app protocol. WonkVOD's license is in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 - The free Gracenote listings (`app/guide/zap2it.py`) port the request and XMLTV mapping of
   [pyzap2xml](https://git.sr.ht/~nwgh/pyzap2xml) by nwgh, from its CC0 version (commit `4e50ce3`; later versions are
   AGPL and nothing is taken from them), itself translated from [jef/zap2xml](https://github.com/jef/zap2xml) (MIT). The
@@ -3578,10 +4316,25 @@ Actions by commit SHA.
 
 ## Acknowledgments
 
+Thank you to these projects. Each of them did work that made coax's Plex server better: coax learned from
+them, and took no code from any of them.
+
+- [plex-gateway](https://github.com/InfinityPacer/plex-gateway) by InfinityPacer (GPL-3.0): its documentation of
+  how Infuse's background library sync walks a library item by item led to coax's sync guard.
+- [Plezy](https://github.com/edde746/plezy) by edde746 (GPL-3.0),
+  [python-plexapi](https://github.com/pkkid/python-plexapi) (BSD-3-Clause) and
+  [PlexKodiConnect](https://github.com/croneter/PlexKodiConnect) by croneter (GPL-2.0): their source showed which
+  requests real Plex clients send and which fields they read.
+- The community [Plex API spec](https://github.com/LukeHagar/plex-api-spec) (MIT), an OpenAPI description of Plex
+  Media Server, used as a reference.
+
 What the image and the compose files bring along:
 
 - [Jellyfin's ffmpeg build](https://github.com/jellyfin/jellyfin-ffmpeg) (GPL-3.0), installed unmodified as the
-  image's `ffmpeg` and `ffprobe` for live TV transcoding.
+  image's `ffmpeg` and `ffprobe` for live TV transcoding and Plex conversions.
+- The official [Plex Media Server image](https://github.com/plexinc/pms-docker) (`plexinc/pms-docker`), used
+  unmodified as the separate `coax-plex` identity container. It is not part of the coax image; Plex Media Server
+  is Plex's own software under Plex's terms.
 - The [Inter](https://github.com/rsms/inter) and [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono)
   fonts (SIL Open Font License) in the web UI, with their licenses in `app/web/vendor/fonts/`.
 

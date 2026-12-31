@@ -1,4 +1,4 @@
-// One way to select rows on every list (Channels table, Channels catalog):
+// One way to select rows on every list (Channels table, Channels catalog, On demand Catalog and Content):
 // a click on a row (anywhere but one of its controls) or on its checkbox toggles it, Shift+click gives every row from
 // the last one clicked to this one the same state, Space or Enter toggles a focused row (Shift too), "Select this
 // page" shows when only some are selected, and "Select all that match" takes every page.

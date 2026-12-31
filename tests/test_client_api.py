@@ -1065,7 +1065,7 @@ class ProfileTests(ClientApiCase):
 class HomeSignInTests(ClientApiCase):
     """access.require_signin_at_home."""
     MACHINE = ("/stream/nope.ts", "/output/m3u/main.m3u", "/output/m3u/nope.m3u", "/output/xmltv/main.xml", "/livetv/main.m3u",
-               "/livetv/nope.xml", "/hdhr/main/discover.json", "/discover.json", "/player_api.php?username=x&password=y", "/get.php?username=x&password=y",
+               "/livetv/nope.xml", "/hdhr/main/discover.json", "/discover.json", "/vod/p1/m/7.mkv", "/player_api.php?username=x&password=y", "/get.php?username=x&password=y",
                "/live/x/y/999.ts", "/internal/channels/999", "/healthz")
 
     def switch(self, on=True):

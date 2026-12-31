@@ -1,11 +1,11 @@
-"""The one Plex sign-in (app.guide.plexaccount): kept for the guide."""
+"""The one Plex sign-in (app.guide.plexaccount): kept for the guide, and setting up the Plex server when it is on."""
 import os
 import stat
 import tempfile
 import unittest
 from unittest import mock
 
-from app import guide, plextv
+from app import guide
 from app.guide import plexaccount, plexguide, plexjob
 
 
@@ -107,43 +107,54 @@ class SignInTest(Base):
         self.assertFalse(os.path.exists(plexguide.account_path()))
         self.account.sign_out()     # twice is fine
 
-    def test_client_id_is_made_once_and_kept(self):
-        first = plextv.client_id(self.data)
-        self.assertTrue(first.startswith("coax-"))
-        self.assertEqual(plextv.client_id(self.data), first)
-        with open(os.path.join(self.data, "cache", "plex-client-id")) as handle:
-            self.assertEqual(handle.read().strip(), first)
-        self.assertEqual(self.account.start() and self.tv.seen[-1][2]["X-Plex-Client-Identifier"], first)
-
-    def test_an_old_sign_in_expires(self):
-        pin = self.account.start()["pin_id"]
-        self.account._pins[pin]["created"] -= plextv.PIN_LIFETIME + 1
-        self.assertIn("expired", self.account.poll(pin)["message"])
-
-    def test_an_unusable_token_is_never_kept(self):
-        pin = self.account.start()["pin_id"]
-        self.tv.token = "bad\r\ntoken"
-        self.assertEqual(self.account.poll(pin)["state"], "error")
-        self.assertEqual(plexguide.account_token(), "")
-
-    def test_a_sign_out_during_the_check_wins(self):
-        pin = self.account.start()["pin_id"]
+    def signed_in(self, setup):
+        account = plexaccount.Account(self.data, session=self.tv, on_done=lambda: self.done.append(1), setup=setup)
+        pin = account.start()["pin_id"]
         self.tv.token = "tok-account"
-        real = self.account._pin_token
+        return account.poll(pin)
 
-        def checked(pin_id):
-            token = real(pin_id)
-            self.account.sign_out()
-            return token
-        with mock.patch.object(self.account, "_pin_token", checked):
-            got = self.account.poll(pin)
+    def test_the_same_sign_in_sets_up_the_plex_server(self):
+        seen = []
+        got = self.signed_in(lambda token: seen.append(token) or "Connected: Coax is in your Plex account.")
+        self.assertEqual(seen, ["tok-account"])
+        self.assertEqual((got["state"], got["message"]), ("done", "Connected: Coax is in your Plex account."))
+        self.assertEqual(plexguide.account_token(), "tok-account")
+
+    def test_without_a_plex_server_it_is_only_a_sign_in(self):
+        got = self.signed_in(lambda token: None)
+        self.assertEqual(got["state"], "done")
+        self.assertIn("Signed in", got["message"])
+
+    def test_a_plex_server_that_cannot_be_set_up_still_leaves_the_sign_in(self):
+        def setup(token):
+            raise plexaccount.connect.ConnectError("the sidecar did not answer")
+        got = self.signed_in(setup)
         self.assertEqual(got["state"], "error")
-        self.assertIn("superseded", got["message"])
-        self.assertEqual(plexguide.account_token(), "")
-        self.assertEqual(self.done, [])
+        self.assertIn("Signed in to Plex", got["message"])
+        self.assertIn("the sidecar did not answer", got["message"])
+        self.assertEqual(plexguide.account_token(), "tok-account")
+        self.assertEqual(self.done, [1])        # the guide still starts
 
 
-class KeptTokenTest(Base):
+class WhichTokenTest(Base):
+    def token(self, sidecar):
+        with mock.patch.object(plexguide, "sidecar_token", lambda config: sidecar):
+            return plexguide.token({})
+
+    def test_none_without_any_sign_in(self):
+        self.assertEqual(self.token(""), "")
+
+    def test_the_kept_sign_in_without_a_plex_server(self):
+        plexguide.save_account("tok-account")
+        self.assertEqual(self.token(""), "tok-account")
+
+    def test_the_kept_sign_in_comes_first(self):
+        plexguide.save_account("tok-account")
+        self.assertEqual(self.token("tok-server"), "tok-account")
+
+    def test_a_plex_server_connected_before_sign_ins_were_kept_still_works(self):
+        self.assertEqual(self.token("tok-server"), "tok-server")
+
     def test_the_daily_cleanup_keeps_the_sign_in(self):
         from app import cleanup
         plexguide.save_account("tok-account")
@@ -161,27 +172,37 @@ class KeptTokenTest(Base):
 class StatusTest(Base):
     CONFIG = {"plex_guide": {"enabled": True}, "channels": []}
 
-    def status(self):
-        return plexjob.status(self.CONFIG)
+    def status(self, sidecar):
+        with mock.patch.object(plexguide, "sidecar_token", lambda config: sidecar):
+            return plexjob.status(self.CONFIG)
 
-    def test_not_connected_without_a_sign_in(self):
-        got = self.status()
+    def test_not_connected_without_any_sign_in(self):
+        got = self.status("")
         self.assertEqual((got["connected"], got["via"]), (False, ""))
 
     def test_connected_by_the_account(self):
         plexguide.save_account("tok-account")
-        got = self.status()
+        got = self.status("")
         self.assertEqual((got["connected"], got["via"]), (True, "account"))
+
+    def test_connected_by_the_plex_server_alone(self):
+        got = self.status("tok-server")
+        self.assertEqual((got["connected"], got["via"]), (True, "server"))
+
+    def test_the_kept_sign_in_is_named_first(self):
+        plexguide.save_account("tok-account")
+        self.assertEqual(self.status("tok-server")["via"], "account")
 
     def test_the_status_never_holds_a_token(self):
         plexguide.save_account("tok-account")
-        self.assertNotIn("tok-", repr(self.status()))
+        self.assertNotIn("tok-", repr(self.status("tok-server")))
 
     def test_the_job_reads_the_stations_with_the_account(self):
         plexguide.save_account("tok-account")
         used = []
         config = dict(self.CONFIG, gracenote={"regions": [{"country": "USA", "postal": "10001"}]})
-        with mock.patch.object(plexjob, "own_programs", lambda start, stop: {}), \
+        with mock.patch.object(plexguide, "sidecar_token", lambda config: ""), \
+                mock.patch.object(plexjob, "own_programs", lambda start, stop: {}), \
                 mock.patch.object(plexguide, "region_stations", lambda config, token, now=None: used.append(token) or []):
             plexjob.run(config)
         self.assertEqual(used, ["tok-account"])
