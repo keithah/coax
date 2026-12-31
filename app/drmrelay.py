@@ -202,6 +202,25 @@ def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     return body
 
 
+def hls_history(text):
+    """Seconds listed on a live media playlist. A finished playlist has no rolling window."""
+    if "#EXT-X-ENDLIST" in text:
+        return 0
+    return sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text))
+
+
+def dash_history(body):
+    """The advertised window on a live DASH manifest already fetched by the relay."""
+    from app.recordings.dash import _seconds
+    try:
+        root = ET.fromstring(body)
+        if _local(root) == "MPD" and root.get("type") == "dynamic":
+            return _seconds(root.get("timeShiftBufferDepth")) or 0
+    except (ET.ParseError, LookupError, ValueError):
+        pass
+    return 0
+
+
 def starts_early(provider, url, kept=None):
     """Whether the live stream at url tells a player to start somewhere else than live. False whenever that cannot be
     told, so the player is sent to the source as before; also for a source that sets a cookie, which only the player that
@@ -226,7 +245,7 @@ def starts_early(provider, url, kept=None):
     if "#EXT-X-ENDLIST" in text:
         return False
     if kept is not None:
-        kept.append(sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)))
+        kept.append(hls_history(text))
     if not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
         return False
     if jar or "#EXT-X-DEFINE" in text:

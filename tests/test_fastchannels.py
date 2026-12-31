@@ -1102,7 +1102,7 @@ class ResolveTests(unittest.TestCase):
         self.assertTrue(fastchannels.widevine_known(got))
         self.assertEqual(got["widevine"], {"license_type": "widevine", "preview_url": "/preview/drm/x.m3u8",
                                            "license_url": "/play/src/license", "custom_headers": {"X-H": "1"},
-                                           "manifest_own": True})
+                                           "manifest_own": True, "rewind_seconds": 0})
         self.assertEqual([r["query"] for r in self.previews()], [{"detect": "0", "fairplay": "1"}, {"detect": "0"}])
         self.assertEqual([r for r in self.fake.requests if r["key"] == "/play/bridge/x.ts"], [])   # never starts a play
 
@@ -1217,6 +1217,18 @@ class ResolveTests(unittest.TestCase):
         fastchannels.resolve(self.provider, "2709")
         variant = [r for r in self.fake.requests if r["key"] == "/preview/drm/v.m3u8"]
         self.assertEqual([r["headers"].get("Cookie") for r in variant], [None])
+
+    def test_pairing_learns_history_without_an_extra_request(self):
+        self.serve_preview()
+        self.serve_manifest(body=self.WV_M3U8 + "#EXTINF:6,\nsegment.ts\n" * 119)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got.get("rewind_seconds"), 720)
+        self.assertEqual(len([r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]), 1)
+        self.serve_preview(preview_url="/preview/drm/x.mpd")
+        self.fake.set("/preview/drm/x.mpd", (200, {}, b'<MPD type="dynamic" timeShiftBufferDepth="PT4H">'
+                                                     b'<ContentProtection schemeIdUri="widevine"/></MPD>'))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got), 14400)
 
     def test_resolve_captures_dash_widevine_mpd(self):
         for uuid in ("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",

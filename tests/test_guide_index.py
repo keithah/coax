@@ -75,10 +75,10 @@ class IndexTest(unittest.TestCase):
 
     def test_window_kept(self):
         n = self.now
-        h3, d14 = 3 * 3600, 14 * 86400
+        history, d14 = 86400, 14 * 86400
         self.write("dvr", [
-            (n - h3 - 100, n - h3 - 1, "gone-old"),
-            (n - h3 - 100, n - h3 + 1, "kept-old"),
+            (n - history - 100, n - history - 1, "gone-old"),
+            (n - history - 100, n - history + 1, "kept-old"),
             (n + d14 + 1, n + d14 + 100, "gone-far"),
             (n + d14 - 1, n + d14 + 100, "kept-far"),
         ])

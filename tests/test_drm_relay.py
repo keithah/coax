@@ -617,6 +617,36 @@ class RewindTests(RelayCase):
         self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
         self.assertEqual(logo(), plain + "&b=rewind")
 
+    def depth(self):
+        return next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3).get("rewind_seconds")
+
+    def test_channel_history_overrides_source_estimate(self):
+        self.assertIsNone(self.depth())
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(14400.9)
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.depth(), 14400)
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.10"))
+        self.assertEqual(self.depth(), 14400)
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(1800)
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.depth(), 1800)
+        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(90)
+        self.drm("/3/fairplay/manifest")
+        self.assertIsNone(self.depth())
+        self.resolve(FAIRPLAY)
+        self.assertEqual(self.depth(), 14400)
+        self.resolve(dict(FAIRPLAY, xmltv_id="other.9"))
+        self.assertIsNone(self.depth())
+
+    def test_live_dash_window(self):
+        self.resolve(WIDEVINE, manifest_own=True)
+        body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT2H30M" ')
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
+        self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+        self.assertEqual(self.depth(), 9000)
+        self.assertEqual(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")), 0)
+        self.assertEqual(drmrelay.dash_history(body.replace(b"dynamic", b"static")), 0)
+
     def test_a_play_marks_the_source(self):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
             {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))

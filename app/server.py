@@ -3414,9 +3414,12 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
+        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) and not own else sum(kept)
+        if early or seconds:   # ESPN keeps 4 hours and starts at live
+            depth = int(min(seconds, 86400)) if seconds else None
             try:
-                lazy("app.providers.fastchannels").mark_rewind(provider, entry)
+                lazy("app.providers.fastchannels").mark_rewind(
+                    provider, entry, depth if early or seconds >= drmrelay.KEEPS else 0)
             except OSError:   # the play goes on; the next one tries again
                 log.warning("could not save that a source can rewind", exc_info=True)
         if early:

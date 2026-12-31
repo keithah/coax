@@ -3317,6 +3317,13 @@ If a channel has no logo, coax uses its Gracenote station’s logo when availabl
 mark in the top right means coax has seen a stream from that source with rewind support.
 If coax cannot copy a logo, the original `http` address may still be blocked on an `https` page.
 
+In the Apple, Android and web players, move left in the guide to see earlier programs on channels that
+support rewind. Coax estimates how far back you can go from each channel’s playlist or its source, up to
+24 hours where listings are available. Select an earlier program to play it from the beginning. If the
+stream no longer has the beginning, playback starts at the earliest point still available.
+Scroll between channels to return to the live time slot. If you’re looking ahead, changing channels
+keeps the future time selected.
+
 ## Updating
 
 coax is built to need as few updates as possible: it is meant to be set up once and left alone, so new

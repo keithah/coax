@@ -15,7 +15,7 @@ import time
 
 from app import guide
 from app import logos
-from app.guide import xmltv
+from app.guide import index, xmltv
 from app.providers import fcsources
 
 log = logging.getLogger("coax.pvr")
@@ -163,7 +163,7 @@ def _drm_only(provider, ref, catalog_lookup, fc_states):
 
 
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None,
-                 warp=False, warp_first=False, cut=False):
+                 warp=False, warp_first=False, cut=False, history=None):
     """Every way to play one channel, in the order of its streams: coax's own clear stream at the place of the first one
     coax can play, and a DRM entry per key system at the place of the first one the relay can play with it (addresses
     under /client/v1/drm). At the same place, of a bridged stream, the DRM ones are first: a player that has the key
@@ -189,10 +189,14 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
             drm["certificate_url"] = relay + "certificate"
         drm["license_url"] = relay + "license"
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
-        if system == "fairplay":
-            fastchannels = importlib.import_module("app.providers.fastchannels")
-            if fastchannels.rewind_mark(provider, entry) in fc_states[provider["id"]]["rewind"]:
-                drm["rewind"] = True
+        fastchannels = importlib.import_module("app.providers.fastchannels")
+        state = fc_states[provider["id"]]
+        if system == "fairplay" and fastchannels.rewind_mark(provider, entry) in state["rewind"]:
+            drm["rewind"] = True
+        if history is not None:
+            seconds = fastchannels.rewind_seconds(state, provider, entry)
+            if seconds:
+                history.setdefault("rewind_seconds", min(seconds, index.KEEP_BEFORE))
         ways = [drm]
         if warp:
             ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))
@@ -239,9 +243,11 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
         groups = groups_by.get(output.tvg_id(ch))
         if groups is None:      # game channels are absent from grouped(): their own group only
             groups = [g for g in [ch.get("group") or ""] if g]
+        history = {}
         streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
-                               output=output, fc_states=fc_states, warp=warp, warp_first=warp_first, cut=cut)
+                               output=output, fc_states=fc_states, warp=warp, warp_first=warp_first, cut=cut, history=history)
         out.append({
+            **history,
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
             "name": name or ch.get("name") or "",

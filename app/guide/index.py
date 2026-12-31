@@ -36,7 +36,7 @@ def _no_surrogates(text):
     one poisoned title fails the whole batched commit. Strip them from stored text."""
     return _SURROGATES.sub("", str(text))
 
-KEEP_BEFORE = 3 * 3600
+KEEP_BEFORE = 86400  # one day of listings for rewind
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
 DESC_MAX = 400

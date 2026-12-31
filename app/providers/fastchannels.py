@@ -21,6 +21,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
+   "rewind_seconds": {server and source or channel: measured live window in seconds},
    "rewind": [server and source] a play found to keep history before live (see rewind_mark),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
@@ -113,7 +114,7 @@ def state_lock(provider_id):
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
             "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False,
-            "rewind": []}
+            "rewind": [], "rewind_seconds": {}}
 
 
 def load_state(provider_id):
@@ -563,14 +564,36 @@ def rewind_mark(provider, entry):
     return "%s %s" % (base(provider), source) if source else ""
 
 
-def mark_rewind(provider, entry):
+def rewind_seconds(state, provider, entry):
+    """Prefer this channel's measurement to the source estimate for channels not played yet."""
+    depths = state.get("rewind_seconds", {})
+    mark = rewind_mark(provider, entry)
+    measured = entry.get("rewind_seconds", (entry.get("widevine") or {}).get("rewind_seconds"))
+    seconds = depths.get(mark + " " + (entry.get("xmltv_id") or ""), measured if measured is not None else depths.get(mark))
+    return seconds if type(seconds) is int and seconds > 0 else 0
+
+
+def mark_rewind(provider, entry, seconds=None):
     """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
     with state_lock(pid):
         state = load_state(pid)
-        if mark and mark not in state["rewind"]:
+        if not mark:
+            return
+        depths = state["rewind_seconds"]
+        channel = mark + " " + entry["xmltv_id"]
+        if seconds == 0:  # A measured short playlist overrides a longer window elsewhere on this source.
+            if depths.get(channel) != 0:
+                depths[channel] = 0
+                save_state(pid, state)
+            return
+        if mark in state["rewind"] and (seconds is None or depths.get(channel) == seconds):
+            return
+        if mark not in state["rewind"]:
             state["rewind"].append(mark)
-            save_state(pid, state)
+        if seconds:
+            depths[channel] = depths[mark] = seconds
+        save_state(pid, state)
 
 
 def unmarks(provider, fc_id):
@@ -1044,7 +1067,15 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
     return body.decode("utf-8", "ignore"), final_url, None
 
 
-def _manifest_paired(provider, url, deadline):
+def _preview_history(fields, text, kind):
+    """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
+    from app import drmrelay
+    seconds = drmrelay.dash_history(text) if kind == "dash" else drmrelay.hls_history(text)
+    if seconds:
+        fields["rewind_seconds"] = int(min(seconds, 86400)) if seconds >= drmrelay.KEEPS else 0
+
+
+def _manifest_paired(provider, url, deadline, fields):
     """Inspect a DRM manifest candidate with bounded anonymous reads. Returns (outcome, types, kind, own): outcome is
     _PAIRED / _UNFETCHABLE / _TRANSIENT; types is the set of DRM key systems the playlist/MPD carries; kind is
     "hls" or "dash"; own is True when FC serves the manifest itself instead of redirecting to the source. HLS
@@ -1065,7 +1096,10 @@ def _manifest_paired(provider, url, deadline):
     own = http_origin(urlsplit(final_url)) == http_origin(urlsplit(base(provider)))
     kind, types, variants = _inspect_manifest_text(text)
     if kind == "dash":
+        if types:
+            _preview_history(fields, text, kind)
         return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
+    media = text
     if not types and variants:
         variant_url = urljoin(final_url or absolute, variants[0])
         vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
@@ -1073,8 +1107,11 @@ def _manifest_paired(provider, url, deadline):
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
         types |= vtypes
+        media = vtext
     if not text.lstrip().startswith("#EXTM3U"):
         return _UNFETCHABLE, set(), "hls", False
+    if types:
+        _preview_history(fields, media, kind)
     return (_PAIRED if types else _UNFETCHABLE), types, "hls", own
 
 
@@ -1116,7 +1153,7 @@ def _widevine_beside(provider, path):
     fields = _license_fields(data, channel)
     if not isinstance(manifest, str) or not manifest or not fields["license_url"] or kind not in ("", "widevine"):
         return {}
-    paired, types, manifest_kind, own = _manifest_paired(provider, manifest, None)
+    paired, types, manifest_kind, own = _manifest_paired(provider, manifest, None, fields)
     if paired == _TRANSIENT:
         return None
     if paired != _PAIRED or "widevine" not in types:
@@ -1182,7 +1219,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                 widevine = _widevine_beside(provider, _path)
                 if widevine is not None:
                     beside = {"widevine": widevine, "widevine_at": time.time()}
-        paired, types, manifest_kind, own = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
+        paired, types, manifest_kind, own = _manifest_paired(provider, entry.get("preview_url") or play, deadline, entry)
         outcome = paired
         if manifest_kind == "dash" and paired == _PAIRED:
             entry["manifest_kind"] = "dash"
@@ -1230,7 +1267,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                     # fresh preview's own fields winning where it carries them.
                     for key in ("preview_url", "license_url", "license_type", "license_headers",
                                 "custom_headers", "drm_unfetchable", "manifest_kind", "manifest_own",
-                                "unwrapper_params") + _FAIRPLAY_TEXT:
+                                "unwrapper_params", "rewind_seconds") + _FAIRPLAY_TEXT:
                         if key in fresh:
                             entry[key] = fresh[key]
                         elif key in prior:
