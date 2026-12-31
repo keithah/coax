@@ -1,0 +1,190 @@
+import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
+import {createHash, webcrypto} from "node:crypto";
+import {test} from "node:test";
+import {runInNewContext} from "node:vm";
+import worker from "./worker.mjs";
+
+globalThis.crypto ??= webcrypto;
+
+// D1's first(), run() and batch() on the same database, including INSERT/UPDATE RETURNING.
+function execute(statements) {
+  return JSON.parse(execFileSync(process.env.PYTHON, ["-c", `
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.row_factory = sqlite3.Row
+with db:
+    for statement in json.load(sys.stdin):
+        row = db.execute(statement["sql"], statement["args"]).fetchone()
+print(json.dumps(dict(row) if row else None))
+`, process.env.TEST_DB], {input: JSON.stringify(statements)}));
+}
+
+const DB = {
+  prepare(sql) {
+    return {
+      sql, args: [],
+      bind(...args) { this.args = args; return this; },
+      first() { return execute([this]); },
+      run() { execute([this]); }
+    };
+  },
+  batch: execute
+};
+const allow = {limit: () => ({success: true})};
+const origin = "https://pair.example";
+function post(path, data, env, ip = "192.0.2.10", headers = {}) {
+  const body = typeof data === "string" ? data : JSON.stringify(data);
+  const h = new Headers({"cf-connecting-ip": ip, "content-type": "application/json",
+    "content-length": String(Buffer.byteLength(body))});
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === null) h.delete(key);
+    else h.set(key, value);
+  }
+  return worker.fetch(new Request(origin + path, {method: "POST", headers: h, body}), env);
+}
+
+test("reject invalid requests before rate accounting and separate poll limits", async () => {
+  const keys = [], polls = [];
+  const env = {
+    LIMIT: {limit({key}) { keys.push(key); return {success: keys.length <= 4}; }},
+    POLL_LIMIT: {limit({key}) { polls.push(key); return {success: false}; }}
+  };
+  assert.equal((await worker.fetch(new Request(origin + "/start"), env)).status, 400);
+  assert.equal((await post("/unknown", {}, env)).status, 400);
+  for (const headers of [{"content-type": "text/plain"}, {"content-length": null}, {"content-length": "bad"}, {"content-length": "2049"}]) {
+    assert.equal((await post("/start", {}, env, undefined, headers)).status, 400);
+  }
+  assert.deepEqual(keys, []);
+  assert.equal((await post("/start", "{".padEnd(2048), env)).status, 400);
+  assert.equal(keys.length, 1);
+  for (const ip of ["2001:db8::1", "2001:0db8:0:0:1:2:3:4", "2001:db8:1::1"]) {
+    assert.equal((await post("/claim", {}, env, ip)).status, 400);
+  }
+  assert.equal(keys[1], keys[2]);
+  assert.notEqual(keys[2], keys[3]);
+  assert.equal((await post("/start", {}, env)).status, 429);
+  assert.equal(keys[4], "/start:192.0.2.10");
+  assert.equal((await post("/poll", {}, env)).status, 429);
+  assert.deepEqual(polls, ["/poll:192.0.2.10"]);
+});
+
+test("one claim and one ready per code, live lease and ticket required for disclosure", async t => {
+  let now = Date.now();
+  const clock = Date.now;
+  t.after(() => { Date.now = clock; });
+  Date.now = () => now;
+  async function api(path, body, status = 200) {
+    const response = await post(path, body, {DB, LIMIT: allow, POLL_LIMIT: allow});
+    assert.equal(response.status, status, path);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const result = await response.json();
+    if (status !== 200) assert.deepEqual(result, {});
+    return result;
+  }
+  const key = "a".repeat(64), other = "b".repeat(64), proof = "c".repeat(64);
+  const handle = createHash("sha256").update(key).digest("hex");
+  const id = "12345678-1234-1234-1234-123456789012", url = "https://coax.example";
+  const {code, ticket} = await api("/start", {proof});
+  assert.match(code, /^\d{6}$/);
+  assert.match(ticket, /^[a-f0-9]{64}$/);
+  await api("/claim", {key, code}, 400);
+  await api("/register", {key, id, url: "http://coax.example"}, 400);
+  await api("/register", {key, id, url});
+  await api("/register", {key: other, id, url});
+  assert.deepEqual(await api("/resolve", {handle}), {url});
+  assert.deepEqual(await api("/claim", {key, code}), {proof});
+  await api("/claim", {key, code}, 400);
+  await api("/claim", {key: other, code}, 400);
+  await api("/ready", {key: other, code, proof}, 400);
+  await api("/ready", {key, code, proof: other}, 400);
+  assert.deepEqual(await api("/poll", {ticket}), {});
+  await api("/ready", {key, code, proof});
+  await api("/ready", {key, code, proof}, 400);
+  await api("/poll", {ticket: proof}, 410);
+  assert.deepEqual(await api("/poll", {ticket}), {id, url});
+  const next = await api("/start", {proof: other});
+  now += 300000;
+  await api("/resolve", {handle}, 404);
+  await api("/claim", {key, code: next.code}, 400);
+  assert.deepEqual(await api("/poll", {ticket}), {});
+  now += 1000;
+  await api("/register", {key, id, url});
+  assert.deepEqual(await api("/poll", {ticket}), {id, url});
+  now += 299000;
+  await api("/poll", {ticket}, 410);
+  await api("/claim", {key, code: next.code}, 400);
+  const fresh = await api("/start", {proof: "d".repeat(64)});
+  await api("/claim", {key, code: fresh.code});
+  await api("/remove", {key});
+  await api("/resolve", {handle}, 404);
+  await api("/poll", {ticket: fresh.ticket}, 410);
+});
+
+async function browser({incoming = "", stored = null, available = true} = {}) {
+  const page = await worker.fetch(new Request(origin + "/"), {});
+  assert.equal(page.headers.get("cache-control"), "no-store");
+  assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  const script = (await page.text()).split("<script>")[1].split("</script>")[0];
+  const form = {elements: {server: {value: "", focus() {}}, code: {}}};
+  const ui = {form, "#forget": {hidden: true}, "#note": {}, "#address": {},
+    "#go": {disabled: true, before(button) { ui.save = button; }}};
+  const state = {stored, ui, submit() { form.onsubmit({preventDefault() {}}); }};
+  await runInNewContext(script, {
+    URL, URLSearchParams,
+    document: {querySelector: selector => ui[selector], createElement: () => ({remove() {}})},
+    location: {origin, search: "?code=012345", hash: "#" + incoming, assign(url) { state.destination = url; }},
+    history: {replaceState(_, __, path) { state.path = path; }},
+    localStorage: {
+      getItem: () => state.stored,
+      setItem(_, value) { state.stored = value; },
+      removeItem() { state.stored = null; }
+    },
+    fetch(path, options) {
+      state.request = [path, JSON.parse(options.body)];
+      return Response.json({url: "https://tv.example"}, {status: available ? 200 : 404});
+    }
+  });
+  assert.equal(state.path, "/");
+  return state;
+}
+
+test("an unavailable incoming link never offers to forget an unrelated saved server", async () => {
+  const {ui, stored, request} = await browser({incoming: "new", stored: "old", available: false});
+  assert.deepEqual(request, ["/resolve", {handle: "new"}]);
+  assert.equal(stored, "old");
+  assert.equal(ui["#forget"].hidden, true);
+  assert.doesNotMatch(ui["#note"].textContent, /saved server/i);
+  assert.equal(ui.form.elements.server.disabled, false);
+  const saved = await browser({stored: "old", available: false});
+  assert.equal(saved.ui["#forget"].hidden, false);
+  saved.ui["#forget"].onclick();
+  assert.equal(saved.stored, null);
+});
+
+test("confirm a new server before replacing storage and navigate only on submit", async () => {
+  const state = await browser({incoming: "new", stored: "old"});
+  assert.equal(state.stored, "old");
+  assert.match(state.ui["#note"].textContent, /https:\/\/tv\.example/);
+  state.ui.save.onclick();
+  assert.equal(state.stored, "new");
+  assert.equal(state.destination, undefined);
+  state.submit();
+  assert.equal(state.destination, "https://tv.example/link.html?away=012345");
+  const saved = await browser({stored: "new"});
+  assert.deepEqual(saved.request, ["/resolve", {handle: "new"}]);
+  saved.submit();
+  assert.equal(saved.destination, state.destination);
+});
+
+test("manual entry rejects insecure or ambiguous addresses", async () => {
+  const state = await browser();
+  const server = state.ui.form.elements.server;
+  for (server.value of ["http://tv.example", "https://user@tv.example", "tv.example/path", origin]) {
+    state.submit();
+    assert.equal(state.destination, undefined);
+  }
+  server.value = "tv.example";
+  state.submit();
+  assert.equal(state.destination, "https://tv.example/link.html?away=012345");
+});

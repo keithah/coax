@@ -83,8 +83,9 @@ export default {
       "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
       "Content-Security-Policy": "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
     }});
+    const length = req.headers.get("content-length");
     if (req.method !== "POST" || req.headers.get("content-type")?.split(";")[0] !== "application/json"
-        || Number(req.headers.get("content-length") || Infinity) > 2048) return invalid();
+        || !/^\d+$/.test(length) || Number(length) > 2048) return invalid();
     if (!["/poll", "/start", "/resolve", "/register", "/remove", "/claim", "/ready"].includes(u.pathname)) return invalid();
     const key = u.pathname + ":" + clientNetwork(req.headers.get("cf-connecting-ip"));
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
@@ -177,7 +178,9 @@ async function load() {
     };
     go.before(save);
   } catch {
-    forget.hidden = !handle;
+    if (incoming) return manual("The server in this link is unavailable. Enter your server address instead.");
+    if (!handle) return manual("Storage unavailable. Enter your server address instead.");
+    forget.hidden = false;
     manual("Saved server unavailable. Enter your server address instead.");
   }
 }
