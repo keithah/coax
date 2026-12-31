@@ -3915,14 +3915,18 @@ class Handler(BaseHTTPRequestHandler):
     def h_discovery(self):
         service = self.app.discovery
         active = service.active()
-        account = self._cookie_account() if self.trusted else None
-        return {"signed_role": account["role"] if account else None, "enabled": self.app.store.get()["access"]["remote_discovery"],
-                "remember": lazy("app.discovery").SERVICE + "/#" + service.handle if active else ""}
+        # Home trust alone grants no persistent lookup handle. Only browser sessions qualify.
+        account = self._cookie_account() if self.trusted else self.account
+        signed_role = account["role"] if account and not self.device else None
+        return {"signed_role": signed_role, "enabled": self.app.store.get()["access"]["remote_discovery"],
+                "active": active,
+                "remember": lazy("app.discovery").SERVICE + "/#" + service.handle if active and signed_role == "admin" else ""}
 
     def h_client_link_approve(self):
-        """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
-        is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
-        main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
+        """Link the TV to the caller's account and open profile. Six digits require a named account
+        (the browser's session even at home, or a signed-in device) and default to viewer.
+        For ordinary codes, home trust uses the default user and requires its main profile PIN if set.
+        A browser sending own must use its signed-in account even at home."""
         body = self._body_object(limit=4096)
         raw = body.get("user_code")
         code = re.sub(r"[\s-]", "", raw) if isinstance(raw, str) else ""
@@ -3975,8 +3979,13 @@ class Handler(BaseHTTPRequestHandler):
             service = self.app.discovery
             try:
                 approved_url = service.active_url()
+                if not approved_url:
+                    fails.refund(address)
+                    if not self.app.store.get()["access"]["remote_discovery"]:
+                        raise ApiError(503, "Remote discovery is off. Ask an admin to enable it in Settings > Access or connect manually.")
+                    raise ApiError(503, "Remote discovery is waiting for registration. Check the tunnel or COAX_REMOTE_URL and try the same code again.")
                 proof = service.claim(code)
-                if not approved_url or service.active_url() != approved_url:
+                if service.active_url() != approved_url:
                     raise lazy("app.discovery").Unavailable("remote address changed")
                 links = self.app.links
                 pending = proof and links.remote(proof, approved_url, user, cap, linked_by, still, pin, pin and role, profile)

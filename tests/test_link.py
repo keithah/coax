@@ -337,7 +337,13 @@ class LinkApiTests(ClientApiCase):
         with mock.patch("app.discovery.requests.post") as post:
             self.app.discovery.sync()
             self.assertFalse(self.request("GET", "/api/discovery")[1]["enabled"])
-            self.assertEqual(self.approve("123456", "Sam", away=True)[0], 503)
+            status, answer = self.approve("123456", "Sam", away=True)
+            self.assertEqual(status, 503)
+            self.assertIn("Settings > Access", answer["error"])
+            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+            status, answer = self.approve("123456", "Sam")
+            self.assertEqual(status, 503)
+            self.assertIn("COAX_REMOTE_URL", answer["error"])
             self.linked()
             post.assert_not_called()
 
@@ -396,6 +402,21 @@ class LinkApiTests(ClientApiCase):
         service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
         return service
 
+    def test_discovery_shares_the_handle_only_with_signed_in_admins(self):
+        service = self.discovery()
+        for name, role in ((None, None), ("Sam", "viewer"), ("Mia", "manager"), ("Keith", "admin")):
+            headers = {}
+            if name:
+                headers["Cookie"] = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+            for remote_session in (False, True) if name else (False,):
+                if remote_session:
+                    headers["X-Forwarded-For"] = "203.0.113.9"
+                status, answer = self.request("GET", "/api/discovery", headers=headers)[:2]
+                self.assertEqual(status, 200)
+                self.assertEqual(answer["signed_role"], role)
+                self.assertTrue(answer["active"])
+                self.assertEqual(answer["remember"], discovery.SERVICE + "/#" + service.handle if role == "admin" else "")
+
     def test_registration_renewal_and_expiry(self):
         with mock.patch.object(discovery.time, "monotonic", return_value=1000) as now:
             service = self.discovery()
@@ -430,6 +451,8 @@ class LinkApiTests(ClientApiCase):
             post.return_value.json.return_value = {}
             service.sync()
             self.assertTrue(post.call_args.args[0].endswith("/register"))
+        service.call.side_effect = None
+        service.call.return_value = {}
         self.assertIn("/claim HTTP 410", str(logs.output))
         self.assertNotIn("123456", str(logs.output))
         for _ in range(auth.FAIL_LIMIT):
@@ -543,7 +566,6 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
             service.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
-            self.assertTrue(self.request("GET", "/api/discovery")[1]["remember"].endswith(service.handle))
             self.assertEqual(self.approve("123456", away=True)[0], 403)
             self.assertEqual(self.approve("123456", own=True)[0], 401)
             self.assertEqual(self.approve("123456", "Mia", away=True, role="admin")[0], 403)

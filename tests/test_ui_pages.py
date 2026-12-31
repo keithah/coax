@@ -93,6 +93,26 @@ setTimeout(async () => {
         got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
 
+    def test_pending_approval_keeps_edits_and_refuses_a_second_submission(self):
+        got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
+            const send = () => els.linkForm.on.submit({ preventDefault() {} });
+            const pending = send();
+            els.linkCode.value = "654321";
+            els.linkCode.on.input();
+            els.linkRole.on.change();
+            more.push(els.linkBtn.disabled);
+            await send();
+            await pending;
+            more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
+        """, edit=False)
+        self.assertEqual(got["more"], [True, 1, "654321", False])
+
+    def test_active_discovery_without_a_handle_never_shows_a_tunnel_error(self):
+        got = self.page("https://coax.example.org/link.html",
+                        {"user": "Sam", "role": "viewer", "enabled": True, "active": True}, (),
+                        'more.push(el("awayStatus").textContent, el("rememberServer").hidden);')
+        self.assertEqual(got["more"], ["", True])
+
     def test_editing_away_codes_never_restores_admin(self):
         got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
             for (const value of ["654321", "65432", "ABC123", "654321"]) {
@@ -117,12 +137,12 @@ setTimeout(async () => {
                       els.linkCode.value = "123456"; els.linkCode.on.input();
                     }
                     more.push(els.linkBtn.disabled, els.linkPinField.hidden, els.linkRole.options);
-                    els.linkForm.on.submit({preventDefault() {}});
+                    await els.linkForm.on.submit({preventDefault() {}});
                     more.push(sentBodies[0]);
                     els.linkCode.value = "ABC123"; els.linkCode.on.input();
                     more.push(els.linkRole.value, els.linkPinField.hidden);
                     els.linkRole.value = "viewer"; els.linkPin.value = "246824";
-                    els.linkForm.on.submit({preventDefault() {}});
+                    await els.linkForm.on.submit({preventDefault() {}});
                     more.push(sentBodies.at(-1));
                 """, edit=False)
                 self.assertEqual(got["more"][:2], [not signed, True])

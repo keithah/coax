@@ -31,7 +31,8 @@ async function ask(url, body) {
 
 const signInNote = "Open the remote address and sign in to approve this TV.";
 let needsSignIn = false;
-const ready = () => { $("linkBtn").disabled = needsSignIn || !most || !form.elements.role.value; };
+let busy = false;
+const ready = () => { $("linkBtn").disabled = busy || needsSignIn || !most || !form.elements.role.value; };
 
 function draw(initial) {
   const top = ROLES.findIndex(([id]) => id === most);
@@ -93,7 +94,7 @@ async function start() {
       if (status?.remember) {
         $("rememberServer").href = status.remember;
         $("rememberServer").hidden = false;
-      } else if (status?.enabled) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or COAX_REMOTE_URL, then reload this page.");
+      } else if (status?.enabled && !status.active) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or COAX_REMOTE_URL, then reload this page.");
     }
     if (filled && !away) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
@@ -104,24 +105,28 @@ form.elements.code.addEventListener("input", () => { drawQr(); resetAccount(); }
 form.elements.role.addEventListener("change", ready);
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (busy) return;
   if (away !== awayCode()) resetAccount();
   if (!most || needsSignIn || !form.elements.role.value) return;
   show("linkError", "");
   show("linkDone", "");
-  $("linkBtn").disabled = true;
+  busy = true;
+  ready();
   try {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
     if (away) Object.assign(body, { away: true, own: true });
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
     show("linkDone", approvalMessage(done));
-    form.elements.code.value = form.elements.pin.value = "";
+    if (form.elements.code.value === body.user_code) form.elements.code.value = "";
+    form.elements.pin.value = "";
     resetAccount();
     drawQr();
   } catch (err) {
     show("linkError", err.message);
     form.elements.code.select();
   } finally {
+    busy = false;
     ready();
   }
 });
