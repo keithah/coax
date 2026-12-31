@@ -7,6 +7,9 @@ The server reads `COAX_PAIR_SERVICE` at startup. For a different deployment chan
 
 ## Local checks
 
+From the repo root, run `python -m unittest tests.test_pair_worker` for the offline
+Node and SQLite checks CI runs. The end-to-end check below runs outside CI.
+
 From this folder, run `wrangler d1 execute coax-pair --local --file=schema.sql`
 and `wrangler dev --local --port 18743`. In another terminal at the repo root run
 `python -m unittest pairing.test_flow`. It uses a temporary coax server with test

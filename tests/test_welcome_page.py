@@ -70,9 +70,9 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
     def test_away_code_asks_for_viewer_and_shows_the_approved_address(self):
         got = self.run_js("""el("code").value = "012 345"; await submit();
 console.log(JSON.stringify([sent.at(-1)[2], el("codeDone").textContent]));""",
-                          approve=(200, {"away": True, "away_url": "https://tv.example.org"}))
+                          approve=(200, {"away": True, "device_name": "Remote TV abc123", "away_url": "https://tv.example.org"}))
         self.assertEqual(got, [{"user_code": "012 345", "own": True, "role": "viewer"},
-                               "Approved. Choose Connect only if the TV shows https://tv.example.org."])
+                               "Approved Remote TV abc123. Choose Connect only if the TV shows https://tv.example.org."])
 
     def test_a_wrong_code_says_why(self):
         got = self.run_js("""await submit(); console.log(JSON.stringify([el("codeError").textContent,

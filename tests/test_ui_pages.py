@@ -41,7 +41,7 @@ class LinkPageTests(unittest.TestCase):
     """The page a TV's code is typed on, opened by address and by the QR code."""
     VENDOR = os.path.join(PAGES, "..", "vendor")
 
-    def page(self, address, me, profiles=(), then=""):
+    def page(self, address, me, profiles=(), then="", edit=True):
         with open(os.path.join(self.VENDOR, "qrcode.mjs"), encoding="utf-8") as f:
             library = re.sub(r"^export (default qrcode|const stringToBytes).*$", "", f.read(), flags=re.M).replace("export const", "const")
         return run(library + """
@@ -58,12 +58,11 @@ const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (sent.
 %s
 setTimeout(() => {
   const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
-  els.linkCode.value = "AB c-9";
-  els.linkCode.on.input?.();
+  if (%s) { els.linkCode.value = "AB c-9"; els.linkCode.on.input?.(); }
   const more = [];
   %s
   console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
-}, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), then))
+}, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
 
     def test_at_home_without_a_sign_in_the_visitor_picks_only_the_role(self):
         look = "more.push([els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
@@ -84,15 +83,40 @@ setTimeout(() => {
 
     def test_remote_codes_default_to_viewer_and_keep_the_away_qr(self):
         me = {"user": "Sam", "role": "admin", "local": False}
-        got = self.page("https://coax.example.org/link.html?away=012345", me, (), "more.push(els.linkRole.value);")
+        got = self.page("https://coax.example.org/link.html?away=012345", me, (), "more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["shown"][:2], ["012345", True])
         self.assertEqual(got["more"], ["viewer"])
         got = self.page("https://coax.example.org/link.html", me, (),
-                        "els.linkCode.value = '012 345'; els.linkCode.on.input(); more.push(els.linkRole.value);")
+                        "els.linkCode.value = '012 345'; els.linkCode.on.input(); more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
         self.assertEqual(got["then"], "https://coax.example.org/link.html?away=012345")
-        got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);")
+        got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
+
+    def test_home_pasted_codes_use_only_the_intended_account(self):
+        main = [{"role": "admin", "owner": True, "pin": True}]
+        for query in ("away=123456", "code=ABC123"):
+            for signed in (None, "manager"):
+                got = self.page("https://coax.example.org/link.html?" + query,
+                                {"user": "local", "local": True, "signed_role": signed}, main, """
+                    if (els.linkCode.value !== "123456") {
+                      els.linkCode.value = "123456"; els.linkCode.on.input();
+                    }
+                    more.push(els.linkBtn.disabled, els.linkPinField.hidden, els.linkRole.options);
+                    els.linkForm.on.submit({preventDefault() {}});
+                    more.push(sentBodies[0]);
+                    els.linkCode.value = "ABC123"; els.linkCode.on.input();
+                    more.push(els.linkRole.value, els.linkPinField.hidden);
+                    els.linkRole.value = "viewer"; els.linkPin.value = "246824";
+                    els.linkForm.on.submit({preventDefault() {}});
+                    more.push(sentBodies.at(-1));
+                """, edit=False)
+                self.assertEqual(got["more"][:2], [not signed, True])
+                if signed:
+                    self.assertEqual(got["more"][2], ["viewer", "recorder", "manager"])
+                self.assertEqual(got["more"][3:], [
+                    {"user_code": "123456", "role": "viewer", "away": True, "own": True} if signed else None,
+                    "", False, {"user_code": "ABC123", "role": "viewer", "pin": "246824"}])
 
     def test_a_home_guest_needs_to_sign_in_for_six_digits(self):
         got = self.page("http://coax.local/link.html", {"user": "local", "local": True, "enabled": True},

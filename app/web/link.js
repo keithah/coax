@@ -9,6 +9,7 @@ const form = $("linkForm");
 const SIGN_IN = "/login.html?next=" + encodeURIComponent(location.pathname + location.search);
 let resetAccount = () => {};
 let most = null;     // the highest role the TV can be given
+let away = false;
 let local = false;   // at home without a sign-in
 
 function show(id, message) {
@@ -34,13 +35,13 @@ function draw() {
   const top = ROLES.findIndex(([id]) => id === most);
   const roles = ROLES.slice(0, top + 1).map(([id, label]) => new Option(label, id));
   form.elements.role.replaceChildren(...(local ? [new Option("Choose", "")] : []), ...roles);
-  form.elements.role.value = local ? "" : most;
+  form.elements.role.value = local ? "" : away ? "viewer" : most;
   ready();
 }
 
 // This page's own address with the code typed so far. Nothing else goes into it. Not for an address only this computer has.
 function drawQr() {
-  if (away) return;
+  if (prefilledAway && awayCode()) { $("linkQr").hidden = true; return; }
   if (/^(localhost|127\..*|\[::1\])$/.test(location.hostname)) return;
   const code = form.elements.code.value.toLowerCase().replace(/[^a-z0-9]/g, "");
   const key = /^[0-9]{6}$/.test(code) ? "away" : "code";
@@ -58,53 +59,24 @@ async function start() {
     const me = await ask("/api/auth/me");
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
-    const status = (!filled || away) ? await ask("/api/discovery").catch(() => null) : null;
-    if (local && status?.signed_role && away) {
-      local = false;
-      me.role = status.signed_role;
-      form.dataset.own = "yes";
-    }
+    const status = (!filled || local) ? await ask("/api/discovery").catch(() => null) : null;
     if (local && me.accounts === false) {
       show("linkNote", "No accounts yet. Add one on the Users page, then link the TV here.");
       return;
     }
     // Without a sign-in the profiles are the default user's, and its main one has its role.
     const main = local && (await ask("/client/v1/profiles")).find((p) => p.owner);
-    most = local ? main.role : me.role;
-    $("linkPinField").hidden = !main?.pin;
-    draw();
-    if (away) {
-      if (local) {
-        needsSignIn = true;
-        ready();
-        show("linkError", signInNote);
-        return;
-      }
-      form.elements.role.value = "viewer";
-      show("linkNote", "Away from home. Only approve if these six digits match your TV. Never approve a code someone sent you.");
-      return;
-    }
-    let numeric = false;
     resetAccount = () => {
-      const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
-      if (remote === numeric) return;
-      numeric = remote;
-      if (main && status?.signed_role) {
-        local = !remote;
-        most = remote ? status.signed_role : main.role;
-      }
-      needsSignIn = remote && local;
-      $("linkPinField").hidden = remote || !main?.pin;
+      const remote = awayCode();
+      if (most && !remote && !away) return;
+      away = remote;
+      local = me.local && !(away && status?.signed_role);
+      most = local ? main.role : me.local ? status.signed_role : me.role;
+      needsSignIn = away && local;
+      $("linkPinField").hidden = away || !main?.pin;
       draw();
-      if (needsSignIn) {
-        show("linkNote", signInNote);
-        return;
-      }
-      if (remote) {
-        form.elements.role.value = "viewer";
-        ready();
-      }
-      show("linkNote", remote ? "Link to your signed-in account only if your TV shows these six digits." : "");
+      show("linkNote", needsSignIn ? signInNote : away ?
+        "Only approve if these six digits match your TV. Never approve a code someone sent you." : "");
     };
     resetAccount();
     if (!filled) {
@@ -113,7 +85,7 @@ async function start() {
         $("rememberServer").hidden = false;
       } else if (status?.enabled) show("awayStatus", "Waiting for remote discovery. Check the tunnel and reload this page.");
     }
-    if (filled) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
+    if (filled && !away) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
   } catch (err) { show("linkError", err.message); }
 }
@@ -122,14 +94,14 @@ form.elements.code.addEventListener("input", () => { drawQr(); resetAccount(); }
 form.elements.role.addEventListener("change", ready);
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (needsSignIn) return;
+  if (away !== awayCode()) resetAccount();
+  if (!most || needsSignIn || !form.elements.role.value) return;
   show("linkError", "");
   show("linkDone", "");
   $("linkBtn").disabled = true;
   try {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
-    if (away) body.away = true;
-    if (form.dataset?.own) body.own = true;
+    if (away) Object.assign(body, { away: true, own: true });
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
     show("linkDone", done.away ? `Approved ${done.device_name}. Choose Connect only if the TV shows ${done.away_url}.` :
@@ -146,8 +118,9 @@ form.addEventListener("submit", async (e) => {
 });
 
 const params = new URLSearchParams(location.search);
-const away = params.has("away") || /^[0-9]{6}$/.test(params.get("code") || "");
+const awayCode = () => /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
 const filled = (params.get("away") ?? params.get("code") ?? "").slice(0, 12);
 form.elements.code.value = filled;
+const prefilledAway = awayCode();
 drawQr();
 start();

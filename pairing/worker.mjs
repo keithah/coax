@@ -62,7 +62,9 @@ async function api(path, b, db) {
   if (path === "/claim") {
     const row = await query("UPDATE pairs SET handle=? WHERE code=? AND handle IS NULL AND expires>? AND EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>?) RETURNING proof",
       handle, b.code, now, handle, now).first();
-    return row ? reply(row) : invalid();
+    if (row) return reply(row);
+    const live = await query("SELECT 1 FROM servers WHERE handle=? AND expires>?", handle, now).first();
+    return live ? invalid() : reply({}, 410);
   }
   if (path === "/ready" && valid(b.proof)) {
     const row = await query("UPDATE pairs SET ready=1 WHERE code=? AND handle=? AND proof=? AND expires>? AND ready=0 RETURNING code",

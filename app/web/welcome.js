@@ -62,7 +62,7 @@ $("tvCode").addEventListener("submit", async (e) => {
     const body = { user_code: $("code").value, own: true };
     if (/^[0-9]{6}$/.test(body.user_code.replace(/[\s-]/g, ""))) body.role = "viewer";
     const done = await ask("/client/v1/link/approve", "POST", body);
-    show("codeDone", done.away ? `Approved. Choose Connect only if the TV shows ${done.away_url}.` : `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    show("codeDone", done.away ? `Approved ${done.device_name}. Choose Connect only if the TV shows ${done.away_url}.` : `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
     $("code").value = "";
   } catch (err) {
     show("codeError", err.message);

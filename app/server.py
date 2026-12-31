@@ -3977,7 +3977,7 @@ class Handler(BaseHTTPRequestHandler):
                 approved_url = service.active_url()
                 proof = service.claim(code)
                 if not approved_url or service.active_url() != approved_url:
-                    raise lazy("app.discovery").Unavailable()
+                    raise lazy("app.discovery").Unavailable("remote address changed")
                 links = self.app.links
                 pending = proof and links.remote(proof, approved_url, user, cap, linked_by, still, pin, pin and role, profile)
                 device = None
@@ -3985,12 +3985,13 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         service.call("/ready", code=code, proof=proof)
                         if service.active_url() != approved_url:
-                            raise lazy("app.discovery").Unavailable()
+                            raise lazy("app.discovery").Unavailable("remote address changed")
                         device = links.finish_remote(proof, pending, still)
                     finally:
                         if not device:
                             links.cancel_remote(proof, pending)
-            except lazy("app.discovery").Unavailable:
+            except lazy("app.discovery").Unavailable as exc:
+                log.warning("Remote TV approval unavailable (%s).", exc)
                 fails.refund(address)
                 raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None
         else:

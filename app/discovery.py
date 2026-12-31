@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+log = logging.getLogger("coax.discovery")
 SERVICE = os.environ.get("COAX_PAIR_SERVICE", "https://pair.streams.media").rstrip("/")
 
 
@@ -38,7 +39,7 @@ class Discovery:
         if fixed:
             url = self.fixed_address(fixed)
             if not url and not self.invalid_address:
-                logging.getLogger(__name__).warning("Remote discovery needs a public HTTPS origin in COAX_REMOTE_URL.")
+                log.warning("Remote discovery needs a public HTTPS origin in COAX_REMOTE_URL.")
             self.invalid_address = not url
             return url
         state = self.app.tunnel.status() if self.app.tunnel else {}
@@ -62,19 +63,23 @@ class Discovery:
 
     def call(self, path, **body):
         if not SERVICE.startswith("https://"):
-            raise Unavailable()
+            raise Unavailable(f"{path} requires HTTPS")
         try:
             r = requests.post(SERVICE + path, json=dict(body, key=self.key), timeout=5, allow_redirects=False)
             if r.status_code == 400 and path == "/claim":
                 return {}
+            if path == "/claim" and r.status_code == 410:
+                # The directory lost our registration before local renewal.
+                self.until = 0
+                self.wake.set()
             if r.status_code != 200:
-                raise Unavailable()
+                raise Unavailable(f"{path} HTTP {r.status_code}")
             data = r.json()
             if isinstance(data, dict):
                 return data
-        except (requests.RequestException, ValueError):
-            pass
-        raise Unavailable()
+        except (requests.RequestException, ValueError) as exc:
+            raise Unavailable(f"{path} {type(exc).__name__}") from None
+        raise Unavailable(f"{path} invalid response")
 
     def sync(self):
         url = self.address()
@@ -102,7 +107,7 @@ class Discovery:
 
     def claim(self, code):
         if not self.active():
-            raise Unavailable()
+            raise Unavailable("/claim no active registration")
         proof = self.call("/claim", code=code).get("proof")
         if isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof):
             return proof
@@ -119,12 +124,12 @@ class Discovery:
             try:
                 self.sync()
                 failed = False
-            except Unavailable:
+            except Unavailable as exc:
                 if not failed:
-                    logging.getLogger(__name__).warning("Remote discovery unavailable. Check the pairing service and remote address.")
+                    log.warning("Remote discovery unavailable (%s). Retrying.", exc)
                 failed = True
             except Exception as exc:  # noqa: BLE001 - never log request details or credentials
                 if not failed:
-                    logging.getLogger(__name__).warning("Remote discovery failed (%s). Retrying.", type(exc).__name__)
+                    log.warning("Remote discovery failed (%s). Retrying.", type(exc).__name__)
                 failed = True
             self.wake.wait(15)

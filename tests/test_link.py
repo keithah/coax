@@ -378,7 +378,7 @@ class LinkApiTests(ClientApiCase):
         service = self.app.discovery
         with mock.patch.object(service, "sync", side_effect=[RuntimeError("private"), None]) as sync, \
                 mock.patch.object(service.wake, "wait", lambda _: setattr(service, "stopped", sync.call_count >= 2)), \
-                self.assertLogs("app.discovery") as logs:
+                self.assertLogs("coax.discovery") as logs:
             service.run()
         self.assertEqual(sync.call_count, 2)
         self.assertNotIn("private", str(logs.output))
@@ -394,6 +394,46 @@ class LinkApiTests(ClientApiCase):
         service.call.reset_mock()
         service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
         return service
+
+    def test_lost_registration_refunds_the_attempt_and_requests_renewal(self):
+        service = self.discovery()
+        service.call.side_effect = discovery.Discovery.call.__get__(service)
+        service.wake.clear()
+        with mock.patch.object(discovery.requests, "post") as post, self.assertLogs("coax.server") as logs:
+            post.return_value.status_code = 410
+            self.assertEqual(self.approve("123456", "Sam")[0], 503)
+            self.assertTrue(service.wake.is_set())
+            self.assertFalse(service.active())
+            post.return_value.status_code = 200
+            post.return_value.json.return_value = {}
+            service.sync()
+            self.assertTrue(post.call_args.args[0].endswith("/register"))
+        self.assertIn("/claim HTTP 410", str(logs.output))
+        self.assertNotIn("123456", str(logs.output))
+        for _ in range(auth.FAIL_LIMIT):
+            self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_default_user_device_cannot_approve_away(self):
+        service = self.discovery()
+        token = self.poll(self.linked(None))[1]["token"]
+        self.assertEqual(self.approve("123456", token=token)[0], 403)
+        service.call.assert_not_called()
+
+    def test_sign_out_or_demotion_during_ready_cancels_approval(self):
+        service = self.discovery()
+
+        def reply(path, **body):
+            if path == "/ready":
+                if demote:
+                    self.assertEqual(self.request("PUT", "/api/users/Mia/role", {"role": "viewer"})[0], 200)
+                else:
+                    self.app.sessions.end_user(self.app.users.id_of("Mia"))
+            return service.call.return_value
+
+        service.call.side_effect = reply
+        for demote in (False, True):
+            self.assertEqual(self.approve("123456", "Mia", role="manager")[0], 403)
+            self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1]["status"], "expired")
 
     def test_wrong_and_duplicate_away_codes_count_toward_limit(self):
         service = self.discovery()

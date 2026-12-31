@@ -88,7 +88,7 @@ test("one claim and one ready per code, live lease and ticket required for discl
   const {code, ticket} = await api("/start", {proof});
   assert.match(code, /^\d{6}$/);
   assert.match(ticket, /^[a-f0-9]{64}$/);
-  await api("/claim", {key, code}, 400);
+  await api("/claim", {key, code}, 410);
   await api("/register", {key, id, url: "http://coax.example"}, 400);
   await api("/register", {key, id, url});
   await api("/register", {key: other, id, url});
@@ -106,7 +106,7 @@ test("one claim and one ready per code, live lease and ticket required for discl
   const next = await api("/start", {proof: other});
   now += 300000;
   await api("/resolve", {handle}, 404);
-  await api("/claim", {key, code: next.code}, 400);
+  await api("/claim", {key, code: next.code}, 410);
   assert.deepEqual(await api("/poll", {ticket}), {});
   now += 1000;
   await api("/register", {key, id, url});
@@ -187,4 +187,16 @@ test("manual entry rejects insecure or ambiguous addresses", async () => {
   server.value = "tv.example";
   state.submit();
   assert.equal(state.destination, "https://tv.example/link.html?away=012345");
+});
+
+test("scheduled cleanup removes only expired codes and registrations", async () => {
+  DB.batch([
+    DB.prepare("INSERT INTO pairs(code,ticket,proof,expires) VALUES('old','old','old',unixepoch()),('live','live','live',unixepoch()+600)"),
+    DB.prepare("INSERT INTO servers VALUES('old','id','url',unixepoch()),('live','id','url',unixepoch()+300)")
+  ]);
+  await worker.scheduled(null, {DB});
+  for (const [table, key] of [["pairs", "code"], ["servers", "handle"]]) {
+    const row = DB.prepare("SELECT " + key + " AS value FROM " + table + " WHERE " + key + " IN ('old','live') ORDER BY expires").first();
+    assert.deepEqual(row, {value: "live"});
+  }
 });
