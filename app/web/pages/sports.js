@@ -15,6 +15,8 @@ const SESSIONS = [["practice", "Practice"], ["sprint", "Sprint"], ["qualifying",
 export const st = {};
 let root, asks = 0, dayAsks = 0, visitSeq = 0;   // bumped on mount/unmount: a save landing after leaving touches no visit state
 
+let pinRevision = 0;
+
 function reset() {
   Object.assign(st, { view: "schedule", picking: null, sport: null, day: null, dayInvalid: false, browse: null, browseInvalid: false, browseError: null, browsePending: false, focus: null,
     q: "", found: null, offseason: false, filter: null, filterOpen: false, pickQ: {}, pickFound: {}, counter: null, status: null, open: new Set(["sport"]), teams: {}, leagues: {}, error: null });
@@ -181,7 +183,7 @@ function retryHtml(which, message, pending = false, id = "1") {
 const refreshError = (what, reason) => `Could not refresh ${what}. Saved settings may be out of date. ${reason || ""}`.trim();
 
 async function loadDay(date, sport, refresh = false) {
-  const visit = visitSeq, n = ++dayAsks;
+  const visit = visitSeq, n = ++dayAsks, pins = pinRevision;
   let day, error = null;
   if (refresh) st.dayInvalid = true;
   if (st.error) st.error.pending = true;
@@ -189,6 +191,8 @@ async function loadDay(date, sport, refresh = false) {
   if (!refresh && (st.picking || st.error)) draw();   // show the picked date or retry progress while waiting
   try { day = await api.sportsDay(date, sport, st.offseason); } catch (e) { error = e.message; }
   if (visit !== visitSeq || n !== dayAsks) return;      // a later day (or another mount) owns the view
+  // A pin saved in Browse can change both the sidebar and the games in a pending schedule.
+  if (pins !== pinRevision) return loadDay(date, sport, refresh);
   st.picking = null;
   if (day) {
     st.day = day;
@@ -331,6 +335,7 @@ export async function pin(sport, on) {
   try {
     const r = await api.sportsPin(sport, on);
     if (staleVisit(visit)) return;
+    pinRevision++;
     const pinned = new Set(r.pinned || []);
     for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
     if (st.view === "schedule" && st.sport === "pinned") return reload();
