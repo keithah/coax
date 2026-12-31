@@ -554,7 +554,8 @@ class Relay:
 
     def manifest(self, provider, found, deadline=None, history=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
-        manifest itself (bytes) when FastChannels serves it and it can be passed on."""
+        manifest itself (bytes) when FastChannels serves it and it can be passed on. In that case history,
+        if supplied, receives the window from the validated DASH manifest."""
         url = found["manifest"]
         if at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url, deadline=deadline)

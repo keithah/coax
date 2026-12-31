@@ -147,6 +147,10 @@ def load_state(provider_id):
         for key, default in state.items():
             if isinstance(saved.get(key), type(default)):
                 state[key] = saved[key]
+    for entry in state["resolved"].values():
+        if isinstance(entry, dict) and "widevine" in entry and not isinstance(entry["widevine"], dict):
+            entry.pop("widevine")
+            entry.pop("widevine_at", None)
     return state
 
 
@@ -1132,7 +1136,7 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
 
 
 def _keep_history(fresh, prior, captured, tune=False):
-    """Carry a matching preview's depth and original timestamp. A tune cannot cancel a pending sync retry."""
+    """Carry a matching preview's depth and original timestamp. A tune without a depth keeps the pending retry."""
     if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
             and fresh.get("license_type") == prior.get("license_type")):
@@ -1214,7 +1218,8 @@ def history_retry_due(entry, now=None):
 
 def widevine_known(entry, now=None):
     """Whether what FC said about the Widevine stream beside this entry's FairPlay one still counts."""
-    if history_retry_due(entry.get("widevine") or {}, now):
+    companion = entry.get("widevine", {})
+    if not isinstance(companion, dict) or history_retry_due(companion, now):
         return False
     at = entry.get("widevine_at")
     lasts = WIDEVINE_FOR if entry.get("widevine") else NO_WIDEVINE_FOR

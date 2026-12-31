@@ -661,6 +661,15 @@ class RewindTests(RelayCase):
                      '<Other/>', '<MPD'):
             self.assertIsNone(drmrelay.dash_history(body), body)
 
+    def test_warp_learns_the_supplied_dash_window(self):
+        self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
+            {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
+        self.resolve(WIDEVINE, manifest_own=True)
+        body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT1H" ')
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
+        self.assertEqual(self.drm("/3/widevine/warp/manifest")[0], 302)
+        self.assertEqual(self.depth(), 3600)
+
     def test_live_dash_window(self):
         self.resolve(WIDEVINE, manifest_own=True)
         body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT2H30M" ')

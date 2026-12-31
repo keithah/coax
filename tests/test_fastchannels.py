@@ -1204,6 +1204,15 @@ class ResolveTests(unittest.TestCase):
         state = fastchannels.load_state("p9")
         self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 3600)
 
+    def test_bad_widevine_cache_is_discarded_and_retried(self):
+        entry = {"widevine": True, "widevine_at": time.time(), "rewind_seconds": 720}
+        self.assertFalse(fastchannels.widevine_known(entry))
+        with fastchannels.state_lock("p9"):
+            fastchannels.save_state("p9", {"resolved": {"2709": entry}})
+        restored = fastchannels.load_state("p9")["resolved"]["2709"]
+        self.assertEqual(restored, {"rewind_seconds": 720})
+        self.assertFalse(fastchannels.widevine_known(restored))
+
     def test_bad_cache_rows_never_override_or_poison_a_measurement(self):
         entry = {"xmltv_id": "src.x"}
         source = "fairplay " + fastchannels.rewind_mark(self.provider, entry)
@@ -1213,6 +1222,8 @@ class ResolveTests(unittest.TestCase):
             depths[source] = invalid
             depths[fastchannels._channel_prefix(source) + "src.x"] = {"at": 100, "seconds": invalid}
             self.assertIsNone(fastchannels.rewind_seconds(state, self.provider, entry, "fairplay"))
+            with fastchannels.state_lock("p9"):
+                fastchannels.save_state("p9", state)
             if invalid is not None:
                 fastchannels.mark_rewind(self.provider, entry, invalid)
             self.assertFalse(fastchannels.load_state("p9")["rewind"])
@@ -1220,7 +1231,8 @@ class ResolveTests(unittest.TestCase):
             depths[fastchannels._channel_prefix(source) + "src.x"] = row
             self.assertIsNone(fastchannels.rewind_seconds(state, self.provider, entry, "fairplay"))
         depths[fastchannels._channel_prefix(source) + "src.y"] = {"at": 100, "seconds": "bad"}
-        fastchannels.save_state("p9", state)
+        with fastchannels.state_lock("p9"):
+            fastchannels.save_state("p9", state)
         fastchannels.mark_rewind(self.provider, entry, 900)
         self.assertEqual(fastchannels.load_state("p9")["rewind_seconds"][source], 900)
 

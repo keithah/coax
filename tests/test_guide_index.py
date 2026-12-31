@@ -91,6 +91,27 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.write("xmltv-a", [(n, n+100, "Different")], origin="b"), 1)
         self.assertEqual(self.write("xmltv-a", [(n+200, n+300, "Other")], now=n+200, channel="c2", origin="b"), 1)
 
+    def test_gap_keeps_completed_history_only_on_declared_channels(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old"), (n, n+100, "Stale")], origin="same")
+        with index.Writer("dvr", now=n, origin="same") as writer:
+            writer.channel("c1", {"name": "Gap"})
+            writer.program("c2", n, n+100, "Live")
+            self.assertEqual(writer.commit(), 2)
+        with index.Reader("dvr") as reader:
+            self.assertEqual([p.title for p in reader.programs(["c1"], n-200, n+200)["c1"]], ["Old"])
+
+    def test_damaged_history_does_not_block_a_fresh_schedule(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old")], origin="same")
+        previous = index.Reader("dvr")
+        previous._fields = "p.missing_column"
+        with mock.patch.object(index, "open_reader", return_value=previous):
+            self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
+        self.assertTrue(previous.damaged)
+        with index.Reader("dvr") as reader:
+            self.assertEqual(reader.programs(["c1"], n, n+100)["c1"][0].title, "Live")
+
     def test_guide_address_is_not_saved_in_the_index(self):
         url = "https://example.test/listings?password=private-marker"
         sink = index.provider_sink("private", url)
@@ -99,7 +120,8 @@ class IndexTest(unittest.TestCase):
         with open(index.path("xmltv-private"), "rb") as db:
             self.assertNotIn(b"private-marker", db.read())
         with index.Reader("xmltv-private") as reader:
-            self.assertEqual(len(reader.origin), 64)
+            import hashlib
+            self.assertEqual(reader.origin, hashlib.sha256(url.encode()).hexdigest())
 
     def test_no_history_from_an_index_without_explicit_stops(self):
         n = self.now

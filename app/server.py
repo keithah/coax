@@ -3400,6 +3400,16 @@ class Handler(BaseHTTPRequestHandler):
         if not repeats:
             log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self._log_viewer())
 
+    def _remember_rewind(self, provider, entry, system, states, kept, early=False):
+        seconds = kept[0] if kept else None
+        if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
+            depth = drmrelay.guide_depth(seconds, early) if seconds is not None else None
+            try:
+                lazy("app.providers.fastchannels").mark_rewind(
+                    provider, entry, depth, system, snapshot=states.get(provider["id"]))
+            except OSError:   # the play goes on; the next one tries again
+                log.warning("could not save that a source can rewind", exc_info=True)
+
     def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
@@ -3416,14 +3426,7 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        seconds = kept[0] if kept else None
-        if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
-            depth = drmrelay.guide_depth(seconds, early) if seconds is not None else None
-            try:
-                lazy("app.providers.fastchannels").mark_rewind(
-                    provider, entry, depth, system, snapshot=states.get(provider["id"]))
-            except OSError:   # the play goes on; the next one tries again
-                log.warning("could not save that a source can rewind", exc_info=True)
+        self._remember_rewind(provider, entry, system, states, kept, early)
         if early:
             url = self._drm_playlist(uid, system, provider, url, "live")
         if isinstance(url, bytes):
@@ -3463,13 +3466,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest through WARP"
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True)
+        states, kept = {}, []
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states)
         with self._drm_starting():
             if self._warp() is None:
                 self._drm_failed(channel, system, step, "no WARP endpoint can be used")
                 raise not_found("no WARP endpoint can be used")
             with self._drm_step(channel, system, step):
-                url = self.app.drm.manifest(provider, found)
+                url = self.app.drm.manifest(provider, found, history=kept)
+        self._remember_rewind(provider, entry, system, states, kept)
         self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks

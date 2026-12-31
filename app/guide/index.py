@@ -201,7 +201,7 @@ def _unlink(p):
 
 class Writer:
     """Builds a new index in a temporary file; commit() renames it over the old one. logins (guide.Logins) has the
-    logins to keep out of it, origin says which server it is of (Reader.origin)."""
+    logins to keep out of it, origin identifies the feed for history (Reader.origin)."""
 
     def __init__(self, source, now=None, logins=None, origin=""):
         self.source = source
@@ -319,7 +319,9 @@ class Writer:
         with old:
             if old.origin != self._origin or not old._tracks_stops:
                 return
-            starts = dict(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
+            # A declared channel can have a gap for the entire download. Keep its completed history too.
+            starts = {channel: int(self.now) for channel, in self._db.execute("SELECT id FROM channel")}
+            starts.update(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
             cutoff = int(self.now) - KEEP_BEFORE
             # An older or damaged index must never prevent a fresh download replacing it.
             # Reapply current login redaction and image rules even when the feed address has not changed.
