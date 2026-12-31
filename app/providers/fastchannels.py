@@ -564,36 +564,48 @@ def rewind_mark(provider, entry):
     return "%s %s" % (base(provider), source) if source else ""
 
 
-def rewind_seconds(state, provider, entry):
-    """Prefer this channel's measurement to the source estimate for channels not played yet."""
+def rewind_seconds(state, provider, entry, system):
+    """A channel measurement beats an estimate. None is unknown, zero is known short."""
+    source = system + " " + rewind_mark(provider, entry)
     depths = state.get("rewind_seconds", {})
-    mark = rewind_mark(provider, entry)
-    measured = entry.get("rewind_seconds", (entry.get("widevine") or {}).get("rewind_seconds"))
-    seconds = depths.get(mark + " " + (entry.get("xmltv_id") or ""), measured if measured is not None else depths.get(mark))
-    return seconds if type(seconds) is int and seconds > 0 else 0
+    beside = system == "widevine" and entry.get("widevine")
+    preview = beside or entry
+    seconds = preview.get("rewind_seconds")
+    if system == "fairplay" and preview.get("manifest_kind") == "dash":
+        seconds = None
+    captured = entry.get("widevine_at" if beside else "captured_at") or 0
+    played = depths.get(source + " " + (entry.get("xmltv_id") or ""))
+    if isinstance(played, dict) and (seconds is None or played["at"] >= captured):
+        seconds = played["seconds"]
+    if seconds is None:
+        seconds = depths.get(source)
+    return seconds if type(seconds) is int and seconds >= 0 else None
 
 
-def mark_rewind(provider, entry, seconds=None):
-    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+def mark_rewind(provider, entry, seconds=None, system="fairplay"):
+    """Learn each key system separately. Only FairPlay controls the existing source badge."""
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
+    if not mark:
+        return
     with state_lock(pid):
         state = load_state(pid)
-        if not mark:
-            return
         depths = state["rewind_seconds"]
-        channel = mark + " " + entry["xmltv_id"]
-        if seconds == 0:  # A measured short playlist overrides a longer window elsewhere on this source.
-            if depths.get(channel) != 0:
-                depths[channel] = 0
-                save_state(pid, state)
-            return
-        if mark in state["rewind"] and (seconds is None or depths.get(channel) == seconds):
-            return
-        if mark not in state["rewind"]:
+        source = system + " " + mark
+        channel = source + " " + entry["xmltv_id"]
+        changed = False
+        if system == "fairplay" and seconds != 0 and mark not in state["rewind"]:
             state["rewind"].append(mark)
-        if seconds:
-            depths[channel] = depths[mark] = seconds
-        save_state(pid, state)
+            changed = True
+        if seconds is not None:
+            previous = rewind_seconds(state, provider, entry, system)
+            # Ignore segment-length jitter, but never ignore a change in availability.
+            if channel not in depths or previous is None or bool(previous) != bool(seconds) or abs(previous - seconds) >= 10:
+                depths[channel] = {"at": time.time(), "seconds": seconds}
+                if seconds:
+                    depths[source] = min(seconds, depths.get(source, seconds))
+                changed = True
+        if changed:
+            save_state(pid, state)
 
 
 def unmarks(provider, fc_id):
@@ -1071,8 +1083,8 @@ def _preview_history(fields, text, kind):
     """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
     from app import drmrelay
     seconds = drmrelay.dash_history(text) if kind == "dash" else drmrelay.hls_history(text)
-    if seconds:
-        fields["rewind_seconds"] = int(min(seconds, 86400)) if seconds >= drmrelay.KEEPS else 0
+    if seconds or "#EXT-X-ENDLIST" in text or (kind == "dash" and re.search(r"""type\s*=\s*["']static["']""", text)):
+        fields["rewind_seconds"] = drmrelay.guide_depth(seconds)
 
 
 def _manifest_paired(provider, url, deadline, fields):
@@ -1100,10 +1112,13 @@ def _manifest_paired(provider, url, deadline, fields):
             _preview_history(fields, text, kind)
         return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
     media = text
-    if not types and variants:
+    if variants:
         variant_url = urljoin(final_url or absolute, variants[0])
         vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
         if verror:
+            # A session key on the master still proves pairing even when the optional depth is unknown.
+            if types and text.lstrip().startswith("#EXTM3U"):
+                return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
         types |= vtypes

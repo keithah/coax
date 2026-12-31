@@ -11,6 +11,7 @@ it is stored or returned.
 
 import datetime
 import functools
+import hashlib
 import itertools
 import json
 import logging
@@ -259,7 +260,7 @@ class Writer:
                          (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode="",
-                genres=()):
+                genres=(), explicit=True):
         from app.guide import xmltv as _xmltv
         if not self._stored(channel):
             return
@@ -278,7 +279,7 @@ class Writer:
                            _no_surrogates(self.logins.text(subtitle)),
                            _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
                            _no_surrogates(one_program_id(program_id)),
-                           _no_surrogates(episode or "")[:16], self._genres(genres), stop is not None))
+                           _no_surrogates(episode or "")[:16], self._genres(genres), explicit and stop is not None))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -308,6 +309,25 @@ class Writer:
             self.discard()
             raise
 
+    def _history(self):
+        """Keep completed airings missing from the start of a refreshed feed, only on returning channels."""
+        if not self._origin or self.source == "events":
+            return
+        old = open_reader(self.source)
+        if old is None:
+            return
+        with old:
+            if old.origin != self._origin or not old._tracks_stops:
+                return
+            starts = dict(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
+            cutoff = int(self.now) - KEEP_BEFORE
+            # An older or damaged index must never prevent a fresh download replacing it.
+            for row in old.completed(cutoff, int(self.now)):
+                channel, start, stop = row[:3]
+                if stop <= starts.get(channel, cutoff):
+                    self.program(channel, start, stop, *row[3:9], genres=row[9].splitlines(), explicit=row[10])
+        self._flush()
+
     def _commit(self, empty):
         db = self._db
         self._flush()
@@ -321,6 +341,9 @@ class Writer:
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         if count == 0 and not empty and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
+        if count:
+            self._history()
+            count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
         # For Reader.covered, which would have to read every program.
@@ -438,6 +461,14 @@ class Reader:
     def covered(self):
         """The channels with a program that has not ended."""
         return {row[0] for row in self._db.execute("SELECT channel FROM ends WHERE stop > ?", (self._now(),))}
+
+    def completed(self, cutoff, now):
+        """Stream rows for the next index, preserving whether the end time was inferred."""
+        try:
+            yield from self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
+                                        " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
+        except sqlite3.Error:
+            log.warning("prior guide history unavailable for %s", self.source)
 
     @_guarded(dict)
     def programs(self, channels, start, stop):
@@ -815,7 +846,8 @@ def provider_sink(provider_id, url, provider=None, others=()):
                         _skipped[source] = None
                     return None
         logins = guide.Logins({"providers": [provider or {}]})
-        return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id), others)
+        origin = hashlib.sha256(url.encode()).hexdigest()
+        return Sink(source, url, Writer(source, logins=logins, origin=origin), _catalog_names(provider_id), others)
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
         log.warning("guide index %s not started: %s", source, text)

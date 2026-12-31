@@ -1609,7 +1609,7 @@ components:
           minimum: 1
           maximum: 86400
           description: |
-            Estimated seconds of history before live, limited to the guide retention window. Learned from a live
+            Shared estimate when every playback choice agrees. Otherwise use the chosen stream’s drm.rewind_seconds. Learned from a live
             playlist or DASH manifest during channel refresh or playback. A channel without its own measurement uses its source's
             estimate. Absent when unknown. The player's current seekable range determines what can play.
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
@@ -1670,7 +1670,7 @@ components:
           type: object
           description: |
             Every address is this server's and needs the device's token. Post the player's raw key request to
-            `license_url`. Apart from `rewind`, the other fields are only for a player that wraps its own requests; ignore
+            `license_url`. Apart from `rewind` and `rewind_seconds`, the other fields are only for a player that wraps its own requests; ignore
             them otherwise.
           required: [type, key_system, manifest_url, license_url]
           properties:
@@ -1679,12 +1679,17 @@ components:
             manifest_url: {type: string}
             certificate_url: {type: string, description: "FairPlay only."}
             license_url: {type: string}
+            rewind_seconds:
+              type: integer
+              minimum: 1
+              maximum: 86400
+              description: Estimated history in seconds for this stream. Absent when short or unknown. Clamp playback to the actual seekable range.
             rewind:
               type: boolean
               description: |
                 FairPlay only. True once coax knows this source keeps history before live to go back through; absent
                 otherwise. coax learns it from a play (the live playlist starts in the past, or holds 10 minutes or more), so a
-                source nobody has played yet is without it.
+                source nobody has played yet is without it. Omitted on a channel measured to have a short window.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

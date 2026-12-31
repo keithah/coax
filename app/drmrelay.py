@@ -202,6 +202,12 @@ def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     return body
 
 
+def guide_depth(seconds, early=False):
+    """Keep only meaningful history and never advertise more than the guide holds."""
+    from app.guide.index import KEEP_BEFORE
+    return int(min(seconds, KEEP_BEFORE)) if early or seconds >= KEEPS else 0
+
+
 def hls_history(text):
     """Seconds listed on a live media playlist. A finished playlist has no rolling window."""
     if "#EXT-X-ENDLIST" in text:

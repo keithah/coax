@@ -953,7 +953,7 @@ files, and makes no request of its own. Only `dvrguide.read` does, to Channels D
 
 **Indexes.** One SQLite file per source, `cache/guide-<source>.db`: `dvr`, `events`, `xmltv-<provider or XMLTV source id>`.
 A `Writer` builds a temporary file and renames it over the old one; a `Reader` opens it read-only and immutable, one per
-request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 3 h ago to 14 days ahead
+request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 24 h ago to 14 days ahead
 (`KEEP_BEFORE`, `KEEP_AHEAD`), descriptions to 400 characters. `search` (FTS5) has title and subtitle, and the description only
 without a subtitle; it is contentless (`content=''`): only its rowid can be read, the text is in `program`. `ends` has the
 last stop of each channel, so `covered()` never reads the programs. A write without any program keeps the old file, except
@@ -1347,8 +1347,11 @@ Stream ids, URLs and credentials never reach the browser.
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
-  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. So does a direct play whose live playlist
-  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). Learned only there: no probe of its own.
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct play whose live playlist
+  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
+  Pairing reads the first HLS variant or DASH timeShiftBufferDepth. Newer playback measurements win for that
+  channel and key system. Unknown channels use a source estimate. Guide refreshes keep completed listings before
+  the new feed starts for returning channels on the same source, within the 24-hour window.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

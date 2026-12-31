@@ -73,6 +73,22 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(index.horizon("dvr"), n + 9000)
         self.assertIsNone(index.horizon("nothing"))
 
+    def test_refresh_preserves_only_missing_completed_history_of_the_same_feed(self):
+        n = self.now
+        def refresh(origin, programs):
+            with index.Writer("xmltv-a", now=n, origin=origin) as writer:
+                for args in programs:
+                    writer.program("c1", *args)
+                writer.commit()
+            with index.Reader("xmltv-a") as reader:
+                return [p.title for p in reader.programs(["c1"], n-86400, n+100)["c1"]]
+
+        refresh("a", [(n-300, n-200, "Keep"), (n-200, n-100, "Old"), (n-100, n+10, "Live")])
+        updated = [(n-210, n-100, "Correction"), (n-100, n+10, "Now")]
+        self.assertEqual(refresh("a", updated), ["Correction", "Now"])
+        self.assertEqual(refresh("a", [(n-100, n+100, "New")]), ["Correction", "New"])
+        self.assertEqual(refresh("b", [(n, n+100, "Different")]), ["Different"])
+
     def test_window_kept(self):
         n = self.now
         history, d14 = 86400, 14 * 86400

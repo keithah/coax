@@ -618,7 +618,8 @@ class RewindTests(RelayCase):
         self.assertEqual(logo(), plain + "&b=rewind")
 
     def depth(self):
-        return next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3).get("rewind_seconds")
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        return next((s["drm"]["rewind_seconds"] for s in row["streams"] if "rewind_seconds" in s.get("drm", {})), None)
 
     def test_channel_history_overrides_source_estimate(self):
         self.assertIsNone(self.depth())
@@ -633,10 +634,16 @@ class RewindTests(RelayCase):
         drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(90)
         self.drm("/3/fairplay/manifest")
         self.assertIsNone(self.depth())
+        self.assertFalse(any(self.flags()))
         self.resolve(FAIRPLAY)
         self.assertEqual(self.depth(), 14400)
         self.resolve(dict(FAIRPLAY, xmltv_id="other.9"))
         self.assertIsNone(self.depth())
+
+    def test_depth_limits(self):
+        self.assertEqual(drmrelay.guide_depth(120, early=True), 120)
+        self.assertEqual(drmrelay.guide_depth(120), 0)
+        self.assertEqual(drmrelay.guide_depth(90000), 86400)
 
     def test_live_dash_window(self):
         self.resolve(WIDEVINE, manifest_own=True)

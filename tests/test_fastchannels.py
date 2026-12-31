@@ -1188,6 +1188,22 @@ class ResolveTests(unittest.TestCase):
                 self.assertEqual(got["widevine"]["license_url"], "/play/src/license", status)
                 self.assertEqual(list(pvr.relay_drm(self.provider, got)), ["widevine"], status)
 
+    def test_session_key_still_reads_history_and_finished_playlist_overrides_source(self):
+        self.serve_preview()
+        master = self.WV_M3U8.split("#EXTINF")[0].replace("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")
+        self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
+        media = "#EXTM3U\n" + "#EXTINF:6,\nsegment.ts\n" * 120
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, media.encode()))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got.get("rewind_seconds"), 720)
+        fastchannels.mark_rewind(self.provider, got, 3600, "widevine")
+        fastchannels.mark_rewind(self.provider, got, 1800, "fairplay")
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, (media + "#EXT-X-ENDLIST\n").encode()))
+        got = fastchannels.resolve(self.provider, "2709")
+        state = fastchannels.load_state("p9")
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, got, "widevine"), 0)
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, dict(got, widevine={}, rewind_seconds=None), "fairplay"), 1800)
+
     def test_resolve_follows_an_hls_master_to_its_first_variant(self):
         self.serve_preview()
         self.serve_manifest(body="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
@@ -1228,7 +1244,7 @@ class ResolveTests(unittest.TestCase):
         self.fake.set("/preview/drm/x.mpd", (200, {}, b'<MPD type="dynamic" timeShiftBufferDepth="PT4H">'
                                                      b'<ContentProtection schemeIdUri="widevine"/></MPD>'))
         got = fastchannels.resolve(self.provider, "2709")
-        self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got), 14400)
+        self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got, "widevine"), 14400)
 
     def test_resolve_captures_dash_widevine_mpd(self):
         for uuid in ("edef8ba9-79d6-4ace-a3c8-27dcd51d21ed",
@@ -1274,13 +1290,14 @@ class ResolveTests(unittest.TestCase):
         # play_url/xmltv_id, earlier preview/license/headers -- so the catalog keeps
         # emitting the DRM block instead of losing a working handoff to one flaky read.
         self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
-        self.serve_manifest()                                   # paired: a working capture lands
+        self.serve_manifest(body=self.WV_M3U8 + "#EXTINF:6,\nsegment.ts\n" * 119)
         self.assertEqual(fastchannels.resolve(self.provider, "2709")["license_url"],
                          "https://lic.example/x")
         # The play address moves and the manifest check now fails transiently (5xx).
         self.serve_preview(channel={}, play_url="/play/drm/y.m3u8")
         self.fake.set("/preview/drm/x.m3u8", (500, {}, b"boom"))
         got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["rewind_seconds"], 720)
         self.assertEqual(got["play_url"], "/play/drm/y.m3u8")   # the fresh address stands
         self.assertEqual(got["xmltv_id"], "drm_src.x1")
         self.assertEqual(got["preview_url"], "/preview/drm/x.m3u8")        # prior capture carried over
