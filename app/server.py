@@ -1539,6 +1539,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups", "h_client_lineups", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
+        ("GET", r"/client/v1/channels/([0-9]{1,10})/bridge", "h_client_bridge", "viewer"),
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("POST", r"/client/v1/report/preview", "h_client_report_preview", "viewer"),
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
@@ -3172,6 +3173,34 @@ class Handler(BaseHTTPRequestHandler):
                                    output=lazy("app.guide.output"), start=start, end=end)
         return [row for row in rows if keep(row["channel_uid"])]
 
+    def h_client_bridge(self, uid):
+        """Advice only. The normal stream request checks access and takes the slot."""
+        cfg, output = self.app.store.get(), lazy("app.guide.output")
+        found = lazy("app.pvr").listed_channel(cfg, int(uid), output)
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
+        ref, provider = lazy("app.pvr").primary_feed(cfg, found[0])
+        if not self.app.hub or not provider or provider.get("type") != "fastchannels":
+            return {"bridge": "direct"}
+        source = (provider["id"], str(ref["stream_id"]))
+        relay = self.app.drm
+        audience = relay.audience(int(uid), source)
+        viewer = relay.viewer(self.user, self.device, self.client_address[0])
+        playing_now = self.query.get("playing") == "1"
+        if playing_now and viewer not in audience:
+            return {"bridge": "direct"}
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer)
+        if playing_now:
+            try:
+                date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
+            except ValueError:
+                raise bad_request("date must be seconds since the epoch")
+            allowed, left = self.app.ads.handoff(viewer, int(uid), date)
+            if choice != "ready" or not allowed or not self.app.hub.bridge_handoff(source, viewer, left):
+                choice = "direct"
+        return {"bridge": choice}
+
     def h_client_media_token(self, uid):
         """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
         if not self.device:
@@ -4251,6 +4280,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "channel unavailable: unknown, disabled, or no free provider line")
         if on_tuned is not None:
             on_tuned()
+        if getattr(session, "joined", False):
+            session.session.share.align(session, self.app.drm.viewer(self.user, self.device, self.client_address[0]))
         session.limit_by(viewer, self.app.limit_of)
         session.device = self.device and self.device["id"]
         self.close_connection = True

@@ -1278,6 +1278,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
@@ -1625,6 +1626,50 @@ class Hub:
         """The candidates before they are ranked: Sling, DirecTV and Fubo in that order (a game channel keeps its own)."""
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
+
+    def bridge_choice(self, channel, provider, ref, audience, viewer):
+        """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
+        from app.providers import fastchannels, fcsources
+        sid = str(ref["stream_id"])
+        provider = fastchannels.TuneSnapshot(provider)
+        if sid not in fastchannels.bridged(provider) or self._blocked(channel["id"], (ref, provider)) \
+                or self._is_bad(provider["id"], sid):
+            return "direct"
+        limit = fcsources.of(provider, ref)[2]
+        threshold = max(1, _int(os.getenv("COAX_BRIDGE_VIEWERS"), 3))
+        if limit:
+            threshold = min(threshold, limit)
+        feed = (provider["id"], sid)
+        key = (channel["id"], feed)
+        with self._lock:
+            now = time.monotonic()
+            self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
+            sessions = [s for s in self._sessions if s.cur_key == feed and not s.closed and not isinstance(s, WatchSession)
+                        and getattr(s, "hls_last_seen", None) is None]
+            if any(self._takes(s) for s in sessions):
+                return "ready"
+            if viewer in audience:
+                return "direct"
+            # Simultaneous tunes can all check before the first manifest. Count each device only once.
+            recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
+                      if target == key and v != viewer and v not in audience}
+            if "start" in recent.values() or any(not s.had_video for s in sessions):
+                return "warming"
+            choice = "direct"
+            if len(audience) + len(recent) + 1 >= threshold and not self._source_full_locked(provider, ref) \
+                    and any(self._free_locked(provider, line) for line in self._lines(provider, sid)):
+                choice = "start"
+            self._arrivals[viewer] = (key, choice, now + 5)
+            return choice
+
+    def bridge_handoff(self, feed, viewer, left):
+        """Check the picture without holding the tuner lock while reading video."""
+        with self._lock:
+            session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s)), None)
+        if not session or not session.share.handoff(viewer, left):
+            return False
+        with self._lock:
+            return session in self._sessions and session.cur_key == feed and self._takes(session)
 
     def _source_full_locked(self, provider, stream, but=None):
         """The limit of this stream's source (Providers > Limits) when that many streams play from it, without the

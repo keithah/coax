@@ -627,6 +627,13 @@ class Relay:
             if play is None or self._plays.get(key) is play:
                 self._plays.pop(key, None)
 
+    def audience(self, uid, source):
+        """Recent viewers of this exact feed, across key systems. Long license holds still count for capacity."""
+        now = time.monotonic()
+        with self._lock:
+            return {k for k, p in self._plays.items() if p["uid"] == uid and p["source"] == source
+                    and p["seen"] + PLAY_FOR > now}
+
     def held(self):
         """[(key, channel, provider id, stream id)] of the plays that count toward their source's limit (Hub.outside)."""
         with self._lock:

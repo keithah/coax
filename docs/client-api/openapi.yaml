@@ -766,6 +766,40 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/channels/{uid}/bridge:
+    get:
+      summary: Check whether to share a live channel through its configured bridge.
+      description: |
+        For a shareable DRM stream, ask before tuning. Use direct DRM on direct or a failed check.
+        On start or ready, play the channel's MPEG-TS address (limit_url) with the normal media token and limits.
+        On warming, another device is starting the tune. Check again after a second for up to ten seconds.
+        During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
+        Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
+        break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
+        this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
+        A check before playback counts as an arrival for five seconds. Only a tune takes a slot.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - name: playing
+          in: query
+          description: Set to 1 while already playing DRM. Omit before tuning.
+          schema: {type: integer, enum: [1]}
+        - name: date
+          in: query
+          description: Unix seconds of the picture on screen. Omit if unknown.
+          schema: {type: number}
+      responses:
+        "200":
+          description: Advice for this viewer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bridge]
+                properties:
+                  bridge: {type: string, enum: [direct, start, warming, ready]}
+        "403": {description: The channel is outside the caller's grants.}
+        "404": {description: Unknown channel.}
   /client/v1/channels/{uid}/media-token:
     get:
       summary: "A `t=` for one channel, for a player that cannot send the device's token."
@@ -1662,7 +1696,7 @@ components:
           type: object
           description: |
             Every address is this server's and needs the device's token. Post the player's raw key request to
-            `license_url`. Apart from `rewind`, the other fields are only for a player that wraps its own requests; ignore
+            `license_url`. Apart from `rewind` and `shareable`, the other fields are only for a player that wraps its own requests; ignore
             them otherwise.
           required: [type, key_system, manifest_url, license_url]
           properties:
@@ -1671,6 +1705,7 @@ components:
             manifest_url: {type: string}
             certificate_url: {type: string, description: "FairPlay only."}
             license_url: {type: string}
+            shareable: {type: boolean, description: "Check the channel's bridge endpoint before playing and during direct playback."}
             rewind:
               type: boolean
               description: |

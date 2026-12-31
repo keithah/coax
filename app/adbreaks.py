@@ -442,10 +442,13 @@ class Ads:
             self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
             self._sources.pop(viewer, None)
             if not isinstance(url, str):
+                # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
+                if isinstance(url, bytes):
+                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": b"scte" in url.lower()}
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
-                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False}
+                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": False}
 
     def _announced(self, source):
         """[[start, end or None]], as times of day."""
@@ -465,11 +468,16 @@ class Ads:
                     source["media"] = urljoin(at, version)
                 if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    source["uid"] = None
+                    source.update(dash=True, marked="scte" in text.lower(), failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")
                 source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
+                # A cue may scroll out of the playlist before another viewer arrives.
+                source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
+                                         or any(r[2] for r in source["marks"].ranges.values())
+                                         or "#EXT-X-CUE-IN" in text or "#EXT-X-CUE-OUT" in text
+                                         or "SCTE35-OUT=" in text or "SCTE35-IN=" in text)
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
@@ -482,6 +490,25 @@ class Ads:
             source["read"] = time.monotonic()
             return source["spans"]
 
+    def handoff(self, viewer, uid, date):
+        """(may switch, seconds left). No countdown without a dated source break. Never use caption guesses."""
+        with self._lock:
+            source = self._sources.get(viewer)
+        if not source or source["uid"] != uid:
+            return False, None
+        asked = time.monotonic()
+        spans = [] if source.get("dash") else self._announced(source)
+        if source.get("failed"):
+            return False, None
+        if not source["marked"]:
+            return True, None
+        if date is not None:
+            now = date + (time.monotonic() - asked)
+            for start, end in spans:
+                if start <= date and end is not None and end - now >= 6:
+                    return True, end - now
+        return False, None
+
     def during(self, viewer, uid, batch, date):
         """[{"start", "end" (None: not known), "by"}] of the ads near what the player shows, on its own clock. batch: of
         captionlog.read. date: the time of day of the picture on the screen, or None."""
@@ -492,7 +519,7 @@ class Ads:
             play[0], talk = now, play[1]
             source = self._sources.get(viewer)
         out = []
-        if date is not None and source and source["uid"] == uid:
+        if date is not None and source and source["uid"] == uid and not source.get("dash"):
             out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source"}
                    for start, end in self._announced(source) if start < date + NEAR and (date < start + admarks.MOST if end is None     # else the playlist stands still
                                              else end > date - NEAR)]

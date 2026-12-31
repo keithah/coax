@@ -582,6 +582,90 @@ class AdsTests(RelayCase):
         clear.pictures.feed(picture(4))
         self.assertEqual(clear.during(1), [{"start": -2, "end": 4, "by": "captions"}])
 
+    def bridge(self, date=None):
+        path = "/channels/3/bridge?playing=1"
+        if date is not None:
+            path += "&date=%s" % date
+        status, body = self.ask("GET", path, self.token)[:2]
+        self.assertEqual(status, 200)
+        return body["bridge"]
+
+    def playing_bridge(self, video):
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        session = mock.Mock(cur_key=("fc1", "9"), closed=False, had_video=True, hls_last_seen=None,
+                            no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        stream = session.share = share.Share(session)
+        stream.viewers.append(mock.Mock(dropped=False, at=0))
+        stream._keep(video)
+        self.app.hub._sessions.append(session)
+        return stream
+
+    def test_handoff_matches_the_displayed_break_on_an_unrelated_video_clock(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        before = tables() + picture(701) + picture(703, more=adbreaks.admarks._sei("one", 22))
+        stream = self.playing_bridge(before + picture(705, more=adbreaks.admarks._sei("one", 20)))
+        self.assertEqual(self.bridge(NOON + 15), "direct")
+        self.assertEqual(self.bridge(), "direct")
+        self.assertEqual(self.bridge(NOON + 21), "direct")  # bridge is too far ahead
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+        who = self.app.drm.held()[0][0]
+        viewer = mock.Mock(at=0)
+        stream.align(viewer, ("another",))
+        self.assertEqual(viewer.at, 0)
+        stream.align(viewer, who)
+        self.assertEqual(viewer.at, len(before))
+        self.assertEqual(viewer.tables, tables())
+        self.assertEqual(self.bridge(NOON + 48), "direct")
+        self.clock += 10
+        self.media = playlist(15, first=15)
+        self.assertEqual(self.bridge(NOON + 80), "direct")  # marker left the playlist
+
+    def test_open_or_undated_cue_cannot_prove_enough_time_remains(self):
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+        self.clock += 10
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"}).replace("PROGRAM-DATE", "X")
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+
+    def test_a_match_expires_before_a_later_tune(self):
+        stream = share.Share(mock.Mock())
+        stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
+        self.assertTrue(stream.handoff(("tv",), 20))
+        self.clock += 6
+        viewer = mock.Mock(at=0)
+        stream.align(viewer, ("tv",))
+        self.assertEqual(viewer.at, 0)
+
+    def test_dash_cues_have_no_shared_clock(self):
+        ads = adbreaks.Ads()
+        ads.sent("tv", 3, {}, MPD)
+        self.assertEqual(ads.handoff("tv", 3, NOON), (True, None))
+        self.assertEqual(ads.handoff("tv", 4, NOON), (False, None))
+        ads.sent("tv", 3, {}, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>')
+        self.assertEqual(ads.handoff("tv", 3, NOON), (False, None))
+
+    def test_unmarked_channel_keeps_the_normal_join(self):
+        self.media = playlist(12)
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "ready")
+
+    def test_bridge_marks_alone_cannot_confirm_the_direct_picture(self):
+        self.media = playlist(12)
+        self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+
+    def test_dated_source_break_without_video_marks(self):
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(NOON + 10), "direct")
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+        self.assertEqual(self.bridge(NOON + 55), "direct")
+        self.clock += 10
+        self.media = renditions.RenditionError("unavailable")
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+
     def test_the_sources_own_word_on_the_players_clock(self):
         self.assertEqual(self.ask("GET", "/capabilities", self.token)[1]["ads"], adbreaks.EVERY)
         self.drm("/3/fairplay/manifest")

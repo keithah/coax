@@ -1526,6 +1526,62 @@ class StatusTests(RelayCase):
     def playing(self, name="sling"):
         return self.app.hub.on_source(next(p for p in self.store.get()["providers"] if p["id"] == "fc1"), name)
 
+    def bridge_choice(self, token):
+        status, body, _ = self.request("GET", "/client/v1/channels/3/bridge", headers={"Authorization": "Bearer " + token})
+        self.assertEqual(status, 200)
+        return body["bridge"]
+
+    def test_bridge_needs_a_free_tuner_and_source_slot(self):
+        self.limit_one()
+        self.bridge_fc()
+        with mock.patch.object(self.app.hub, "_free_locked", return_value=False):
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.bridge_choice(self.other), "direct")
+        self.assertEqual(len(self.playing()), 1)
+
+    def test_simultaneous_arrivals_choose_one_bridge_starter(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        self.assertEqual(self.bridge_choice(self.login(device_name="Tablet")[1]["token"]), "warming")
+        self.assertEqual(self.playing(), [])
+
+    def test_bridge_on_second_viewer_of_two_stream_source(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        self.assertEqual(len(self.playing()), 1)
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=False,
+                                        share=types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic()),
+                                        no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        with mock.patch.object(self.app.hub, "_sessions", [session]):
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+            session.had_video = True
+            self.assertEqual(self.bridge_choice(self.token), "ready")
+            self.app.drm._plays.clear()
+            self.assertEqual(self.bridge_choice(self.other), "ready")
+
+    def test_bridge_on_third_viewer_and_only_with_a_route(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=4))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+        third = self.login(device_name="Tablet")[1]["token"]
+        self.assertEqual(self.bridge_choice(third), "direct")
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(third), "start")
+        with mock.patch.dict("os.environ", COAX_BRIDGE_VIEWERS="4"):
+            self.assertEqual(self.bridge_choice(third), "direct")
+
     def test_a_play_counts_until_its_device_plays_something_else(self):
         self.limit_one()
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
