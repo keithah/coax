@@ -139,10 +139,12 @@ class IndexTest(unittest.TestCase):
         def stamp(ts):
             return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
-        for offset, start in ((0, n-100), (5*3600, n+100)):
+        provider = {"id": "rotation", "type": "xtream", "lines": [
+            {"server": "http://tv.test"}, {"server": "http://other.test"}]}
+        for offset, start, host in ((0, n-100, "tv.test"), (5*3600, n+100, "other.test")):
             with mock.patch.object(index, "time", wraps=time) as clock:
                 clock.time.return_value = n + offset
-                sink = index.provider_sink("rotation", f"http://tv.test/xmltv.php?line={offset}", {"id": "rotation"})
+                sink = index.provider_sink("rotation", f"http://{host}/xmltv.php?line={offset}", provider)
                 self.assertIsNotNone(sink)
                 sink.element(ET.Element("channel", id="c"))
                 elem = ET.Element("programme", channel="c", start=stamp(start), stop=stamp(start+200))

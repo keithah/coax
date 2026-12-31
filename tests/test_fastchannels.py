@@ -1081,12 +1081,12 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(block["license_type"], "widevine")
         self.assertFalse(set(block) & set(self.FAIRPLAY))
 
-    def serve_both(self, *second):
+    def serve_both(self, *second, channel_id="x1"):
         """FC as it answers for a source with both systems: fairplay=1 puts FairPlay's addresses in Widevine's place."""
         def answer(preview, license_url, **channel):
             return 200, {"Content-Type": "application/json"}, json.dumps({
                 "play_url": "/play/bridge/x.ts", "preview_url": preview,
-                "channel": dict({"source_name": "drm_src", "source_channel_id": "x1", "license_url": license_url},
+                "channel": dict({"source_name": "drm_src", "source_channel_id": channel_id, "license_url": license_url},
                                 **channel)}).encode()
         self.fake.set(self.PATH, answer("/play/src/x/fairplay.m3u8", "/play/src/fairplay/license", license_type="fairplay",
                                         **self.FAIRPLAY),
@@ -1297,7 +1297,7 @@ class ResolveTests(unittest.TestCase):
         def sync_meanwhile(*args):
             with fastchannels.state_lock("p9"):
                 state = fastchannels.load_state("p9")
-                state["resolved"]["2709"] = {"widevine": {"license_url": "/new"}, "widevine_at": time.time()}
+                state["resolved"]["2709"] = {"xmltv_id": "drm_src.x1", "widevine": {"license_url": "/new"}, "widevine_at": time.time()}
                 fastchannels.save_state("p9", state)
             return paired(*args)
         self.serve_both()
@@ -1317,6 +1317,44 @@ class ResolveTests(unittest.TestCase):
                     got = fastchannels.resolve(self.provider, "2709")
                 self.assertEqual(got["widevine"]["license_url"], "/play/src/license", status)
                 self.assertEqual(list(pvr.relay_drm(self.provider, got)), ["widevine"], status)
+
+    def test_identity_change_drops_transient_capture_and_companion(self):
+        self.serve_both()
+        self.serve_history()
+        initial = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(initial["widevine"]["rewind_seconds"], 720)
+        self.serve_both(channel_id="next")
+        self.fake.set("/play/src/x/fairplay.m3u8", (503, {}, b""))
+        got = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic()+3)
+        self.assertNotEqual(got["xmltv_id"], initial["xmltv_id"])
+        self.assertNotIn("rewind_seconds", got)
+        self.assertNotIn("widevine", got)
+        self.assertNotIn("captured_at", got)
+
+    def test_expired_channel_no_longer_limits_source_estimate(self):
+        with patch.object(fastchannels, "time", wraps=time) as clock:
+            clock.time.return_value = 100
+            fastchannels.mark_rewind(self.provider, {"xmltv_id": "src.old"}, 720)
+            clock.time.return_value = 200
+            fastchannels.mark_rewind(self.provider, {"xmltv_id": "src.new"}, 3600)
+            clock.time.return_value = 150 + fastchannels.REWIND_FOR
+            state = fastchannels.load_state("p9")
+            self.assertEqual(fastchannels.rewind_seconds(state, self.provider, {"xmltv_id": "src.x"}, "fairplay"),
+                             3600)
+            clock.time.return_value += 100
+            self.assertFalse(fastchannels.load_state("p9")["rewind_seconds"])
+
+    def test_long_sync_variant_and_permanent_size_limit(self):
+        self.serve_preview()
+        self.serve_history()
+        media = b"#EXTM3U\n" + (b"#EXTINF:6,\n" + b"x"*1024 + b".ts\n") * 1100
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, media))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["rewind_seconds"], 6600)
+        with patch.object(fastchannels, "SYNC_MANIFEST_CAP", 1024):
+            got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["rewind_seconds"], 6600)
+        self.assertNotIn("rewind_retry_at", got)
 
     def test_tune_drops_history_when_the_xmltv_id_changes(self):
         self.serve_preview()

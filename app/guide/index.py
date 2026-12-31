@@ -851,7 +851,7 @@ def provider_sink(provider_id, url, provider=None, others=()):
                         _skipped[source] = None
                     return None
         logins = guide.Logins({"providers": [provider or {}]})
-        origin = hashlib.sha256(url.encode()).hexdigest()
+        origin = _history_origin(url, provider)
         return Sink(source, url, Writer(source, logins=logins, origin=origin), _catalog_names(provider_id), others)
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
@@ -868,6 +868,17 @@ def built_from(source, url, provider):
     with _lock:
         last = _last_url.get(source)
     return None if last is None else _guide_of(url, provider) == last
+
+
+def _history_origin(url, provider):
+    """Line selection may rotate credentials and hosts. Match the set of configured Xtream guide servers."""
+    if provider and provider.get("type") == "xtream" and not (provider.get("xmltv_url") or "").strip():
+        from app.guide import xmltv
+        urls = {_guide_of(xmltv.provider_xmltv_url(dict(provider, lines=[line])), provider)
+                for line in provider.get("lines") or [] if isinstance(line, dict) and line.get("enabled", True)}
+        if url in urls:
+            url = "\n".join(sorted(urls))
+    return hashlib.sha256(url.encode()).hexdigest()
 
 
 def _guide_of(url, provider):

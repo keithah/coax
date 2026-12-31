@@ -91,6 +91,10 @@ class ProviderError(Exception):
     """A provider could not be reached or returned something unusable."""
 
 
+class ResponseTooLarge(ProviderError):
+    """The response exceeded the caller's byte limit."""
+
+
 def user_agent(provider):
     return DEFAULT_USER_AGENT
 
@@ -332,5 +336,5 @@ def read_body(resp, deadline, label, limit=None):
         parts.append(chunk)
         size += len(chunk)
         if limit is not None and size > limit:
-            raise ProviderError("%s response is larger than %d bytes" % (label, limit))
+            raise ResponseTooLarge("%s response is larger than %d bytes" % (label, limit))
     return b"".join(parts)

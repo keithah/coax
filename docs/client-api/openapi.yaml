@@ -752,7 +752,7 @@ paths:
       summary: The programs of a lineup's channels.
       parameters:
         - {$ref: "#/components/parameters/Lineup"}
-        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default 24 hours ago."}
+        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default 24 hours ago, trimmed to fit the 14-day limit for previously supported end-only requests."}
         - {name: end, in: query, schema: {type: integer}, description: "Unix seconds. Default three days from now or three days after an explicit start. Maximum span 14 days."}
         - {name: channel, in: query, schema: {type: integer}, description: "One channel's uid. Default every channel."}
       responses:

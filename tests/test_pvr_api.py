@@ -565,6 +565,9 @@ class PvrEpgTests(PvrChannelsCase):
         [(_, start, stop)] = calls
         self.assertEqual(stop, end)
         self.assertTrue(before <= start + index.KEEP_BEFORE <= int(time.time()))
+        far = before + 14 * 86400 - 4 * 3600
+        self.assertEqual(self.epg("?end=%d" % far)[0], 200)
+        self.assertEqual(calls[-1], ("main", far - 14 * 86400, far))
         self.assertEqual(self.epg("?end=%d" % (before + 14 * 86400))[0], 400)
 
     def test_start_only_defaults_end_three_days_later(self):

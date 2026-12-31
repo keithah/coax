@@ -82,7 +82,7 @@ class RelayCase(ClientApiCase, PvrChannelsCase):
         self.fake = FakeProvider()
         self.addCleanup(self.fake.close)
         # The probe of the source's playlist would leave the machine; WarpTests, whose source is fake, run it.
-        self.probe = mock.patch.object(drmrelay, "starts_early", return_value=False)
+        self.probe = mock.patch.object(drmrelay, "probe_hls", return_value=(False, False))
         self.probe.start()
         self.addCleanup(mock.patch.stopall)
         self.token = self.login(device_name="Den TV")[1]["token"]
@@ -613,7 +613,7 @@ class RewindTests(RelayCase):
 
         plain = logo()
         self.assertIn("/logo?u=", plain)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(600.0)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(600.0) or (False, False)
         self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
         self.assertEqual(logo(), plain + "&b=rewind")
 
@@ -623,15 +623,15 @@ class RewindTests(RelayCase):
 
     def test_channel_history_overrides_source_estimate(self):
         self.assertIsNone(self.depth())
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(14400.9)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(14400.9) or (False, False)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.depth(), 14400)
         self.resolve(dict(FAIRPLAY, xmltv_id="src.10"))
         self.assertEqual(self.depth(), 14400)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(1800)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(1800) or (False, False)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.depth(), 1800)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(90)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(90) or (False, False)
         self.drm("/3/fairplay/manifest")
         self.assertIsNone(self.depth())
         self.assertFalse(any(self.flags()))
@@ -692,7 +692,7 @@ class RewindTests(RelayCase):
             {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
         self.drm("/3/fairplay/manifest")   # starts at live: nothing learned
         self.assertEqual(self.flags(), [None, None])
-        drmrelay.starts_early.return_value = True
+        drmrelay.probe_hls.return_value = (True, True)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [True, True])   # direct and WARP
         self.assertEqual([m.split()[1] for m in fastchannels.load_state("fc1")["rewind"]], ["src"])   # on disk, so it survives a restart
@@ -703,15 +703,15 @@ class RewindTests(RelayCase):
             self.assertEqual(self.flags(), [None, None])
         fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
         self.assertEqual(len(fastchannels.load_state("fc1")["rewind"]), 1)   # no source, no mark
-        drmrelay.starts_early.return_value = False   # a source that starts at live and keeps history (ESPN)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(599.0)
+        drmrelay.probe_hls.return_value = (False, False)   # a source that starts at live and keeps history (ESPN)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(599.0) or (False, False)
         self.resolve(dict(FAIRPLAY, xmltv_id="long.1"))
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [None, None])
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(14400.0)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(14400.0) or (False, False)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [True, True])
-        drmrelay.starts_early.side_effect = None
+        drmrelay.probe_hls.side_effect = None
         self.resolve(dict(FAIRPLAY, xmltv_id="src.9"))
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(server="http://other.invalid:5523"))
         self.assertEqual(self.flags(), [None, None])   # however the server came to change, its marks are not the new one's
@@ -725,8 +725,16 @@ class KeptTests(unittest.TestCase):
                  "https://cdn.invalid/v.m3u8": b"#EXTM3U\n" + b"#EXTINF:6.006,\ns.m4s\n" * 100 + ending}
         kept = []
         with mock.patch.object(renditions, "read", lambda provider, url, *a, **kw: (200, lists[url], url, None)):
-            self.assertFalse(drmrelay.starts_early({}, "https://cdn.invalid/m.m3u8", kept))
+            self.assertEqual(drmrelay.probe_hls({}, "https://cdn.invalid/m.m3u8", kept), (False, False))
         return kept
+
+    def test_short_playlist_uses_its_early_start_even_when_relay_is_impossible(self):
+        text = b"#EXTM3U\n#EXT-X-DEFINE:NAME=x,VALUE=y\n#EXT-X-START:TIME-OFFSET=0\n#EXTINF:60,\nx.ts\n"
+        kept = []
+        with mock.patch.object(renditions, "read", return_value=(200, text, "https://cdn.invalid/v.m3u8", None)):
+            early, relay = drmrelay.probe_hls({}, "https://cdn.invalid/v.m3u8", kept)
+        self.assertFalse(relay)
+        self.assertEqual(drmrelay.guide_depth(kept[0], early), 60)
 
     def test_seconds_of_a_live_playlist(self):
         self.assertAlmostEqual(sum(self.kept()), 600.6)

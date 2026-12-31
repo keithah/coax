@@ -223,10 +223,9 @@ def hls_history(text):
     return sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)) or None
 
 
-def starts_early(provider, url, kept=None):
-    """Whether the live stream at url tells a player to start somewhere else than live. False whenever that cannot be
-    told, so the player is sent to the source as before; also for a source that sets a cookie, which only the player that
-    reads the playlist itself would get. kept: a list that gets the seconds of video the live playlist holds."""
+def probe_hls(provider, url, kept):
+    """Return (starts in the past, can relay without the start tag). Cookies and variables require direct play.
+    Keep the measured duration even when the source must be played directly."""
     jar = requests.cookies.RequestsCookieJar()
 
     def read(address):
@@ -243,18 +242,18 @@ def starts_early(provider, url, kept=None):
     except (renditions.RenditionError, ValueError) as exc:
         log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
                  exc if isinstance(exc, renditions.RenditionError) else "a broken address")
-        return False
+        return False, False
     if "#EXT-X-ENDLIST" in text:
-        return False
+        return False, False
     if kept is not None and (seconds := hls_history(text)) is not None:
         kept.append(seconds)
     if not hls_starts_in_past(text):
-        return False
+        return False, False
     if jar or "#EXT-X-DEFINE" in text:
         log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",
                  "its own cookie" if jar else "playlist variables")
-        return False
-    return True
+        return True, False
+    return True, True
 
 
 def _over_limit(limit, height, rate):

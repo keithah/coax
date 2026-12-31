@@ -3422,12 +3422,14 @@ class Handler(BaseHTTPRequestHandler):
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
                 url = self.app.drm.manifest(provider, found, history=kept)
-            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
+            early = relay = False
+            if system == "fairplay" and isinstance(url, str):
+                early, relay = drmrelay.probe_hls(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
         self._remember_rewind(provider, entry, system, states, kept, early)
-        if early:
+        if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
         if isinstance(url, bytes):
             if own:
@@ -3496,7 +3498,7 @@ class Handler(BaseHTTPRequestHandler):
         """A playlist, DASH manifest, segment or init file of the channel's encrypted stream, read through WARP. Only an
         address coax itself named for this channel, or with under a file under one (a DASH template's). Under
         /fairplay/live/ only the playlists, read the provider's usual way, and they name the segments at the source
-        (drmrelay.starts_early)."""
+        (drmrelay.probe_hls)."""
         live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")

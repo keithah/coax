@@ -69,7 +69,7 @@ import requests
 import urllib3
 
 from . import catalog, fclog, m3u
-from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body, read_json, send
+from .net import RETRY_STATUSES, ProviderError, ResponseTooLarge, get, get_json, read_body, read_json, send
 
 log = logging.getLogger("coax.providers")
 
@@ -90,6 +90,8 @@ _down = {}   # provider id -> time.monotonic() until which a tune does not ask F
 # (BRIDGED_RESOLVE_PER_RUN), populating this capture during normal catalog syncs.
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
+SYNC_MANIFEST_CAP = 16 << 20   # like the recorder, allow hours of segments with signed URLs
+REWIND_FOR = 7 * 86400   # discard playback samples older than a full capture cycle
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
 HISTORY_RETRY = 3600   # a temporary failure of a variant with a master session key
 NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
@@ -151,6 +153,7 @@ def load_state(provider_id):
         if isinstance(entry, dict) and "widevine" in entry and not isinstance(entry["widevine"], dict):
             entry.pop("widevine")
             entry.pop("widevine_at", None)
+    _expire_rewind(state["rewind_seconds"])
     return state
 
 
@@ -607,6 +610,23 @@ def _channel_prefix(source):
     return json.dumps(source) + " "
 
 
+def _expire_rewind(depths):
+    """Rebuild source minima when a playback sample expires, including channels no longer in the lineup."""
+    cutoff = time.time() - REWIND_FOR
+    expired = [key for key, row in depths.items() if isinstance(row, dict) and _stamp(row.get("at")) < cutoff]
+    if not expired:
+        return
+    for key in expired:
+        del depths[key]
+    for key in list(depths):
+        if not isinstance(depths[key], dict):
+            del depths[key]
+    for row in list(depths.values()):
+        source, depth = row.get("source"), _measurement(row)
+        if isinstance(source, str) and depth:
+            depths[source] = min(depths.get(source, depth), depth)
+
+
 def rewind_seconds(state, provider, entry, system):
     """A channel measurement beats an estimate. None is unknown, zero is known short."""
     source = system + " " + rewind_mark(provider, entry)
@@ -651,7 +671,7 @@ def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None)
             state["rewind"].append(mark)
             changed = True
         if seconds is not None and _depth_changed(state, provider, entry, system, channel, seconds):
-            depths[channel] = {"at": time.time(), "seconds": seconds}
+            depths[channel] = {"at": time.time(), "seconds": seconds, "source": source}
             # Conservative across channels, but a refilled playlist replaces its own earlier low.
             estimates = [depth for key, value in depths.items()
                          if key.startswith(prefix) and (depth := _measurement(value))]
@@ -1104,7 +1124,7 @@ def _inspect_manifest_text(text):
     return kind, types, variants
 
 
-def _read_manifest(provider, absolute, end, label, cookies=None):
+def _read_manifest(provider, absolute, end, label, cookies=None, limit=DRM_PAIR_CAP, optional=False):
     """One bounded manifest read: (text, final_url, outcome error or None). cookies is a jar that is sent, and that
     takes the cookies the answer and its redirects set."""
     try:
@@ -1126,8 +1146,11 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
             # Header by header, not jar to jar, so a later response's deletion removes the cookie.
             requests.cookies.extract_cookies_to_jar(cookies, answer.request, answer.raw)
     try:
-        body = read_body(resp, end, label, DRM_PAIR_CAP)
+        body = read_body(resp, end, label, limit)
         final_url = getattr(resp, "url", None) or absolute
+    except ResponseTooLarge:
+        # A larger optional variant won't fit on an hourly retry. Preserve the normal pairing policy otherwise.
+        return None, None, _UNFETCHABLE if optional else _TRANSIENT
     except (ProviderError, requests.RequestException):
         return None, None, _TRANSIENT
     finally:
@@ -1173,7 +1196,8 @@ def _manifest_paired(provider, url, deadline, fields):
         end = min(end, deadline)
     absolute = _abs_url(base(provider), url)
     cookies = requests.cookies.RequestsCookieJar()
-    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies)
+    limit = SYNC_MANIFEST_CAP if deadline is None else DRM_PAIR_CAP
+    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies, limit)
     read_at = time.time()
     if error:
         return error, set(), "hls", False
@@ -1186,7 +1210,8 @@ def _manifest_paired(provider, url, deadline, fields):
     media = text
     if variants and (not types or deadline is None):
         variant_url = urljoin(final_url or absolute, variants[0])
-        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
+        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check",
+                                                cookies, limit, optional=bool(types))
         read_at = time.time()
         if verror:
             # A session key on the master still proves pairing even when the optional depth is unknown.
@@ -1314,7 +1339,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         if fairplay and deadline is None:
             with state_lock(provider.get("id")):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
-            if not widevine_known(prior):
+            if entry.get("xmltv_id") != prior.get("xmltv_id") or not widevine_known(prior):
                 widevine = _widevine_beside(provider, _path)
                 if widevine is not None:
                     beside = {"widevine": widevine, "widevine_at": time.time()}
@@ -1354,7 +1379,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             # preview candidate): a never-paired prior proves nothing, so merging fresh
             # fields into it would manufacture a durable capture nobody proved.
             prior_proven = bool(prior.get("license_url")) and not prior.get("drm_unfetchable")
-            if prior_proven and fresh_manifest == prior_manifest:
+            if prior_proven and fresh_manifest == prior_manifest and fresh.get("xmltv_id") == prior.get("xmltv_id"):
                 if fresh.get("license_url") and fresh["license_url"] != prior.get("license_url"):
                     # Rotated license on the same manifest: neither set is kept. The prior
                     # license was proved against the old license URL, and the fresh one is
@@ -1386,9 +1411,13 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             return entry
         state = load_state(provider.get("id"))
         prior = state["resolved"].get(fc_id) or {}
+        same_channel = entry.get("xmltv_id") == prior.get("xmltv_id")
         if fairplay or has_fairplay(entry):   # not asked: what is stored now, a sync may have asked meanwhile
-            entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
-        if entry.get("xmltv_id") == prior.get("xmltv_id"):
+            if beside:
+                entry.update(beside)
+            elif same_channel:
+                entry.update({key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
+        if same_channel:
             if outcome == _PAIRED:
                 _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
             if beside:

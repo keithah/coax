@@ -2197,6 +2197,23 @@ class AiringsTest(GuideCase):
 class ProgrammesCoreTest(GuideCase):
     """Browser.programmes(lineup_id, start, stop) — windowed core."""
 
+    def test_completed_programs_reach_exports_during_a_full_channel_gap(self):
+        self.config["channels"] = [
+            channel(1, "News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"})]
+        self.config["lineups"][0]["channels"] = [1]
+        for initial in (True, False):
+            with index.Writer("xmltv-p1", now=NOW, origin="feed") as writer:
+                writer.channel("ch1", {"name": "News"})
+                if initial:
+                    writer.program("ch1", NOW-HOUR, NOW, "Earlier")
+                    writer.program("ch1", NOW, NOW+HOUR, "Stale")
+                writer.program("ch2", NOW, NOW+HOUR, "Other")
+                writer.commit()
+        self.assertEqual(self.browser.programmes("main", NOW, NOW+HOUR), {})
+        got = self.browser.programmes("main", NOW-HOUR, NOW+HOUR)
+        self.assertEqual([p.title for p in got[1]], ["Earlier"])
+        self.assertEqual(self.browser.programmes("main", NOW, NOW+HOUR), {})
+
     def test_programmes_intersects_rows_with_listed_channels(self):
         """Channel 1 in 'main', channel 2 only in 'other'; programmes('main') keys == {1} only."""
         self.config["channels"] = [

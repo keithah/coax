@@ -1341,18 +1341,18 @@ Stream ids, URLs and credentials never reach the browser.
   the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
   pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
   time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
-- A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
+- A live stream whose playlist says to start in the past (`EXT-X-START` with a nonnegative offset; Sling's RedZone and NFL
   Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
-  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
+  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.probe_hls`): playlists only, read the provider's
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
   FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct play whose live playlist
   holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
-  Sync reads the first HLS variant or DASH timeShiftBufferDepth. A tune skips the variant when a session key
+  Sync reads the first HLS variant or DASH timeShiftBufferDepth (16 MiB limit, 1 MiB during a tune). A tune skips the variant when a session key
   proves pairing. Transient variant failures allow another sync after one hour. Definite failures use the usual TTL.
   Newer playback measurements, including DASH manifest updates, win for that
-  channel and key system. Unknown channels use a source estimate. Guide refreshes keep completed listings before
+  channel and key system. Unknown channels use a source estimate from plays in the past seven days. Guide refreshes keep completed listings before
   the new feed starts for returning channels on the same source, within the 24-hour window.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
