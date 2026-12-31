@@ -82,6 +82,15 @@ setTimeout(() => {
         got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
         self.assertEqual(got["more"], [["recorder", ["viewer", "recorder"], False]])   # signed in: as before
 
+    def test_remote_codes_default_to_viewer_and_keep_the_away_qr(self):
+        me = {"user": "Sam", "role": "admin", "local": False}
+        got = self.page("https://coax.example.org/link.html?away=012345", me, (), "more.push(els.linkRole.value);")
+        self.assertEqual(got["shown"][:2], ["012345", True])
+        self.assertEqual(got["more"], ["viewer"])
+        got = self.page("https://coax.example.org/link.html", me, (),
+                        "els.linkCode.value = '012 345'; els.linkCode.on.input(); more.push(els.linkRole.value);")
+        self.assertEqual(got["more"], ["viewer"])
+
     def test_discovery_changes_account_only_for_six_digits(self):
         got = self.page("http://coax.local/link.html",
                         {"user": "local", "local": True, "signed_role": "manager", "enabled": True, "remember": "https://pair.example/#id"},

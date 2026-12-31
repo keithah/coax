@@ -58,6 +58,8 @@ services:
     devices:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     environment:
+      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
+      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default

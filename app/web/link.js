@@ -40,7 +40,8 @@ function drawQr() {
   if (away) return;
   if (/^(localhost|127\..*|\[::1\])$/.test(location.hostname)) return;
   const code = form.elements.code.value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const address = `${location.origin}/link.html${code ? `?code=${code}` : ""}`;
+  const key = /^[0-9]{6}$/.test(code) ? "away" : "code";
+  const address = `${location.origin}/link.html${code ? `?${key}=${code}` : ""}`;
   const qr = qrcode(0, "M");   // 0: the smallest size that fits
   qr.addData(address);
   qr.make();
@@ -78,6 +79,19 @@ async function start() {
       form.elements.role.value = "viewer";
       show("linkNote", "Away from home. Only approve if these six digits match your TV. Never approve a code someone sent you.");
       return;
+    }
+    if (!filled && !local) {
+      let numeric = false;
+      const updateRole = () => {
+        const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
+        if (numeric === remote) return;
+        numeric = remote;
+        form.elements.role.value = remote ? "viewer" : most;
+        show("linkNote", remote ? "Only approve if your TV shows these six digits." : "");
+      };
+      form.elements.code.addEventListener("input", updateRole);
+      updateRole();
+      resetAccount = updateRole;
     }
     if (!filled && local && status?.signed_role && status.enabled) {
       const updateAccount = () => {

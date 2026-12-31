@@ -382,6 +382,7 @@ class LinkApiTests(ClientApiCase):
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
             self.assertTrue(self.request("GET", "/api/discovery")[1]["remember"].endswith(service.handle))
             self.assertEqual(self.approve("123456", away=True)[0], 403)
+            self.assertEqual(self.approve("123456", own=True)[0], 401)
             self.assertEqual(self.approve("123456", "Mia", away=True, role="admin")[0], 403)
             self.assertEqual(self.approve("123456", "Mia", away=True, role="viewer")[0], 200)
             call.assert_called_with("/ready", proof=proof, code="123456")

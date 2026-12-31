@@ -188,6 +188,8 @@ services:
       - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
+      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
+      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
@@ -271,6 +273,11 @@ HOST_DIR=
 # Examples: America/New_York, America/Chicago, America/Denver, America/Los_Angeles, Europe/London
 # Default: Etc/UTC
 TZ=
+
+# Optional for Away from home pairing. Leave blank to use the connected tunnel.
+COAX_REMOTE_URL=
+# Change only for TV apps built for a different pairing service.
+COAX_PAIR_SERVICE=https://pair.streams.media
 
 
 # ----- GPU_DEVICE (Intel or AMD graphics) ------------------------------------------------------------
@@ -526,6 +533,8 @@ services:
     devices:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     environment:
+      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
+      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
@@ -608,6 +617,11 @@ HOST_DIR=
 # Examples: America/New_York, America/Chicago, America/Denver, America/Los_Angeles, Europe/London
 # Default: Etc/UTC
 TZ=
+
+# Optional for Away from home pairing. Leave blank to use the connected tunnel.
+COAX_REMOTE_URL=
+# Change only for TV apps built for a different pairing service.
+COAX_PAIR_SERVICE=https://pair.streams.media
 
 
 # ----- GPU_DEVICE (Intel or AMD graphics) ------------------------------------------------------------
@@ -1633,6 +1647,7 @@ saved in `data/config.json`.
 | Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
+| Access | Remote discovery | Off by default. Enable to pair a TV using a six-digit code. Requires an account and a public HTTPS address. |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. To find the ads of protected channels, the apps send their captions to coax also with this off: it then writes none down, and holds the last words in memory only while the channel plays. With it on, the channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |

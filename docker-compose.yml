@@ -11,8 +11,8 @@ services:
       - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
-      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-}
-      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media}
+      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
+      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default

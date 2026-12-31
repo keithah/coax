@@ -3929,6 +3929,12 @@ class Handler(BaseHTTPRequestHandler):
         raw = body.get("user_code")
         code = re.sub(r"[\s-]", "", raw) if isinstance(raw, str) else ""
         away = body.get("away") is True or bool(re.fullmatch("[0-9]{6}", code))
+        if body.get("own") is True and not self.device:
+            account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
+            if not account:   # never on to the default user in their place
+                raise ApiError(401, "Sign in first.")
+            self._set_account(account)
+            self.role, self.trusted = account["role"], False
         if away:
             if not re.fullmatch("[0-9]{6}", code):
                 raise bad_request("Enter the six digits on your TV.")
@@ -3936,12 +3942,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._as_cookie_account()
             if self.trusted or self.account.get("default") or (self.device and self.device.get("home")):
                 raise ApiError(403, "Sign in on your phone first.")
-        if body.get("own") is True and not self.device:
-            account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
-            if not account:   # never on to the default user in their place
-                raise ApiError(401, "Sign in first.")
-            self._set_account(account)
-            self.role, self.trusted = account["role"], False
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()
@@ -3975,12 +3975,17 @@ class Handler(BaseHTTPRequestHandler):
         if away:
             service = self.app.discovery
             try:
+                approved_url = service.published
                 proof = service.claim(code)
+                if service.published != approved_url:
+                    raise lazy("app.discovery").Unavailable()
                 device = proof and service.active() and self.app.links.remote(
                     proof, user, cap, linked_by, still, pin, pin and role, profile)
                 if device:
                     try:
                         service.call("/ready", code=code, proof=proof)
+                        if service.published != approved_url:
+                            raise lazy("app.discovery").Unavailable()
                     except lazy("app.discovery").Unavailable:
                         self.app.links.cancel_remote(proof)
                         raise
@@ -3997,7 +4002,7 @@ class Handler(BaseHTTPRequestHandler):
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
         self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
         return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role,
-                **({"away": True, "away_url": service.published} if away else {})}
+                **({"away": True, "away_url": approved_url} if away else {})}
 
     def h_audit(self):
         try:
