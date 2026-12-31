@@ -17,6 +17,7 @@ class PictureTests(unittest.TestCase):
     def test_join_projects_only_live_fresh_peers_across_wrap(self):
         self.report("first", 999, edge=1)
         self.report("gone", 995, edge=1)
+        self.assertEqual(self.clock.playing(["first", "gone"], 12, 3, 1000, 12), 997)
         self.assertEqual(self.clock.playing(["first"], 12, 3, 1000, 12), 1)
         self.assertIsNone(self.clock.playing(["first"], 13, 3, 1000, 12))
         self.assertIsNone(self.clock.playing(["first"], 12, 14, 1000, 12))

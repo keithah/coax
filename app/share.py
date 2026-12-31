@@ -343,10 +343,13 @@ class Share:
                     if viewer is not None:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
-                        joining, viewer.join_clock = viewer.join_clock, False
                         if pictures:
-                            return self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
-                        if joining:
+                            target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
+                            if target is not None:
+                                viewer.join_clock = False
+                            return target
+                        if viewer.join_clock:
+                            viewer.join_clock = False
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
                             if playing is not None:

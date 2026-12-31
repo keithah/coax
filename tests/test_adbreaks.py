@@ -694,6 +694,7 @@ class AdsTests(RelayCase):
             self.assertTrue(stream.add(join))
             self.assertTrue(stream.align(join, ("mac",)))
             self.assertEqual(join.at, len(tables() + b"".join(frames[:4])))
+            self.assertIsNone(stream.bridge_time(viewer=join, pictures=True, frames=None))
             now.return_value = 10.6
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
