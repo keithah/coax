@@ -24,7 +24,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
    "rewind_seconds": {system, server and source: estimated seconds, plus channel: {at, seconds}},
-   "rewind": [server and source] a play found to keep history before live (see rewind_mark),
+   "rewind": [server and source] a FairPlay play found to keep history before live (see rewind_mark),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
    "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
@@ -120,11 +120,27 @@ def _empty_state():
             "rewind": [], "rewind_seconds": {}}
 
 
+class _Snapshot(dict):
+    """Identify the file we read without adding metadata to the saved JSON."""
+
+    def __init__(self, state, handle):
+        super().__init__(state)
+        self.stat = os.fstat(handle.fileno())
+
+    def current(self, pid):
+        try:
+            latest = os.stat(state_path(pid))
+        except OSError:
+            return False
+        return os.path.samestat(self.stat, latest) and self.stat.st_mtime_ns == latest.st_mtime_ns
+
+
 def load_state(provider_id):
     state = _empty_state()
     try:
         with open(state_path(provider_id), "r", encoding="utf-8") as handle:
             saved = json.load(handle)
+            state = _Snapshot(state, handle)
     except (OSError, ValueError):
         return state
     if isinstance(saved, dict):
@@ -620,10 +636,10 @@ def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None)
     prefix = _channel_prefix(source)
     channel = prefix + entry["xmltv_id"]
     # DASH updates already loaded this state for authorization. Only re-read under lock for a possible change.
-    if snapshot is not None and system != "fairplay" and seconds is not None:
-        if not _depth_changed(snapshot, provider, entry, system, channel, seconds):
-            return
     with state_lock(pid):
+        if isinstance(snapshot, _Snapshot) and system != "fairplay" and seconds is not None and snapshot.current(pid):
+            if not _depth_changed(snapshot, provider, entry, system, channel, seconds):
+                return
         state = load_state(pid)
         depths = state["rewind_seconds"]
         changed = False

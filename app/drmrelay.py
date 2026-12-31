@@ -125,7 +125,7 @@ def _listed(segments):
 
 def _stands_alone(provider, body, history=None):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
-    internet and not FastChannels'."""
+    internet and not FastChannels'. When supplied, history collects the validated root's window."""
     from app.netguard import _local_host
     from app.providers import fastchannels
     try:

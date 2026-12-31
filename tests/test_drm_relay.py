@@ -656,6 +656,11 @@ class RewindTests(RelayCase):
         self.assertEqual(drmrelay.guide_depth(120), 0)
         self.assertEqual(drmrelay.guide_depth(90000), 86400)
 
+    def test_unknown_dash_window_does_not_claim_zero(self):
+        for body in ('<MPD type="dynamic"/>', '<MPD type="dynamic" timeShiftBufferDepth=""/>',
+                     '<Other/>', '<MPD'):
+            self.assertIsNone(drmrelay.dash_history(body), body)
+
     def test_live_dash_window(self):
         self.resolve(WIDEVINE, manifest_own=True)
         body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT2H30M" ')

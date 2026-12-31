@@ -108,7 +108,8 @@ class IndexTest(unittest.TestCase):
         with db:
             db.execute("ALTER TABLE program DROP COLUMN explicit_stop")
         db.close()
-        self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
+        with mock.patch.object(index.Reader, "history", side_effect=AssertionError("incompatible format")):
+            self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
 
     def test_provider_history_with_a_rotated_xtream_line(self):
         n = self.now

@@ -1162,6 +1162,8 @@ class ResolveTests(unittest.TestCase):
         state = fastchannels.load_state("p9")
         self.assertEqual(fastchannels.rewind_seconds(state, self.provider, {"xmltv_id": "src.y"}, "fairplay"), 3600)
 
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, {"xmltv_id": "src free.y"}, "fairplay"), 700)
+
     def test_unknown_depth_only_sets_the_fairplay_mark(self):
         fastchannels.mark_rewind(self.provider, {"xmltv_id": "src.x"})
         state = fastchannels.load_state("p9")
@@ -1192,6 +1194,15 @@ class ResolveTests(unittest.TestCase):
             state = fastchannels.load_state("p9")
             self.assertEqual(fastchannels.rewind_seconds(state, self.provider, {"xmltv_id": "src.z"}, "fairplay"),
                              estimate)
+
+    def test_concurrent_viewer_cannot_hide_a_recovered_window(self):
+        entry = {"xmltv_id": "src.x"}
+        fastchannels.mark_rewind(self.provider, entry, 3600, "widevine")
+        pending = fastchannels.load_state("p9")
+        fastchannels.mark_rewind(self.provider, entry, 0, "widevine")
+        fastchannels.mark_rewind(self.provider, entry, 3600, "widevine", snapshot=pending)
+        state = fastchannels.load_state("p9")
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 3600)
 
     def test_bad_cache_rows_never_override_or_poison_a_measurement(self):
         entry = {"xmltv_id": "src.x"}
@@ -1295,6 +1306,17 @@ class ResolveTests(unittest.TestCase):
                 self.assertEqual(got["widevine"]["license_url"], "/play/src/license", status)
                 self.assertEqual(list(pvr.relay_drm(self.provider, got)), ["widevine"], status)
 
+    def test_tune_drops_history_when_the_xmltv_id_changes(self):
+        self.serve_preview()
+        self.serve_history()
+        initial = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(initial["rewind_seconds"], 720)
+        self.serve_preview(channel={"source_channel_id": "new"})
+        tuned = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic()+3)
+        self.assertNotEqual(initial["xmltv_id"], tuned["xmltv_id"])
+        self.assertNotIn("rewind_seconds", tuned)
+        self.assertNotIn("rewind_at", tuned)
+
     def test_session_key_still_reads_history_and_finished_playlist_overrides_source(self):
         self.serve_preview()
         self.serve_history()
@@ -1329,9 +1351,11 @@ class ResolveTests(unittest.TestCase):
         self.serve_preview()
         self.serve_manifest(body="#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
         self.fake.set("/preview/drm/v.m3u8", (200, {}, self.WV_M3U8.encode()))
-        got = fastchannels.resolve(self.provider, "2709")
-        self.assertEqual(got["license_type"], "widevine")
-        self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
+        for deadline in (None, time.monotonic()+3):
+            self.fake.requests.clear()
+            got = fastchannels.resolve(self.provider, "2709", deadline=deadline)
+            self.assertEqual(got["license_type"], "widevine")
+            self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
 
     def test_the_variant_read_carries_the_cookies_the_master_set(self):
         # Fubo's CDN names its access token in a cookie on the master and refuses a variant without it, as a
@@ -1360,7 +1384,7 @@ class ResolveTests(unittest.TestCase):
         self.serve_manifest(body=self.history_media(self.WV_M3U8))
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got.get("rewind_seconds"), 720)
-        self.assertEqual(len([r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]), 1)
+        self.assertEqual(len(self.manifest_requests()), 1)
         self.serve_preview(preview_url="/preview/drm/x.mpd")
         self.fake.set("/preview/drm/x.mpd", (200, {}, b'<?xml version="1.0" encoding="UTF-8"?>'
                                                      b'<MPD type="dynamic" timeShiftBufferDepth="PT4H">'
@@ -1409,7 +1433,7 @@ class ResolveTests(unittest.TestCase):
     def test_transient_failure_after_a_capture_preserves_the_captured_fields(self):
         # D3: a channel re-resolved (its play address moved) whose pairing check now
         # fails transiently must keep the capture a previous pass proved out -- fresh
-        # play_url/xmltv_id, earlier preview/license/headers -- so the catalog keeps
+        # play_url/xmltv_id, earlier preview/license/headers and rewind depth -- so the catalog keeps
         # emitting the DRM block instead of losing a working handoff to one flaky read.
         self.serve_preview(channel={"custom_headers": {"X-H": "1"}})
         self.serve_manifest(body=self.history_media(self.WV_M3U8))

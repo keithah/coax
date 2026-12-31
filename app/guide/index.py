@@ -322,6 +322,7 @@ class Writer:
             starts = dict(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
             cutoff = int(self.now) - KEEP_BEFORE
             # An older or damaged index must never prevent a fresh download replacing it.
+            # Reapply current login redaction and image rules even when the feed address has not changed.
             for p, explicit in old.history(cutoff, int(self.now)):
                 if p.stop <= starts.get(p.channel, cutoff):
                     self.program(p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id,
