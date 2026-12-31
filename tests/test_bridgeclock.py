@@ -54,6 +54,23 @@ class PictureTests(unittest.TestCase):
         self.assertIsNone(self.clock.pending)
         self.assertEqual(self.clock.targets, {})
 
+    def test_stall_does_not_slow_only_part_of_the_group(self):
+        self.report("missing", 100)
+        self.report("first", 100)
+        self.report("late", 100, 0.046)
+        self.report("first", 103.1, now=13.1, edge=105)
+        self.report("late", 103.1, 0.046, now=13.1, edge=105)
+        self.assertEqual(self.clock.targets, {})
+        self.report("first", 105, now=15, edge=107)
+        self.report("late", 105, 0.046, now=15, edge=107)
+        self.assertEqual(self.clock.targets, {})
+        self.clock.remove("missing")
+        self.report("first", 106, now=16, edge=108)
+        self.report("late", 106, 0.046, now=16, edge=108)
+        self.report("first", 107, now=17, edge=109)
+        self.report("late", 107, 0.046, now=17, edge=109)
+        self.assertEqual(set(self.clock.targets), {"first", "late"})
+
     def test_transient_request_jitter_does_not_slow_the_group(self):
         self.report("first", 100)
         self.report("late", 100, 0.038)

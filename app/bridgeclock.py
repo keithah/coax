@@ -30,11 +30,13 @@ class Pictures:
 
     def __init__(self):
         self.samples = {}
+        self.recent = {}
         self.targets = {}
         self.next_check = 0
         self.pending = None
 
     def remove(self, viewer):
+        self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
         self.targets.pop(viewer, None)
         if self.pending and viewer in self.pending[1]:
@@ -57,6 +59,7 @@ class Pictures:
 
     def target(self, viewer, sample, now, edge, wrap, history):
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
+        self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
         # A burst of new packets can put one member outside the rolling
         # history while the group is slowing. Finish the accepted correction
@@ -67,10 +70,13 @@ class Pictures:
         if sample is not None:
             position, ages = sample
             if (edge - position) % wrap > history:
-                self.remove(viewer)
+                self.samples.pop(viewer, None)
                 return None
+            self.recent[viewer] = now
             self.samples[viewer] = now, position, {k: now - age for k, age in ages.items()}
-            if now >= self.next_check and len(self.samples) > 1:
+            # One missed poll after a stall must not leave a member out of a
+            # group slowdown. Give it time to report again or leave the group.
+            if now >= self.next_check and len(self.samples) > 1 and self.recent.keys() == self.samples.keys():
                 self._align(viewer, now, edge, wrap, history)
         else:
             self.samples.pop(viewer, None)
