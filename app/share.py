@@ -193,7 +193,8 @@ class Share:
             # A conflicting countdown must never fall back to this path.
             if untimed and not timed:
                 candidates = [(abs(marks.elapsed(latest_pts, pts) - START), offset, pts)
-                              for offset, pts in untimed if marks.elapsed(last_mark, pts) >= 4]
+                              for offset, pts in untimed
+                              if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
         at, tables = None, None
         # A live bridge can run without an upstream reserve. Only a matched frame with
         # two seconds of video buffered after it can cover that gap.
@@ -203,20 +204,27 @@ class Share:
             match = min(covered if covered and self.session.reserve_empty else candidates)
             error, at, _ = match
             buffered = match in covered
-            if error > 2:
+            if timed and error > 2:
                 at = None
             else:
                 # Keep the tables with the offset. They can leave the history before the matched picture.
                 offset, tables = start_point(data, first, at - base)
                 if base + offset != at or not tables:
                     at = None
+        elif left is None and not marked:
+            # Pin an ordinary join in the same feed snapshot too. place() could pick a
+            # keyframe from the previous feed while the new one is still filling.
+            cutoff = time.monotonic() - START
+            target = next((o for o, t, _ in reversed(chunks) if t <= cutoff), base)
+            offset, tables = start_point(data, first, target - base)
+            at = base + offset
         with self.cond:
             if self.session.cur_key != feed or self._feed_start != feed_start or not self.chunks:
                 return False
             self._marked |= marked
             if self.session.reserve_empty and not buffered:
                 return False
-            if (self._marked or left is not None) and (at is None or at < self.chunks[0][0]):
+            if at is None or at < self.chunks[0][0] or (self._marked and left is None):
                 return False
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
@@ -231,13 +239,10 @@ class Share:
                 return False
             if self.session.reserve_empty and not plan[4]:
                 return False
-            if plan[1] is not None:
-                if plan[1] < self.chunks[0][0]:
-                    return False
-                viewer.at, viewer.tables = plan[1:3]
-                return True
-        self.place(viewer)
-        return not viewer.dropped
+            if plan[1] < self.chunks[0][0]:
+                return False
+            viewer.at, viewer.tables = plan[1:3]
+            return True
 
     def remove(self, viewer):
         """Under the hub's lock. True when that was the last one served: nobody can join from here on. A dropped viewer whose
@@ -330,7 +335,7 @@ class Share:
         old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)
         for expires, offset, _, _, _ in self._handoffs.values():
-            if expires > now and offset is not None:
+            if expires > now:
                 needed = min(needed, offset)
         while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
                                         or self.chunks[0][1] <= old and self.chunks[1][0] <= needed):

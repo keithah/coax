@@ -681,6 +681,15 @@ class AdsTests(RelayCase):
         stream._keep(picture(6))  # program resumed on the bridge
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
+    def test_long_gops_can_prove_four_seconds_without_a_countdown(self):
+        mark = adbreaks.admarks._sei("one", None)
+        for gop in (90, 180):
+            stream = share.Share(mock.Mock(reserve_empty=True))
+            frames = [picture(i * 1001 / 30000, i % gop == 0, mark if i % gop == 0 else b"")
+                      for i in range(192)]
+            stream._keep(tables() + b"".join(frames))
+            self.assertTrue(stream.handoff(("tv",), 20))
+
     def test_untimed_bridge_marks_cannot_override_conflicts_or_gaps(self):
         mark = adbreaks.admarks._sei("one", None)
         for middle in (picture(3), picture(3, more=adbreaks.admarks._sei("quiet-2", None)),
@@ -724,6 +733,8 @@ class AdsTests(RelayCase):
         stream._keep(tables() + picture(70))
         self.assertFalse(stream.align(viewer, ("tv",)))
         self.assertTrue(stream.handoff(("tv",), None))
+        self.assertTrue(stream.align(viewer, ("tv",)))
+        self.assertEqual(viewer.at, stream._feed_start + len(tables()))
 
     def test_dash_cues_have_no_shared_clock(self):
         ads = adbreaks.Ads()
