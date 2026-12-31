@@ -2352,7 +2352,8 @@ without one the row reads *No source*.
 There are two controls, and they do different things:
 
 - **Pin** on a sport keeps that sport at the top of the list under *Pinned sports*, and the page opens on your
-  first pinned sport that has games. Pin on a league or a club shows it first, under *Favorites*. A pinned sport,
+  first pinned sport that has games. Select **Pinned sports** to see the day’s games for all your pinned sports together.
+  Pin on a league or a club shows it first, under *Favorites*. A pinned sport,
   league or club with no games in the next 14 days is hidden while *Off-season* is off. Pins only change this page
   and add nothing to your guide.
 - **Add to guide** (a switch on a league, a cup, a club or a team; never on a whole sport) gives each of its games

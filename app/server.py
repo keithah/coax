@@ -7231,11 +7231,10 @@ class Handler(BaseHTTPRequestHandler):
                 row["in_guide"], row["pinned"] = row["key"] in follows[i], row["key"] in favs[i]
         return found
 
-    def _sports_sport(self, cfg, counts, window):
+    def _sports_sport(self, cfg, counts, window, sport):
         """The sport asked for (400 when not a sport label), else the first pinned with games in the 14 days (window:
         the sports with any), else the first with games (counts), else the first with any."""
         taxonomy = lazy("app.sports.taxonomy")
-        sport = (self.query.get("sport") or "").strip()
         if sport:
             if sport not in taxonomy.SPORTS:
                 raise bad_request("unknown sport %s" % sport)
@@ -7245,7 +7244,7 @@ class Handler(BaseHTTPRequestHandler):
             (s for s in taxonomy.SPORTS if s in window), taxonomy.SPORTS[0])
 
     def h_sports_day(self):
-        """One day of one sport (days in coax's time zone): its games by league (pinned leagues first), the games of
+        """One day of one sport or all visible pins (sport=pinned) (days in coax's time zone): its games by league (pinned leagues first), the games of
         each pinned club that day ("clubs"), the next 14 days' counts, each
         sport's count that day, the game channel counter and the index's refresh status. The sports listed are the
         pinned ones with games in the 14 days, then the others with games that day; every sport with offseason=1.
@@ -7276,19 +7275,28 @@ class Handler(BaseHTTPRequestHandler):
             by_day[(sport, datetime.datetime.fromtimestamp(start, zone).date())] = by_day.get(
                 (sport, datetime.datetime.fromtimestamp(start, zone).date()), 0) + 1
         window = {s for s, _ in by_day}
-        sport = self._sports_sport(cfg, by_sport, window)
+        pinned, every = cfg["sports"]["pinned"], self._sports_offseason()
+        sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
+                  for s in [s for s in pinned if every or s in window]
+                  + [s for s in taxonomy.SPORTS if s not in pinned and (every or by_sport.get(s))]
+                  if f.ok("sports", s)]
+        sport = (self.query.get("sport") or "").strip()
+        selected = [s["sport"] for s in sports if s["pinned"]] if sport == "pinned" else []
+        if not selected:
+            sport = self._sports_sport(cfg, by_sport, window, "" if sport == "pinned" else sport)
+            selected = [sport]
         plan, counter = self._sports_plan(cfg, now)
         follows, picked = lazy("app.sports.guide").follows(cfg), lazy("app.sports.guide").sessions(cfg)
         followed, (fav_leagues, fav_teams) = follows[0], self._sports_favorites(cfg)
-        games = index.starting(lo, hi, sport)
+        games = index.starting(lo, hi, *selected)
         info = index.leagues_of({g["league_key"] for g in games})
-        games = [g for g in games if f.game(sport, (info.get(g["league_key"]) or {}).get("country", ""),
+        games = [g for g in games if f.game(g["sport"], (info.get(g["league_key"]) or {}).get("country", ""),
                                             g["league_key"], [t["key"] for t in g["teams"]])]
         record = lazy("app.sports.record")
         held, first = record.requests(now), lazy("app.sports.channels").first_streams()
         leagues, clubs = {}, {}
         # a pinned club by its own country: one of a hidden country stays hidden, also when it plays abroad
-        fav_teams = {k for k, t in index.teams_of(fav_teams).items() if f.team(sport, t["country"], k)}
+        fav_teams = {k for k, t in index.teams_of(fav_teams).items() if f.team(t["sport"], t["country"], k)}
         for g in games:
             lg = info.get(g["league_key"]) or {"key": g["league_key"], "name": g["league"]["name"], "country": "",
                                                 "kind": "league", "logo": ""}
@@ -7296,7 +7304,9 @@ class Handler(BaseHTTPRequestHandler):
                                      | {"in_guide": g["league_key"] in followed,
                                         "pinned": g["league_key"] in fav_leagues, "games": []}
                                      # a motorsport league's session filter: what is picked, None when not in the guide
-                                     | ({"sessions": picked.get(g["league_key"])} if sport == "Motorsport" else {}))
+                                     | ({"sessions": picked.get(g["league_key"])} if g["sport"] == "Motorsport" else {}))
+            if sport == "pinned":
+                row["sport"] = g["sport"]
             shown = dict(sports_game(g, follows, picked, first.get(g["key"])), guide=plan.get(g["key"]),
                          record=record.public(held.get(g["key"])))
             row["games"].append(shown)
@@ -7304,13 +7314,8 @@ class Handler(BaseHTTPRequestHandler):
                 if t["key"] in fav_teams:
                     clubs.setdefault(t["key"], {"key": t["key"], "name": t["name"], "logo": t["logo"], "pinned": True,
                                                 "in_guide": t["key"] in follows[1], "games": []})["games"].append(shown)
-        pinned, every = cfg["sports"]["pinned"], self._sports_offseason()
-        sports = [{"sport": s, "pinned": s in pinned, "games": by_sport.get(s, 0)}
-                  for s in [s for s in pinned if every or s in window]
-                  + [s for s in taxonomy.SPORTS if s not in pinned and (every or by_sport.get(s))]
-                  if f.ok("sports", s)]
         return {"date": date.isoformat(), "sport": sport,
-                "days": [{"date": d.isoformat(), "games": by_day.get((sport, d), 0)} for d in dates],
+                "days": [{"date": d.isoformat(), "games": sum(by_day.get((s, d), 0) for s in selected)} for d in dates],
                 "leagues": self._named(sorted(leagues.values(), key=lambda x: (not x["pinned"], not x["in_guide"],
                                                                                x["games"][0]["start"]))),
                 "clubs": self._named(sorted(clubs.values(), key=lambda x: x["name"].lower())),
@@ -7325,7 +7330,7 @@ class Handler(BaseHTTPRequestHandler):
         for s, country, lk, _, tks in index.listing():
             if f.game(s, country, lk, tks):
                 counts[s] = counts.get(s, 0) + 1
-        sport = self._sports_sport(cfg, counts, set(counts))
+        sport = self._sports_sport(cfg, counts, set(counts), (self.query.get("sport") or "").strip())
         leagues, teams = lazy("app.sports.guide").follows(cfg)
         picked = lazy("app.sports.guide").sessions(cfg)
         countries = []

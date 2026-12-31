@@ -193,7 +193,9 @@ async function loadDay(date, sport, refresh = false) {
   if (day) {
     st.day = day;
     st.dayInvalid = false;
-    if (!refresh && (st.view === "schedule" || !st.sport)) st.sport = day.sport;
+    // Removing the last visible pin makes the server choose a single sport again.
+    const lostPins = sport === "pinned" && st.sport === sport && day.sport !== sport;
+    if ((!refresh || lostPins) && (st.view === "schedule" || !st.sport)) st.sport = day.sport;
     st.counter = day.counter || st.counter;
     st.status = day.status || st.status;   // the index's last refresh and any source that failed
     st.error = null;
@@ -239,17 +241,21 @@ export const pickDay = (date) => loadDay(date, st.sport);
 
 export async function pickSport(sport) {
   st.sport = sport;
+  if (sport === "pinned" && st.view !== "schedule") return go("#/sports");
   if (st.view === "browse") return loadBrowse(sport);
   if (st.view === "focus") return go("#/sports");
   return loadDay(st.day?.date, sport);
 }
 
 export async function showView(view) {
+  if (view === "browse" && st.sport === "pinned") {
+    st.sport = st.day?.sports.find((s) => s.pinned)?.sport || st.day?.sports[0]?.sport;
+  }
   st.view = view;
   st.focus = null;
   if (view === "browse" && st.sport && (st.browseError || st.browse?.sport !== st.sport)) return loadBrowse(st.sport);
   draw();
-  if (view === "schedule" && st.day?.sport !== st.sport) return loadDay(st.day?.date, st.sport);
+  if (view === "schedule" && (st.dayInvalid || st.day?.sport !== st.sport)) return loadDay(st.day?.date, st.sport);
 }
 
 function clearSearch() {
@@ -327,6 +333,8 @@ export async function pin(sport, on) {
     if (staleVisit(visit)) return;
     const pinned = new Set(r.pinned || []);
     for (const s of st.day?.sports || []) s.pinned = pinned.has(s.sport);
+    if (st.view === "schedule" && st.sport === "pinned") return reload();
+    if (st.day?.sport === "pinned") st.dayInvalid = true;
   } catch (e) { if (visit === visitSeq) toastError("Could not pin the sport", e); }
   if (visit === visitSeq) draw();
 }
@@ -672,7 +680,7 @@ export function sportsListHtml(sports, current) {
   const row = (s) => `<div class="sp-sport${s.sport === current ? " on" : ""}"><button type="button" class="sp-sport-name" data-sport="${esc(s.sport)}"${s.sport === current ? ' aria-current="true"' : ""}><span class="sp-name">${esc(s.sport)}</span><span class="num faint small">${fmtInt(s.games)}</span></button>`
     + `${pinHtml(s)}</div>`;
   const pinned = sports.filter((s) => s.pinned), rest = sports.filter((s) => !s.pinned);
-  return `${pinned.length ? `<div class="sp-label" data-group="pinned">Pinned sports</div>${pinned.map(row).join("")}` : ""}`
+  return `${pinned.length ? `<div class="sp-sport sp-pinned${current === "pinned" ? " on" : ""}" data-group="pinned"><button type="button" class="sp-sport-name" data-sport="pinned"${current === "pinned" ? ' aria-current="true"' : ""}>Pinned sports</button></div>${pinned.map(row).join("")}` : ""}`
     + `${rest.length ? `<div class="sp-label" data-group="all">All sports</div>${rest.map(row).join("")}` : ""}`;
 }
 
@@ -704,14 +712,17 @@ export function scheduleHtml(d) {
     return `<button type="button" data-date="${esc(x.date)}" aria-pressed="${x.date === (st.picking || d.date)}" title="${fmtInt(x.games)} ${x.games === 1 ? "game" : "games"}"><b>${i ? esc(weekday(dt)) : "Today"}</b><span class="small">${esc(monthDay(dt))}</span></button>`; }).join("");
   const ls = d.leagues || [];
   // each league and club closed until opened (st.open keeps it across a redraw); its name opens it alone
-  const league = (l) => node(`s:${l.key}`, l.name, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
+  const league = (l) => node(`s:${l.key}`, l.name, `<span class="sp-name"><button type="button" class="sp-link" data-league="${esc(l.key)}"><b>${esc(l.name)}</b></button> <span class="faint">${l.sport ? esc(l.sport) + " · " : ""}${esc(l.country || "International")}${l.kind === "cup" ? " · cup" : ""}</span></span><span class="sp-end">${favHtml("league", l)}${count(l.games.length)}${guideSwitch("league", l.key, l.in_guide)}</span>${sessionsHtml(l.key, l.sessions)}`,
     gamesHtml(l.games), ` data-row="${esc(l.key)}"`, "sp-league");
   const club = (c) => node(`k:${c.key}`, c.name, `${logo(c.logo, c.name, "logo-sm")}<span class="sp-name"><button type="button" class="sp-link" data-team="${esc(c.key)}"><b>${esc(c.name)}</b></button></span><span class="sp-end">${favHtml("team", c)}${count(c.games.length)}${guideSwitch("team", c.key, c.in_guide)}</span>`,
     gamesHtml(c.games, false, true), "", "sp-league");
   // pinned clubs and leagues first, under Favorites
   const favs = [...(d.clubs || []).map(club), ...ls.filter((l) => l.pinned).map(league)].join(""), rest = ls.filter((l) => !l.pinned).map(league).join("");
+  const empty = d.sport === "pinned"
+    ? (st.q ? "No matching leagues or clubs in your pinned sports on this day." : "No games for your pinned sports on this day.")
+    : (st.q ? `No ${esc(d.sport || "")} league or club on this day matches.` : `No ${esc(d.sport || "")} games on this day.`);
   const body = favs || rest ? (favs ? `<div class="sp-label">Favorites</div>${favs}${rest ? '<div class="sp-label">Leagues</div>' : ""}` : "") + rest
-    : `<p class="faint small sp-pad">${st.q ? `No ${esc(d.sport || "")} league or club on this day matches.` : `No ${esc(d.sport || "")} games on this day.`}</p>`;
+    : `<p class="faint small sp-pad">${empty}</p>`;
   return `<div class="sp-days">${strip}</div>${st.picking ? '<p class="faint small sp-pad">Loading...</p>' : body}`;
 }
 

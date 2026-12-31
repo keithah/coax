@@ -239,6 +239,20 @@ class SportsGuideApiTest(SportsBase):
         self.seed()
         self.date = datetime.datetime.fromtimestamp(self.now + 2 * H, datetime.timezone.utc).date().isoformat()
 
+    def test_pinned_schedule(self):
+        self.store.update(lambda cfg: cfg["sports"].update(pinned=[SOCCER, "Basketball"]))
+        today = index._days(self.now, ZONE)[0]
+        games = [dict(game(str(i), name, str(i), self.now + H, "Away", "Home"), sport=name)
+                 for i, name in enumerate([SOCCER, "Basketball", "Cricket"])]
+        index.refresh({}, now=self.now + 7200, sleep=lambda s: None, sources={
+            "espn": lambda day: games if day == today else []})
+        data = self.get("/api/sports/day", date=self.date, sport="pinned")
+        self.assertEqual(data["sport"], "pinned")
+        self.assertCountEqual([l["sport"] for l in data["leagues"]], [SOCCER, "Basketball"])
+        self.assertEqual(data["days"][0]["games"], 2)
+        self.store.update(lambda cfg: cfg["sports"].update(pinned=[]))
+        self.assertIn(self.get("/api/sports/day", sport="pinned")["sport"], [g["sport"] for g in games])
+
     def test_day_view(self):
         data = self.get("/api/sports/day", date=self.date)
         self.assertEqual((data["date"], data["sport"]), (self.date, SOCCER))
