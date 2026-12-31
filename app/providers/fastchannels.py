@@ -1248,8 +1248,9 @@ def _manifest_paired(provider, url, deadline, fields, sync_entry=None):
         if verror:
             # A session key on the master still proves pairing even when the optional depth is unknown.
             if types and text.lstrip().startswith("#EXTM3U"):
-                if verror == _TRANSIENT:
-                    fields["rewind_retry_at"] = time.time() + HISTORY_RETRY
+                # A definite failure or oversized playlist waits for the regular capture interval.
+                delay = HISTORY_RETRY if verror == _TRANSIENT else WIDEVINE_FOR
+                fields["rewind_retry_at"] = time.time() + delay
                 return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
@@ -1455,6 +1456,9 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
                 _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
             if beside:
                 _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
+        # A concurrent tune may have stored a different preview since sync chose to reuse this one.
+        if outcome == _PAIRED and sync_entry and entry.get("xmltv_id") == sync_entry.get("xmltv_id"):
+            _keep_history(entry, sync_entry, sync_entry.get("captured_at"))
         state["resolved"][fc_id] = entry
         save_state(provider.get("id"), state)
     return entry

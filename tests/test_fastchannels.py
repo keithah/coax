@@ -1235,7 +1235,7 @@ class ResolveTests(unittest.TestCase):
         for row in ({"seconds": 600}, {"at": "bad", "seconds": 700}, {"at": 1}, "bad"):
             depths[fastchannels._channel_prefix(source) + "src.x"] = row
             self.assertIsNone(fastchannels.rewind_seconds(state, self.provider, entry, "fairplay"))
-        depths[fastchannels._channel_prefix(source) + "src.y"] = {"at": 100, "seconds": "bad"}
+        depths[fastchannels._channel_prefix(source) + "src.y"] = {"at": time.time(), "seconds": "bad"}
         with fastchannels.state_lock("p9"):
             fastchannels.save_state("p9", state)
         fastchannels.mark_rewind(self.provider, entry, 900)
@@ -1396,7 +1396,25 @@ class ResolveTests(unittest.TestCase):
         with patch.object(fastchannels, "SYNC_MANIFEST_CAP", 1024):
             got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got["rewind_seconds"], 6600)
-        self.assertNotIn("rewind_retry_at", got)
+        self.assertFalse(fastchannels.history_retry_due(got, time.time()+fastchannels.HISTORY_RETRY+1))
+        self.assertTrue(fastchannels.history_retry_due(got, time.time()+fastchannels.WIDEVINE_FOR+1))
+        self.fake.requests.clear()
+        fastchannels.resolve(self.provider, "2709", sync_entry=got)
+        self.assertFalse(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
+
+    def test_sync_keeps_the_snapshot_when_a_tune_moves_the_preview(self):
+        self.serve_preview()
+        self.serve_history()
+        first = fastchannels.resolve(self.provider, "2709")
+        with fastchannels.state_lock("p9"):
+            state = fastchannels.load_state("p9")
+            state["resolved"]["2709"]["preview_url"] = "/changed"
+            fastchannels.save_state("p9", state)
+        self.fake.requests.clear()
+        again = fastchannels.resolve(self.provider, "2709", sync_entry=first)
+        self.assertEqual(again["rewind_seconds"], 720)
+        self.assertEqual(again["rewind_at"], first["rewind_at"])
+        self.assertFalse(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
 
     def test_tune_drops_history_when_the_xmltv_id_changes(self):
         self.serve_preview()

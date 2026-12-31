@@ -366,7 +366,8 @@ def epg_window(start, end, now):
     default_end = (now if start is None else first) + 3 * 86400
     last = default_end if end is None else int(end)
     # Keep previously accepted end-only requests within the 14-day limit by trimming the implicit history.
-    if start is None and end is not None and last <= now + 14 * 86400 - 3 * 3600:
+    legacy_start = now - 3 * 3600   # default before guide replay
+    if start is None and end is not None and last <= legacy_start + 14 * 86400:
         first = max(first, last - 14 * 86400)
     return first, last
 
