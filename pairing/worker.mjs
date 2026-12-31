@@ -14,6 +14,16 @@ function origin(url) {
   } catch { return false; }
 }
 
+// Group IPv6 privacy addresses on the same /64. Cloudflare supplies this header.
+function clientNetwork(ip) {
+  if (!ip?.includes(":")) return ip;
+  const [left, right] = ip.split("::");
+  const start = left ? left.split(":") : [];
+  const end = right ? right.split(":") : [];
+  const words = [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill("0"), ...end];
+  return words.slice(0, 4).map(word => parseInt(word, 16).toString(16)).join(":") + "::/64";
+}
+
 async function api(path, b, db) {
   const now = Math.floor(Date.now() / 1000);
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
@@ -76,7 +86,7 @@ export default {
     if (req.method !== "POST" || req.headers.get("content-type")?.split(";")[0] !== "application/json"
         || Number(req.headers.get("content-length") || Infinity) > 2048) return invalid();
     if (!["/poll", "/start", "/resolve", "/register", "/remove", "/claim", "/ready"].includes(u.pathname)) return invalid();
-    const key = u.pathname + ":" + req.headers.get("cf-connecting-ip");
+    const key = u.pathname + ":" + clientNetwork(req.headers.get("cf-connecting-ip"));
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
     if (!(await limiter.limit({key})).success) return reply({}, 429);
     const b = await req.json().catch(() => null);

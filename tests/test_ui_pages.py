@@ -90,6 +90,9 @@ setTimeout(() => {
         got = self.page("https://coax.example.org/link.html", me, (),
                         "els.linkCode.value = '012 345'; els.linkCode.on.input(); more.push(els.linkRole.value);")
         self.assertEqual(got["more"], ["viewer"])
+        self.assertEqual(got["then"], "https://coax.example.org/link.html?away=012345")
+        got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);")
+        self.assertEqual(got["more"], ["viewer"])
 
     def test_discovery_changes_account_only_for_six_digits(self):
         got = self.page("http://coax.local/link.html",

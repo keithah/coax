@@ -67,6 +67,13 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
         self.assertEqual(got, [["/client/v1/link/approve", "POST", {"user_code": "ab cd23", "own": True}],
                                "Den TV is linked to Mia. It starts in a few seconds.", ""])
 
+    def test_away_code_asks_for_viewer_and_shows_the_approved_address(self):
+        got = self.run_js("""el("code").value = "012 345"; await submit();
+console.log(JSON.stringify([sent.at(-1)[2], el("codeDone").textContent]));""",
+                          approve=(200, {"away": True, "away_url": "https://tv.example.org"}))
+        self.assertEqual(got, [{"user_code": "012 345", "own": True, "role": "viewer"},
+                               "Approved. Choose Connect only if the TV shows https://tv.example.org."])
+
     def test_a_wrong_code_says_why(self):
         got = self.run_js("""await submit(); console.log(JSON.stringify([el("codeError").textContent,
 el("codeError").hidden, el("codeBtn").disabled]));""", approve=(403, {"error": "That code is wrong or has expired."}))

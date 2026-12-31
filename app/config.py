@@ -148,6 +148,7 @@ def default_config():
         "home_https": default_home_https(),
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
+        # remote_discovery: register a public HTTPS address for six-digit Away from home codes.
         # collect_captions: keep the captions coax's apps send, to build the search for ads on (app/captionlog.py).
         "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False, "remote_discovery": False},
         # Settings > Access: the mail server (app/mail.py). password is masked like a line's; tested is the digest

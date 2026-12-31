@@ -384,14 +384,16 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.approve("123456", away=True)[0], 403)
             self.assertEqual(self.approve("123456", own=True)[0], 401)
             self.assertEqual(self.approve("123456", "Mia", away=True, role="admin")[0], 403)
-            self.assertEqual(self.approve("123456", "Mia", away=True, role="viewer")[0], 200)
+            self.assertEqual(self.approve("123456", "Mia", own=True)[0], 200)
             call.assert_called_with("/ready", proof=proof, code="123456")
             self.assertEqual(self.poll({"device_code": "remote:" + proof})[1]["status"], "expired")
             link = {"device_code": "remote:" + secret}
             answer = self.poll(link)[1]
             self.assertEqual((answer["role"], answer["user"]), ("viewer", "Mia"))
             self.assertEqual(self.poll(link)[1]["status"], "expired")
+            self.assertEqual(self.approve("654321", "Mia", role="viewer")[0], 200)
             self.store.update(lambda c: c["access"].update(remote_discovery=False))
+            self.assertEqual(self.poll(link)[1]["status"], "expired")
             service.sync()
             call.assert_called_with("/remove")
             self.assertFalse(service.active())

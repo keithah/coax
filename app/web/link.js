@@ -1,3 +1,4 @@
+// Six digits always require a signed-in account and default to viewer access.
 // The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in it gets the
 // default user, and the page asks for the role without picking one (and for that user's PIN when it has one). A QR code opens it with ?code= filled in. Plain fetch, like login.js.
 import { qrcode } from "./vendor/qrcode.mjs";
@@ -80,34 +81,24 @@ async function start() {
       show("linkNote", "Away from home. Only approve if these six digits match your TV. Never approve a code someone sent you.");
       return;
     }
-    if (!filled && !local) {
-      let numeric = false;
-      const updateRole = () => {
-        const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
-        if (numeric === remote) return;
-        numeric = remote;
-        form.elements.role.value = remote ? "viewer" : most;
-        show("linkNote", remote ? "Only approve if your TV shows these six digits." : "");
-      };
-      form.elements.code.addEventListener("input", updateRole);
-      updateRole();
-      resetAccount = updateRole;
-    }
-    if (!filled && local && status?.signed_role && status.enabled) {
-      const updateAccount = () => {
-        const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
-        if (remote === !local) return;
+    let numeric = false;
+    resetAccount = () => {
+      const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
+      if (remote === numeric) return;
+      numeric = remote;
+      if (main && status?.signed_role && status.enabled) {
         local = !remote;
         most = remote ? status.signed_role : main.role;
         $("linkPinField").hidden = remote || !main.pin;
-        draw();
-        if (remote) form.elements.role.value = "viewer";
-        show("linkNote", remote ? "Link to your signed-in account only if your TV shows these six digits." : "");
-      };
-      form.elements.code.addEventListener("input", updateAccount);
-      updateAccount();
-      resetAccount = updateAccount;
-    }
+      }
+      draw();
+      if (remote) {
+        form.elements.role.value = "viewer";
+        ready();
+      }
+      show("linkNote", remote ? "Link to your signed-in account only if your TV shows these six digits." : "");
+    };
+    resetAccount();
     if (!filled) {
       if (status?.remember) {
         $("rememberServer").href = status.remember;
@@ -119,7 +110,7 @@ async function start() {
   } catch (err) { show("linkError", err.message); }
 }
 
-form.elements.code.addEventListener("input", drawQr);
+form.elements.code.addEventListener("input", () => { drawQr(); resetAccount(); });
 form.elements.role.addEventListener("change", ready);
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -146,8 +137,8 @@ form.addEventListener("submit", async (e) => {
 });
 
 const params = new URLSearchParams(location.search);
-const away = params.has("away");
-const filled = (params.get(away ? "away" : "code") || "").slice(0, 12);
+const away = params.has("away") || /^[0-9]{6}$/.test(params.get("code") || "");
+const filled = (params.get("away") ?? params.get("code") ?? "").slice(0, 12);
 form.elements.code.value = filled;
 drawQr();
 start();

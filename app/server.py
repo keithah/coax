@@ -3952,7 +3952,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.device:   # the TV ends as its approver does: with whoever linked that
                 cap, linked_by = self.device["cap"], self.device["linked_by"]
                 pin = self.device["pin"] if self._pin_lifted(self.device) else None
-        role = own if body.get("role") is None else body["role"]
+        default_role = "viewer" if away else own
+        role = default_role if body.get("role") is None else body["role"]
         if role not in authmod.ROLES:
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
         if not authmod.role_at_least(own, role):
