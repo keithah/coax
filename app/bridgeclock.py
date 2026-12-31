@@ -37,7 +37,8 @@ class Pictures:
     def remove(self, viewer):
         self.samples.pop(viewer, None)
         self.targets.pop(viewer, None)
-        self.pending = None
+        if self.pending and viewer in self.pending[1]:
+            self.pending = None
 
     def target(self, viewer, sample, now, edge, wrap, history):
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}

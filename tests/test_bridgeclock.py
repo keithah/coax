@@ -29,6 +29,8 @@ class PictureTests(unittest.TestCase):
     def test_small_lead_budgets_for_rate_changes_on_both(self):
         self.report("first", 100)
         self.assertEqual(self.report("late", 100, 0.046), 100)
+        # An unrelated, time-shifted viewer cannot erase the pair's evidence.
+        self.assertIsNone(self.report("outside", 70, now=11))
         self.report("first", 102, now=12, edge=104)
         self.assertAlmostEqual(self.report("late", 102, 0.046, now=12, edge=104), 101.8)
         # A transport burst must not cancel one side of the accepted plan.
