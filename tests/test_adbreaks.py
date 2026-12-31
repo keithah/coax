@@ -665,6 +665,30 @@ class AdsTests(RelayCase):
         self.assertTrue(viewer.dropped)
         self.assertFalse(stream.align(viewer, ("tv",)))
 
+    def test_bridge_without_countdowns_joins_inside_a_confirmed_break(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        mark = adbreaks.admarks._sei("one", None)
+        stream = self.playing_bridge(tables() + b"".join(picture(i, more=mark) for i in range(4)))
+        stream.session.reserve_empty = True
+        self.assertEqual(self.bridge(NOON + 30), "direct")  # too little marked video
+        stream._keep(picture(4, more=mark) + picture(5, more=mark))
+        self.assertEqual(self.bridge(), "direct")
+        self.assertEqual(self.bridge(NOON + 15), "direct")
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+        viewer = mock.Mock(dropped=False)
+        self.assertTrue(stream.align(viewer, self.app.drm.held()[0][0]))
+        self.assertEqual(viewer.at, len(tables() + picture(0, more=mark)))
+        stream._keep(picture(6))  # program resumed on the bridge
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+
+    def test_untimed_bridge_marks_cannot_override_conflicts_or_gaps(self):
+        mark = adbreaks.admarks._sei("one", None)
+        for middle in (picture(3), picture(3, more=adbreaks.admarks._sei("quiet-2", None)),
+                       picture(3, more=adbreaks.admarks._sei("one", 50)), b""):
+            stream = share.Share(mock.Mock(reserve_empty=False))
+            stream._keep(tables() + b"".join(middle if i == 3 else picture(i, more=mark) for i in range(7)))
+            self.assertFalse(stream.handoff(("tv",), 20))
+
     def test_open_or_undated_cue_cannot_prove_enough_time_remains(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
         self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
@@ -696,6 +720,7 @@ class AdsTests(RelayCase):
         self.assertEqual(viewer.at, len(tables()))
         self.assertTrue(stream.handoff(("tv",), 20))
         session.cur_key = ("fc1", "10")
+        self.assertFalse(stream.handoff(("phone",), 20))  # only the old feed has delivered video
         stream._keep(tables() + picture(70))
         self.assertFalse(stream.align(viewer, ("tv",)))
         self.assertTrue(stream.handoff(("tv",), None))

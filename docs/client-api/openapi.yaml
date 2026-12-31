@@ -779,7 +779,9 @@ paths:
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
         break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
         this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
-        Both countdowns are required when either feed has ad cues.
+        If only the bridge countdown is missing, the server requires four seconds of continuously
+        marked ad video after a keyframe near the normal live position. A caption guess cannot qualify.
+        A conflicting countdown, missing source clock or unmarked bridge defers the switch on a marked feed.
         A check before playback counts as an arrival for five seconds. Only a tune takes a slot.
       parameters:
         - {$ref: "#/components/parameters/Uid"}

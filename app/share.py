@@ -148,7 +148,10 @@ class Share:
         """Match a direct player's break countdown to a buffered random access picture, independent of PTS origin."""
         with self.cond:
             feed = self.session.cur_key
-            chunks = [chunk for chunk in self.chunks if chunk[0] >= self._feed_start]
+            if self._feed != feed:
+                return False  # the new feed has not delivered its first chunk yet
+            feed_start = self._feed_start
+            chunks = [chunk for chunk in self.chunks if chunk[0] >= feed_start]
         if not chunks:
             return False
         base = chunks[0][0]
@@ -156,7 +159,8 @@ class Share:
         first = -base % 188
         marks = adbreaks.admarks
         candidates = []
-        marked = False
+        marked = timed = False
+        untimed = []
         # The SEI identifier can straddle a transport packet boundary.
         if marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
@@ -166,16 +170,30 @@ class Share:
                 if (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
                         or latest_pts is not None and abs(marks.elapsed(pts, latest_pts)) > 1):
                     continuous = base + first + i
+                    untimed.clear()
                 latest_pts = pts
                 mark = adbreaks.Pictures._mark(head)
+                access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
                 if not mark or mark[0].startswith("quiet-"):
+                    if access or cut is not None and marks.Marks.keyframe(packet, head, through_slice=True):
+                        untimed.clear()  # an unmarked keyframe ends the break
                     continue
                 marked = True
+                last_mark = pts
+                timed |= mark[1] is not None
                 # start_point needs the transport's random access indicator, even on an open GOP.
-                if cut is None or not (packet[3] & 0x20 and packet[4] and packet[5] & 0x40):
+                if cut is None or not access or left is None:
                     continue
-                if left is not None and mark[1] is not None and mark[1] >= 4:
+                if mark[1] is None:
+                    untimed.append((base + first + i, pts))
+                elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
+            # Some bridges mark ads without an end time. Only during a dated source break,
+            # join at the usual live buffer depth with four seconds of confirmed ad ahead.
+            # A conflicting countdown must never fall back to this path.
+            if untimed and not timed:
+                candidates = [(abs(marks.elapsed(latest_pts, pts) - START), offset, pts)
+                              for offset, pts in untimed if marks.elapsed(last_mark, pts) >= 4]
         at, tables = None, None
         # A live bridge can run without an upstream reserve. Only a matched frame with
         # two seconds of video buffered after it can cover that gap.
@@ -193,7 +211,7 @@ class Share:
                 if base + offset != at or not tables:
                     at = None
         with self.cond:
-            if self.session.cur_key != feed or not self.chunks:
+            if self.session.cur_key != feed or self._feed_start != feed_start or not self.chunks:
                 return False
             self._marked |= marked
             if self.session.reserve_empty and not buffered:
