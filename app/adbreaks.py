@@ -470,15 +470,18 @@ class Ads:
         now = time.monotonic()
         with self._lock:
             self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
-            self._sources.pop(viewer, None)
+            previous = self._sources.pop(viewer, None)
+            # A refreshed manifest may have slid past the only cue we saw. Carry
+            # that evidence, never the previous manifest's spans or clock.
+            marked = bool(previous and previous["uid"] == uid and previous["marked"])
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": _dash_cues(url)}
+                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": marked or _dash_cues(url)}
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
-                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": False}
+                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
 
     def dash_update(self, viewer, uid, body):
         """A later MPD can be the first one with a cue. Never clear that evidence during a play."""

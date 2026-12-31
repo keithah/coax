@@ -745,6 +745,20 @@ class AdsTests(RelayCase):
         ads.dash_update("tv", 3, MPD)
         self.assertEqual(ads.handoff("tv", 3, NOON), (False, None))
 
+    def test_refresh_keeps_cue_evidence_but_never_the_break(self):
+        ads = adbreaks.Ads()
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
+        ads.sent("tv", 3, {}, CDN)
+        self.assertTrue(ads.handoff("tv", 3, NOON + 30)[0])
+        self.clock += 10
+        self.media = playlist(12)
+        ads.sent("tv", 3, {}, CDN)
+        self.assertEqual(ads.handoff("tv", 3, NOON + 30), (False, None))
+        ads.sent("tv", 3, {}, MPD)
+        self.assertEqual(ads.handoff("tv", 3, NOON), (False, None))
+        ads.sent("tv", 4, {}, MPD)
+        self.assertEqual(ads.handoff("tv", 4, NOON), (True, None))
+
     def test_unmarked_channel_keeps_the_normal_join(self):
         self.media = playlist(12)
         self.playing_bridge(tables() + picture(50))
