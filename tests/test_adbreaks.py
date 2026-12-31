@@ -702,6 +702,21 @@ class AdsTests(RelayCase):
             now.return_value = 20
             self.assertFalse(stream.joining())
 
+    def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):
+        for left in (None, 20):
+            mark = adbreaks.admarks._sei("one", left)
+            stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+            peer = share.Viewer(stream.session, {}, "ip", "app")
+            with mock.patch.object(share.time, "monotonic", return_value=10):
+                stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(7)))
+                self.assertTrue(stream.add(peer))
+                position = 2 if left is None else 4
+                stream.bridge_time(viewer=peer, pictures=True, frames=(position, dict.fromkeys(range(5), 0)))
+                self.assertFalse(stream.handoff(("mac",), 20))
+                self.assertNotIn(("mac",), stream._handoffs)
+                stream._keep(picture(7, more=mark))
+                self.assertTrue(stream.handoff(("mac",), 20))
+
     def test_long_gops_can_prove_four_seconds_without_a_countdown(self):
         mark = adbreaks.admarks._sei("one", None)
         for gop in (90, 180):

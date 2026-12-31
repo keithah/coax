@@ -192,21 +192,24 @@ class Share:
                 elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
             # Some bridges mark ads without an end time. Only during a dated source break,
-            # join at the usual live buffer depth with four seconds of confirmed ad ahead.
-            # A conflicting countdown must never fall back to this path.
+            # require four seconds of confirmed ad ahead. A conflicting countdown must
+            # never fall back to this path.
             if untimed and not timed:
-                depth = START
+                candidates = [(0, offset, pts) for offset, pts in untimed
+                              if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
+            if candidates:
                 with self.cond:
                     edge = latest_pts / marks.TICKS
                     playing = self._pictures.playing(self.live, time.monotonic(), edge, quality.WR, HISTORY)
+                depth = START
                 if playing is not None:
-                    # Leave one second for opening the player. Prefer the nearest
-                    # eligible keyframe ahead so the join needs only a short hold.
-                    depth = max(START, (edge - playing) % quality.WR - 1)
-                for offset, pts in untimed:
-                    age = marks.elapsed(latest_pts, pts)
-                    if marks.elapsed(last_mark, pts) >= 4 and age <= HISTORY:
-                        candidates.append(((age > depth, abs(age - depth)), offset, pts))
+                    # Opening the new player can take a second. If all marked
+                    # pictures will be late, stay direct until the next check.
+                    depth = (edge - playing) % quality.WR - 1
+                    candidates = [c for c in candidates if marks.elapsed(latest_pts, c[2]) <= depth]
+                if not timed:
+                    candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
+                                  for _, offset, pts in candidates]
         at, tables = None, None
         # A live bridge can run without an upstream reserve. Only a matched frame with
         # two seconds of video buffered after it can cover that gap.
