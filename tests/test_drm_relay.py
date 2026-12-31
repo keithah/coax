@@ -1548,8 +1548,10 @@ class StatusTests(RelayCase):
         hub = self.app.hub
         who, = hub._bridge_plans
         with mock.patch.object(hub, "_open", return_value=(None, False)) as opening:
-            self.assertIsNone(hub.bridge_view("u3", who, "", ""))
-            self.assertIsNone(hub.bridge_view("u3", who, "", ""))
+            for _ in range(2):
+                status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+                self.assertEqual(status, 409)
+        self.assertEqual(opening.call_args.kwargs["replacing"], who)
         opening.assert_called_once()
         self.assertTrue(opening.call_args.kwargs["bridge_only"])
         [(ref, provider)] = opening.call_args.args[1]
@@ -1593,8 +1595,6 @@ class StatusTests(RelayCase):
         self.assertEqual(self.bridge_choice(third), "direct")
         self.bridge_fc()
         self.assertEqual(self.bridge_choice(third), "start")
-        with mock.patch.dict("os.environ", COAX_BRIDGE_VIEWERS="4"):
-            self.assertEqual(self.bridge_choice(third), "direct")
 
     def test_a_play_counts_until_its_device_plays_something_else(self):
         self.limit_one()

@@ -115,6 +115,35 @@ class MessageTests(SharedCase):
 
 
 class JoinTests(SharedCase):
+    @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
+    def test_bridge_joins_the_chosen_feed_even_with_a_tuner_and_recording(self, _bridged):
+        p = dict(provider("fc", 3), type="fastchannels")
+        p["lines"][0].update(id="bridge", server="https://bridge.example")
+        ch = channel(1, [("fc", "9"), ("tuner", "8")])
+        h = self.hub([p, dict(provider("tuner", 1), type="hdhomerun")], [ch], recorded=True)
+        ref = ch["streams"][0]
+        audience = {("one",), ("two",)}
+
+        def play(who):
+            v = h.bridge_view(ch["uuid"], who, "127.0.0.1", "player")
+            self.assertEqual(v.session.cur_key, ("fc", "9"))
+            v.limit_by((who, ()), lambda *a: None)
+            reader = Reader(v)
+            self.addCleanup(reader.stop)
+            reader.start()
+            self.assertTrue(wait_for(lambda: reader.bytes > 188 * 200))
+            return v.session
+
+        self.assertEqual(h.bridge_choice(ch, p, ref, audience, ("three",)), "start")
+        session = play(("three",))
+        self.assertEqual(h._open(ch, [(ref, p)], "ip", "app", bridge_only=True), (None, False))
+        for who in audience:
+            self.assertEqual(h.bridge_choice(ch, p, ref, audience, who, playing=True), "ready")
+            self.assertTrue(h.bridge_handoff(1, ("fc", "9"), who, None))
+            self.assertIs(session, play(who))
+            self.assertIsNone(h.bridge_view(ch["uuid"], who, "ip", "app"))
+        self.assertEqual((self.eng.count(), len(session.share.live)), (1, 3))
+
     def test_two_channels_on_one_stream_are_one_engine_until_the_last_viewer_leaves(self):
         h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a"), ("p1", "b")])])
         one, r1 = self.play(h, 1)

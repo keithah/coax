@@ -476,7 +476,7 @@ class Ads:
                     source["media"] = urljoin(at, version)
                 if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    source.update(dash=True, marked=source["marked"] or "scte" in text.lower(), failed=False)
+                    source.update(dash=True, read=time.monotonic(), spans=[], marked=source["marked"] or "scte" in text.lower(), failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")
@@ -505,7 +505,8 @@ class Ads:
         if not source or source["uid"] != uid:
             return False, None
         asked = time.monotonic()
-        spans = [] if source.get("dash") else self._announced(source)
+        # A redirected MPD can acquire cues after the first read. Relayed MPDs use dash_update.
+        spans = self._announced(source) if "url" in source and not (source.get("dash") and source["marked"]) else []
         if source.get("failed"):
             return False, None
         if not source["marked"]:

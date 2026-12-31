@@ -287,6 +287,10 @@ their last-seen time on the next start).
    Both take their place with `Hub.claim` (check and take at once) and may end a stream whose viewers have all hung up, then
    stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
+   A shareable direct tune checks `/client/v1/channels/{uid}/bridge` on arrival and during playback. The third
+   device (second for a two-stream source) starts the bridge if free. A five-second, single-use `bridge=1`
+   tune binds the device to that feed. Playing devices wait for video and, with ad cues, a matching break
+   countdown in the buffer (`Share.handoff`). A stale tune returns 409 and the app resumes direct playback.
    A bridge or coax itself (`engine/admarks.py`) may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
    keep the SEI messages of the video, or the players cannot mute.
    A failover onto or off a bridge, including between bridges, holds the destination slot once reported.

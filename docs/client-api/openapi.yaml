@@ -779,6 +779,7 @@ paths:
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
         break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
         this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
+        Both countdowns are required when either feed has ad cues.
         A check before playback counts as an arrival for five seconds. Only a tune takes a slot.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
@@ -800,6 +801,7 @@ paths:
                 required: [bridge]
                 properties:
                   bridge: {type: string, enum: [direct, start, warming, ready]}
+        "400": {description: Invalid picture date.}
         "403": {description: The channel is outside the caller's grants.}
         "404": {description: Unknown channel.}
   /client/v1/channels/{uid}/media-token:

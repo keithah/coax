@@ -1637,7 +1637,7 @@ class Hub:
                 or self._is_bad(provider["id"], sid):
             return "direct"
         limit = fcsources.of(provider, ref)[2]
-        threshold = max(1, _int(os.getenv("COAX_BRIDGE_VIEWERS"), 3))
+        threshold = 3
         if limit:
             threshold = min(threshold, limit)
         feed = (provider["id"], sid)
@@ -1653,7 +1653,7 @@ class Hub:
                     if not playing:
                         self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False)
                     return "ready"
-            if viewer in audience:
+            if viewer in audience or playing:
                 return "direct"
             # Simultaneous tunes can all check before the first manifest. Count each device only once.
             recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
@@ -1661,7 +1661,7 @@ class Hub:
             if "start" in recent.values() or any(not s.had_video for s in sessions):
                 return "warming"
             choice = "direct"
-            if len(audience) + len(recent) + 1 >= threshold and not self._source_full_locked(provider, ref) \
+            if not sessions and len(audience) + len(recent) + 1 >= threshold and not self._source_full_locked(provider, ref, viewer) \
                     and any(self._free_locked(provider, line) for line in self._lines(provider, sid)):
                 choice = "start"
             if choice == "start":
@@ -1704,7 +1704,7 @@ class Hub:
             if session is None:
                 return None
             return self._join((session, feed), channel, ip, agent, viewer if align else None)
-        session, _ = self._open(channel, [pair], ip, agent, bridge_only=True)
+        session, _ = self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
         if session is None:
             return None
         return self._first_viewer(session, channel, ip, agent)
@@ -2914,7 +2914,7 @@ class Hub:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session, full
 
-    def _open(self, channel_cfg, cands, client_ip, user_agent, bridge_only=False):
+    def _open(self, channel_cfg, cands, client_ip, user_agent, bridge_only=False, replacing=None):
         """Take the first free line for the first stream that can use one: (session, False), or (None, full) where
         `full` says every line was busy. A free line whose address cannot be built does not count as busy."""
         egress_settings = self._config().get("egress") or {}
@@ -2928,7 +2928,7 @@ class Hub:
                                            and not s.closed and not isinstance(s, WatchSession)
                                            and getattr(s, "hls_last_seen", None) is None for s in self._sessions):
                         return None, False
-                    limit = self._source_full_locked(provider, stream)
+                    limit = self._source_full_locked(provider, stream, replacing)
                     if limit:
                         log.info("[%s] stream %s is skipped: its service has all %d of its streams playing",
                                  channel_cfg.get("name"), stream.get("stream_id"), limit)

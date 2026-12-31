@@ -184,7 +184,7 @@ class Share:
             if self.session.cur_key != feed or not self.chunks:
                 return False
             self._marked |= marked
-            if self._marked and (at is None or at < self.chunks[0][0]):
+            if (self._marked or left is not None) and (at is None or at < self.chunks[0][0]):
                 return False
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}

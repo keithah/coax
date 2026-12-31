@@ -675,11 +675,19 @@ class AdsTests(RelayCase):
         self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
+    def test_redirected_dash_can_gain_cues(self):
+        self.media = "<MPD/>"
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "ready")
+        self.clock += adbreaks.EVERY
+        self.media = '<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>'
+        self.assertEqual(self.bridge(), "direct")
+
     def test_dated_source_break_without_video_marks(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
         self.playing_bridge(tables() + picture(50))
         self.assertEqual(self.bridge(NOON + 10), "direct")
-        self.assertEqual(self.bridge(NOON + 30), "ready")
+        self.assertEqual(self.bridge(NOON + 30), "direct")
         self.assertEqual(self.bridge(NOON + 55), "direct")
         self.clock += 10
         self.media = renditions.RenditionError("unavailable")
