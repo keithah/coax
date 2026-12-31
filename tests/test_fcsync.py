@@ -422,6 +422,11 @@ class ReconcileTests(FcCase):
         self.assertTrue(fcsync._captured(entry))
         self.assertEqual(len(self.previews(COOKING)), 1)          # retried exactly once on the next pass
 
+    def test_failed_history_probe_expires_before_the_license(self):
+        entry = {"preview_url": "/preview", "captured_at": 100, "rewind_retry_at": 3700}
+        self.assertTrue(fcsync._captured(entry, now=3699))
+        self.assertFalse(fcsync._captured(entry, now=3700))
+
     def test_fairplay_without_its_widevine_asked_for_is_uncaptured(self):
         entry = {"preview_url": "/x", "server_certificate_url": "/c", "captured_at": time.time()}
         self.assertFalse(fcsync._captured(entry))                  # from before both were kept

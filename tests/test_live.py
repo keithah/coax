@@ -970,7 +970,7 @@ class LiveLoopTest(unittest.TestCase):
 
         import time as _clock
 
-        _fmt = "%Y%m%d%H%M%S +0000"   # inside the generation window (now-3h .. horizon) at any run date
+        _fmt = "%Y%m%d%H%M%S +0000"   # inside the generation window (now-24h .. horizon) at any run date
         _start = _clock.strftime(_fmt, _clock.gmtime(_clock.time() + 3600))
         _stop = _clock.strftime(_fmt, _clock.gmtime(_clock.time() + 7200))
         self._write_guide('<?xml version="1.0" encoding="UTF-8"?>\n<tv generator-info-name="coax">'

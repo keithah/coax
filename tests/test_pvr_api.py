@@ -552,8 +552,8 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertEqual(status, 200)
         [(lineup_id, start, stop)] = calls
         self.assertEqual(lineup_id, "main")
-        self.assertTrue(before - 3 * 3600 - 5 <= start <= after - 3 * 3600 + 5, (before, start, after))
-        self.assertEqual(stop - start, 3 * 86400)
+        self.assertTrue(before - 86400 <= start <= after - 86400, (before, start, after))
+        self.assertEqual(stop - start, 4 * 86400)
 
     def test_start_only_defaults_end_three_days_later(self):
         calls = self.stub_browser({})
@@ -591,6 +591,14 @@ class PvrPureGameEpgTests(unittest.TestCase):
             tvg_id=lambda ch: "coax-game-%d" % ch["game_number"] if "game_number" in ch
             else "coax-%s" % ch["id"],
         )
+
+    def test_game_defaults_keep_yesterday_and_three_days_ahead(self):
+        from app import pvr
+        elems = [self._game_elem(6000, self.T0 + h*3600, self.T0 + (h+1)*3600, str(h))
+                 for h in (-25, -23, 71, 72)]
+        out = pvr.epg({}, "main", {}, output=self._fake_output(), now=self.T0,
+                      game_entries=lambda cfg, lid, now=None: ([], elems))
+        self.assertEqual([p["title"] for p in out], ["-23", "71"])
 
     def test_game_records_merged_in_window_only(self):
         from app import pvr

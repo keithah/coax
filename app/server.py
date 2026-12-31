@@ -3153,8 +3153,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 for unknown lineup
         now = int(time.time())
-        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
-        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        start, end = lazy("app.pvr").epg_window(
+            parse_int(self.query["start"], "start") if self.query.get("start") else None,
+            parse_int(self.query["end"], "end") if self.query.get("end") else None, now)
         if end <= start:
             raise bad_request("end must be after start")
         if end - start > 14 * 86400:
@@ -3414,7 +3415,7 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) and not own else sum(kept)
+        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) else sum(kept)
         if early or seconds:   # ESPN keeps 4 hours and starts at live
             depth = drmrelay.guide_depth(seconds, early) if seconds else None
             try:

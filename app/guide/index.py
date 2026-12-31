@@ -5,8 +5,8 @@ XMLTV source). Writers build a temporary file and rename it over the old one, so
 half-written index. Readers open a file read-only and immutable; a Reader opened before a replacement
 keeps answering from the copy it opened.
 
-Stream URLs and credentials never enter an index. Error text passes through the hub's redaction before
-it is stored or returned.
+Only a digest of the guide address identifies the feed for history. Stream URLs and credentials never
+enter an index. Error text passes through the hub's redaction before it is stored or returned.
 """
 
 import datetime
@@ -311,7 +311,7 @@ class Writer:
 
     def _history(self):
         """Keep completed airings missing from the start of a refreshed feed, only on returning channels."""
-        if not self._origin or self.source == "events":
+        if not self._origin:
             return
         old = open_reader(self.source)
         if old is None:
@@ -467,8 +467,8 @@ class Reader:
         try:
             yield from self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
                                         " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
-        except sqlite3.Error:
-            log.warning("prior guide history unavailable for %s", self.source)
+        except sqlite3.Error as e:
+            self._damaged(e)
 
     @_guarded(dict)
     def programs(self, channels, start, stop):

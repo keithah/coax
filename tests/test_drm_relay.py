@@ -635,6 +635,9 @@ class RewindTests(RelayCase):
         self.drm("/3/fairplay/manifest")
         self.assertIsNone(self.depth())
         self.assertFalse(any(self.flags()))
+        # src.10 now has no replay. Unplayed src.11 inherits the remaining measurement from src.9.
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.11"))
+        self.assertEqual(self.depth(), 14400)
         self.resolve(FAIRPLAY)
         self.assertEqual(self.depth(), 14400)
         self.resolve(dict(FAIRPLAY, xmltv_id="other.9"))
@@ -657,8 +660,15 @@ class RewindTests(RelayCase):
         self.resolve(WIDEVINE, manifest_own=True)
         body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT2H30M" ')
         self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
-        self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+        status, _, location = self.drm("/3/widevine/manifest")
+        self.assertEqual(status, 302)
         self.assertEqual(self.depth(), 9000)
+        for duration, expected in ((b"PT1H", 3600), (b"PT90S", None)):
+            updated = body.replace(b"PT2H30M", duration)
+            self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, updated))
+            response = self.drm(location.split("/client/v1/drm")[1], token=False)
+            self.assertEqual(response[:2], (200, updated))
+            self.assertEqual(self.depth(), expected)
         self.assertEqual(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")), 0)
         self.assertEqual(drmrelay.dash_history(body.replace(b"dynamic", b"static")), 0)
 

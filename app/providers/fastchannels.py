@@ -13,6 +13,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
                         "preview_url", "license_url", "license_type" (an explicit value or Widevine derived
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
                         "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
+                        "rewind_seconds" (playlist depth), "rewind_at" (original time if carried forward),
+                        "rewind_retry_at" (retry an unavailable variant on a later sync),
                         "widevine" (beside FairPlay's fields: the same fields of the source's Widevine stream, {} when it
                         has none, missing when FC could not be asked yet) and "widevine_at" (when FC said so),
                         "license_headers"/"custom_headers", "drm_unfetchable": true when the preview's manifest
@@ -564,28 +566,42 @@ def rewind_mark(provider, entry):
     return "%s %s" % (base(provider), source) if source else ""
 
 
+def _depth(value):
+    from app.guide.index import KEEP_BEFORE
+    return value if type(value) is int and 0 <= value <= KEEP_BEFORE else None
+
+
+def _stamp(value):
+    return value if type(value) in (float, int) and 0 < value < float("inf") else 0
+
+
+def _measurement(row):
+    if isinstance(row, dict) and _stamp(row.get("at")):
+        return _depth(row.get("seconds"))
+    return None
+
+
 def rewind_seconds(state, provider, entry, system):
     """A channel measurement beats an estimate. None is unknown, zero is known short."""
     source = system + " " + rewind_mark(provider, entry)
     depths = state.get("rewind_seconds", {})
     beside = system == "widevine" and entry.get("widevine")
     preview = beside or entry
-    seconds = preview.get("rewind_seconds")
+    seconds = _depth(preview.get("rewind_seconds"))
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
     captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
     played = depths.get(source + " " + (entry.get("xmltv_id") or ""))
-    if isinstance(played, dict) and (seconds is None or played["at"] >= captured):
-        seconds = played["seconds"]
-    if seconds is None:
-        seconds = depths.get(source)
-    return seconds if type(seconds) is int and seconds >= 0 else None
+    measured = _measurement(played)
+    if measured is not None and (seconds is None or played["at"] >= _stamp(captured)):
+        return measured
+    return seconds if seconds is not None else _depth(depths.get(source))
 
 
 def mark_rewind(provider, entry, seconds=None, system="fairplay"):
     """Learn each key system separately. Only FairPlay controls the existing source badge."""
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
-    if not mark:
+    if not mark or (seconds is not None and _depth(seconds) is None):
         return
     with state_lock(pid):
         state = load_state(pid)
@@ -597,14 +613,14 @@ def mark_rewind(provider, entry, seconds=None, system="fairplay"):
             state["rewind"].append(mark)
             changed = True
         if seconds is not None:
-            previous = (depths.get(channel) or {}).get("seconds")
+            previous = _measurement(depths.get(channel))
             selected = rewind_seconds(state, provider, entry, system)
             # Ignore segment-length jitter, but never ignore a change in availability.
             if any(n is None or bool(n) != bool(seconds) or abs(n - seconds) >= 10 for n in (previous, selected)):
                 depths[channel] = {"at": time.time(), "seconds": seconds}
                 # Conservative across channels, but a refilled playlist replaces its own earlier low.
-                estimates = [value["seconds"] for key, value in depths.items()
-                             if key.startswith(source + " ") and isinstance(value, dict) and value.get("seconds")]
+                estimates = [depth for key, value in depths.items()
+                             if key.startswith(source + " ") and (depth := _measurement(value))]
                 if estimates:
                     depths[source] = min(estimates)
                 else:
@@ -1134,6 +1150,7 @@ def _manifest_paired(provider, url, deadline, fields):
         if verror:
             # A session key on the master still proves pairing even when the optional depth is unknown.
             if types and text.lstrip().startswith("#EXTM3U"):
+                fields["rewind_retry_at"] = time.time() + 3600
                 return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
@@ -1151,8 +1168,16 @@ def has_fairplay(entry):
     return bool(entry.get("server_certificate") or entry.get("server_certificate_url"))
 
 
+def history_retry_due(entry, now=None):
+    """A failed optional variant should not wait for the full license capture TTL."""
+    retry = _stamp(entry.get("rewind_retry_at"))
+    return bool(retry and retry <= (time.time() if now is None else now))
+
+
 def widevine_known(entry, now=None):
     """Whether what FC said about the Widevine stream beside this entry's FairPlay one still counts."""
+    if history_retry_due(entry.get("widevine") or {}, now):
+        return False
     at = entry.get("widevine_at")
     lasts = WIDEVINE_FOR if entry.get("widevine") else NO_WIDEVINE_FOR
     return isinstance(at, (int, float)) and 0 <= (time.time() if now is None else now) - at < lasts
@@ -1298,7 +1323,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                     # fresh preview's own fields winning where it carries them.
                     for key in ("preview_url", "license_url", "license_type", "license_headers",
                                 "custom_headers", "drm_unfetchable", "manifest_kind", "manifest_own",
-                                "unwrapper_params", "rewind_seconds", "rewind_at") + _FAIRPLAY_TEXT:
+                                "unwrapper_params", "rewind_seconds", "rewind_at", "rewind_retry_at") + _FAIRPLAY_TEXT:
                         if key in fresh:
                             entry[key] = fresh[key]
                         elif key in prior:

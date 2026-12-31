@@ -32,8 +32,8 @@ class IndexTest(unittest.TestCase):
         index._logged.clear()
         self.now = 1796587200
 
-    def write(self, source, programs, now=None, channel="c1"):
-        w = index.Writer(source, now=now or self.now)
+    def write(self, source, programs, now=None, channel="c1", origin=""):
+        w = index.Writer(source, now=now or self.now, origin=origin)
         w.channel(channel, {"name": "Chan"})
         for p in programs:
             w.program(channel, *p)
@@ -75,34 +75,44 @@ class IndexTest(unittest.TestCase):
 
     def test_refresh_preserves_only_missing_completed_history_of_the_same_feed(self):
         n = self.now
-        def refresh(origin, programs):
-            with index.Writer("xmltv-a", now=n, origin=origin) as writer:
-                for args in programs:
-                    writer.program("c1", *args)
-                writer.commit()
-            with index.Reader("xmltv-a") as reader:
-                return [p.title for p in reader.programs(["c1"], n-86400, n+100)["c1"]]
-
-        refresh("a", [(n-300, n-200, "Keep"), (n-200, n-100, "Old"), (n-100, n+10, "Live")])
-        updated = [(n-210, n-100, "Correction"), (n-100, n+10, "Now")]
-        self.assertEqual(refresh("a", updated), ["Correction", "Now"])
-        self.assertEqual(refresh("a", [(n-100, n+100, "New")]), ["Correction", "New"])
-        self.assertEqual(refresh("b", [(n, n+100, "Different")]), ["Different"])
+        old = [(n-500, n-400, "Keep", "Sub", "Desc", "http://img/x.png", "EP0102", "S1", ("A", "B")),
+               (n-400, n-300, "Inferred", "", "", "", "", "", (), False),
+               (n-300, n-100, "Old"), (n-100, n+10, "Live")]
+        self.write("xmltv-a", old, origin="a")
+        with index.Reader("xmltv-a") as reader:
+            kept = reader.programs(["c1"], n-index.KEEP_BEFORE, n-300)["c1"]
+        self.assertEqual(len(kept), 2)
+        self.write("xmltv-a", [(n-210, n-100, "Correction"), (n-100, n+10, "Now")], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            rows = reader.programs(["c1"], n-index.KEEP_BEFORE, n+100)["c1"]
+            self.assertEqual(rows[:2], kept)
+            self.assertEqual([reader.has_explicit_stop(p) for p in rows[:2]], [True, False])
+            self.assertEqual([p.title for p in rows[2:]], ["Correction", "Now"])
+        self.assertEqual(self.write("xmltv-a", [(n, n+100, "Different")], origin="b"), 1)
+        self.assertEqual(self.write("xmltv-a", [(n+200, n+300, "Other")], now=n+200, channel="c2", origin="b"), 1)
 
     def test_provider_history_with_a_rotated_xtream_line(self):
-        n = int(time.time())
+        n = self.now
+
+        def stamp(ts):
+            return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
+
         for offset, start in ((0, n-100), (5*3600, n+100)):
-            with mock.patch("app.guide.index.time.time", return_value=n+offset):
+            with mock.patch.object(index, "time", wraps=time) as clock:
+                clock.time.return_value = n + offset
                 sink = index.provider_sink("rotation", f"http://tv.test/xmltv.php?line={offset}", {"id": "rotation"})
                 self.assertIsNotNone(sink)
-                sink._writer.program("c", start, start+200, "Listing")
+                sink.element(ET.Element("channel", id="c"))
+                elem = ET.Element("programme", channel="c", start=stamp(start), stop=stamp(start+200))
+                ET.SubElement(elem, "title").text = "Listing"
+                sink.element(elem)
                 sink.commit()
         with index.Reader("xmltv-rotation") as reader:
             self.assertEqual([p.start for p in reader.programs(["c"], n-200, n+300)["c"]], [n-100, n+100])
 
     def test_window_kept(self):
         n = self.now
-        history, d14 = 86400, 14 * 86400
+        history, d14 = index.KEEP_BEFORE, index.KEEP_AHEAD
         self.write("dvr", [
             (n - history - 100, n - history - 1, "gone-old"),
             (n - history - 100, n - history + 1, "kept-old"),

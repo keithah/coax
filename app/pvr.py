@@ -359,6 +359,15 @@ def _elem_episode(elem):
     return (0, 0)
 
 
+def epg_window(start, end, now):
+    """Keep the full guide history without shortening the three days ahead."""
+    from app.guide.index import KEEP_BEFORE
+    first = now - KEEP_BEFORE if start is None else int(start)
+    default_end = (now if start is None else first) + 3 * 86400
+    last = default_end if end is None else int(end)
+    return first, last
+
+
 def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entries, now):
     """EPG records for the game channels among `game_uids`, from xmltv.game_entries elements.
 
@@ -367,14 +376,13 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     elements here or game channels never have guide data. Only uids numbered() lists (and the
     only_uid filter, when set) appear; programmes are kept when they overlap [start, end).
     The server handler passes the window it parsed (h_client_epg's start/end); an omitted bound
-    defaults like the handler's: now-3h to three days on.
+    uses the same defaults as the handler.
     """
     wanted = [u for u in game_uids if only_uid is None or u == only_uid]
     if not wanted:
         return []
     anchor = int(now) if now is not None else int(time.time())
-    win_start = anchor - 3 * 3600 if start is None else int(start)
-    win_end = win_start + 3 * 86400 if end is None else int(end)
+    win_start, win_end = epg_window(start, end, anchor)
     fn = game_entries
     if fn is None:
         try:

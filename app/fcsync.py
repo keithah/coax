@@ -81,6 +81,8 @@ def _captured(entry, now=None):
     is not known (from before both were kept, or FC did not answer) is uncaptured too."""
     if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
         return False
+    if fastchannels.history_retry_due(entry, now):
+        return False
     if fastchannels.has_fairplay(entry) and not fastchannels.widevine_known(entry, now):
         return False
     stamp = entry.get("captured_at")

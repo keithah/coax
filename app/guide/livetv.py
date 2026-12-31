@@ -36,7 +36,7 @@ from app.guide import index, match, output, xmltv
 
 log = logging.getLogger("coax.guide.livetv")
 
-RENDERER_VERSION = 1
+RENDERER_VERSION = 2
 HORIZON_SECONDS = 3 * 86400
 
 # ---------------------------------------------------------------------------
@@ -518,7 +518,7 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
                   lineup_id, exc_info=True)
 
     # Determine the browser window.
-    window_start = now - 3 * 3600
+    window_start = now - index.KEEP_BEFORE
     window_stop = now + HORIZON_SECONDS
 
     # Fetch programmes from browser, from THIS render's config snapshot (membership,

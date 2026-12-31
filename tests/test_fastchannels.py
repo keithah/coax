@@ -1106,18 +1106,70 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual([r["query"] for r in self.previews()], [{"detect": "0", "fairplay": "1"}, {"detect": "0"}])
         self.assertEqual([r for r in self.fake.requests if r["key"] == "/play/bridge/x.ts"], [])   # never starts a play
 
-    def test_variant_failure_preserves_widevine_history_beside_fairplay(self):
+    def serve_history(self, status=200, finished=False):
         master = self.WV_M3U8.split("#EXTINF")[0].replace("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")
-        for status in (200, 503):
-            self.serve_both()
-            self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
-            media = "#EXTM3U\n" + "#EXTINF:6,\nsegment.ts\n" * 120
-            self.fake.set("/preview/drm/v.m3u8", (status, {}, media.encode() if status == 200 else b""))
-            with patch("app.providers.net.sleep"):
-                got = fastchannels.resolve(self.provider, "2709")
-            self.assertEqual(got["widevine"].get("rewind_seconds"), 720)
-            self.assertEqual(got.get("rewind_seconds"), 0)
-            self.age_widevine()
+        self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
+        media = "#EXTM3U\n" + "#EXTINF:6,\nsegment.ts\n" * 120
+        if finished:
+            media += "#EXT-X-ENDLIST\n"
+        self.fake.set("/preview/drm/v.m3u8", (status, {}, media.encode() if status == 200 else b""))
+
+    def test_variant_failure_preserves_widevine_history_beside_fairplay(self):
+        self.serve_both()
+        self.serve_history()
+        initial = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(initial["widevine"]["rewind_seconds"], 720)
+        self.age_widevine()
+        self.serve_both()
+        self.serve_history(503)
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["widevine"]["rewind_seconds"], 720)
+        self.assertEqual(got["rewind_seconds"], 0)
+        self.assertTrue(fastchannels.widevine_known(got))
+        self.assertFalse(fastchannels.widevine_known(got, now=time.time()+3601))
+
+    def test_history_requires_the_same_preview_and_system_and_no_new_measurement(self):
+        prior = dict(preview_url="/old", license_type="widevine", rewind_seconds=720)
+        for change in (dict(preview_url="/new"), dict(license_type="fairplay"), dict(rewind_seconds=0)):
+            fresh = dict(preview_url="/old", license_type="widevine")
+            fresh.update(change)
+            expected = fresh.copy()
+            fastchannels._keep_history(fresh, prior, 123)
+            self.assertEqual(fresh, expected)
+
+    def test_static_dash_and_short_early_start(self):
+        fields = {}
+        fastchannels._preview_history(fields, '<MPD type="static" timeShiftBufferDepth="PT4H"/>', "dash")
+        self.assertEqual(fields["rewind_seconds"], 0)
+        fastchannels._preview_history(fields, "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n#EXTINF:60,\nx.ts", "hls")
+        self.assertEqual(fields["rewind_seconds"], 60)
+
+    def test_source_estimate_tracks_recovery_and_ignores_jitter(self):
+        for name, seconds, estimate in (("x", 1200, 1200), ("x", 1203, 1200), ("y", 800, 800),
+                                        ("y", 1500, 1200), ("x", 0, 1500), ("y", 0, None)):
+            fastchannels.mark_rewind(self.provider, {"xmltv_id": "src."+name}, seconds)
+            state = fastchannels.load_state("p9")
+            self.assertEqual(fastchannels.rewind_seconds(state, self.provider, {"xmltv_id": "src.z"}, "fairplay"),
+                             estimate)
+
+    def test_bad_cache_rows_never_override_or_poison_a_measurement(self):
+        entry = {"xmltv_id": "src.x"}
+        source = "fairplay " + fastchannels.rewind_mark(self.provider, entry)
+        state = fastchannels.load_state("p9")
+        depths = state["rewind_seconds"]
+        for invalid in (-1, True, 86401, "900", None, {}):
+            depths[source] = invalid
+            depths[source+" src.x"] = {"at": 100, "seconds": invalid}
+            self.assertIsNone(fastchannels.rewind_seconds(state, self.provider, entry, "fairplay"))
+            fastchannels.mark_rewind(self.provider, entry, invalid if invalid is not None else -1)
+            self.assertFalse(fastchannels.load_state("p9")["rewind"])
+        for row in ({"seconds": 600}, {"at": "bad", "seconds": 700}, {"at": 1}, "bad"):
+            depths[source+" src.x"] = row
+            self.assertIsNone(fastchannels.rewind_seconds(state, self.provider, entry, "fairplay"))
+        depths[source+" src.y"] = {"at": 100, "seconds": "bad"}
+        fastchannels.save_state("p9", state)
+        fastchannels.mark_rewind(self.provider, entry, 900)
+        self.assertEqual(fastchannels.load_state("p9")["rewind_seconds"][source], 900)
 
     def test_no_widevine_beside_fairplay_is_remembered(self):
         for body in (self.FP_M3U8, "#EXTM3U\n#EXTINF:6,\n/seg/x.ts\n"):
@@ -1203,25 +1255,30 @@ class ResolveTests(unittest.TestCase):
 
     def test_session_key_still_reads_history_and_finished_playlist_overrides_source(self):
         self.serve_preview()
-        master = self.WV_M3U8.split("#EXTINF")[0].replace("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")
-        self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
-        media = "#EXTM3U\n" + "#EXTINF:6,\nsegment.ts\n" * 120
-        self.fake.set("/preview/drm/v.m3u8", (200, {}, media.encode()))
+        self.serve_history()
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got.get("rewind_seconds"), 720)
+        self.fake.requests.clear()
+        tuned = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic()+3)
+        self.assertEqual(tuned["rewind_seconds"], 720)
+        self.assertFalse(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
         for status in (404, 503):
-            self.fake.set("/preview/drm/v.m3u8", (status, {}, b""))
-            with patch("app.providers.net.sleep"):
-                got = fastchannels.resolve(self.provider, "2709")
+            self.serve_history(status)
+            got = fastchannels.resolve(self.provider, "2709")
             self.assertEqual(got.get("rewind_seconds"), 720)
             self.assertTrue(got["license_url"])
-        fastchannels.mark_rewind(self.provider, got, 3600, "widevine")
-        fastchannels.mark_rewind(self.provider, got, 1800, "fairplay")
-        self.fake.set("/preview/drm/v.m3u8", (200, {}, (media + "#EXT-X-ENDLIST\n").encode()))
+            self.assertTrue(fastchannels.history_retry_due(got, time.time()+3601))
+        other = {"xmltv_id": got["xmltv_id"].partition(".")[0] + ".other"}
+        fastchannels.mark_rewind(self.provider, other, 3600, "widevine")
+        fastchannels.mark_rewind(self.provider, other, 1800, "fairplay")
+        self.serve_history(finished=True)
         got = fastchannels.resolve(self.provider, "2709")
         state = fastchannels.load_state("p9")
+        self.assertNotIn("rewind_retry_at", got)
         self.assertEqual(fastchannels.rewind_seconds(state, self.provider, got, "widevine"), 0)
-        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, dict(got, widevine={}, rewind_seconds=None), "fairplay"), 1800)
+        unplayed = {"xmltv_id": other["xmltv_id"] + "2"}
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, unplayed, "widevine"), 3600)
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, unplayed, "fairplay"), 1800)
 
     def test_resolve_follows_an_hls_master_to_its_first_variant(self):
         self.serve_preview()
@@ -1260,7 +1317,8 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(got.get("rewind_seconds"), 720)
         self.assertEqual(len([r for r in self.fake.requests if r["key"] == "/preview/drm/x.m3u8"]), 1)
         self.serve_preview(preview_url="/preview/drm/x.mpd")
-        self.fake.set("/preview/drm/x.mpd", (200, {}, b'<MPD type="dynamic" timeShiftBufferDepth="PT4H">'
+        self.fake.set("/preview/drm/x.mpd", (200, {}, b'<?xml version="1.0" encoding="UTF-8"?>'
+                                                     b'<MPD type="dynamic" timeShiftBufferDepth="PT4H">'
                                                      b'<ContentProtection schemeIdUri="widevine"/></MPD>'))
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got, "widevine"), 14400)

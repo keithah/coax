@@ -248,6 +248,7 @@ class ReadTest(GuideCase):
         for device in (MAIN, TUNER):
             windows = [{k: int(v[0]) for k, v in urllib.parse.parse_qs(p.split("?")[1]).items()}
                        for p in self.dvr.guide_paths(device)]
+            self.assertEqual(len(windows), 15)
             self.assertEqual(windows[0]["time"], NOW - DAY)
             self.assertEqual(windows[-1]["time"] + windows[-1]["duration"], NOW + 14 * DAY)
             self.assertLessEqual(max(w["duration"] for w in windows), DAY)
