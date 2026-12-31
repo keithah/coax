@@ -33,6 +33,7 @@ class Pictures:
         self.recent = {}
         self.targets = {}
         self.next_check = 0
+        self.join_until = 0
         self.pending = None
 
     def remove(self, viewer):
@@ -121,7 +122,9 @@ class Pictures:
                 self.pending = now, lead
                 return
         self.pending = None
-        margin = 0.20 if any(0.020 < d < 0.18 for d in lead.values()) else 0
+        # During handoff players check the end of the slowdown more often.
+        allowance = 0.12 if now < self.join_until else 0.20
+        margin = allowance if any(0.020 < d < 0.18 for d in lead.values()) else 0
         targets = {}
         for v, seconds in lead.items():
             stamp, position, _ = self.samples[v]

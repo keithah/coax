@@ -255,6 +255,7 @@ class Share:
                 return False
             viewer.at, viewer.tables = plan[1:3]
             viewer.join_clock = True
+            self._pictures.join_until = time.monotonic() + 10
             return True
 
     def remove(self, viewer):
@@ -328,6 +329,10 @@ class Share:
                 if data:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
+
+    def joining(self):
+        with self.cond:
+            return time.monotonic() < self._pictures.join_until
 
     def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""

@@ -3198,8 +3198,8 @@ class Handler(BaseHTTPRequestHandler):
                 frames = lazy("app.bridgeclock").report(header) if header is not None else None
             except ValueError:
                 raise bad_request("invalid frame timing")
-            pts = self.app.hub.bridge_time(found[0]["id"], viewer, position, header is not None, frames)
-            return {"bridge": "direct", "pts": pts}
+            pts, joining = self.app.hub.bridge_time(found[0]["id"], viewer, position, header is not None, frames)
+            return {"bridge": "direct", "pts": pts, "joining": joining}
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:

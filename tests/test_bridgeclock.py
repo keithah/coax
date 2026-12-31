@@ -71,6 +71,15 @@ class PictureTests(unittest.TestCase):
         self.report("late", 107, 0.046, now=17, edge=109)
         self.assertEqual(set(self.clock.targets), {"first", "late"})
 
+    def test_handoff_shortens_only_confirmed_group_corrections(self):
+        self.clock.join_until = 20
+        self.report("first", 100)
+        self.report("late", 100, 0.050)
+        self.assertFalse(self.clock.targets)
+        self.report("first", 100.25, now=10.25)
+        self.assertAlmostEqual(self.report("late", 100.25, 0.050, now=10.25), 100.13)
+        self.assertAlmostEqual(self.clock.target("first", None, 10.5, 102, 1000, 12), 100.33)
+
     def test_transient_request_jitter_does_not_slow_the_group(self):
         self.report("first", 100)
         self.report("late", 100, 0.038)

@@ -698,6 +698,9 @@ class AdsTests(RelayCase):
             now.return_value = 10.6
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
+            self.assertTrue(stream.joining())
+            now.return_value = 20
+            self.assertFalse(stream.joining())
 
     def test_long_gops_can_prove_four_seconds_without_a_countdown(self):
         mark = adbreaks.admarks._sei("one", None)

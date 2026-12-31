@@ -831,6 +831,9 @@ paths:
                 required: [bridge]
                 properties:
                   bridge: {type: string, enum: [direct, start, warming, ready]}
+                  joining:
+                    type: boolean
+                    description: For ten seconds after a handoff, sample the clock every 250 ms once pictures are available. Otherwise use the normal two-second interval.
                   pts:
                     type: [number, "null"]
                     description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.

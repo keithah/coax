@@ -1642,7 +1642,10 @@ class StatusTests(RelayCase):
         share = hub._sessions[0].share
         with mock.patch.object(share, "bridge_time", return_value=10), mock.patch.object(share.live[0], "engine"):
             self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])
-            self.assertEqual(self.ask("GET", clock, self.token)[1]["pts"], 10)
+            reply = self.ask("GET", clock, self.token)[1]
+            self.assertEqual(reply["pts"], 10)
+            self.assertTrue(reply["joining"])
+            self.assertFalse(self.ask("GET", clock, self.other)[1]["joining"])
 
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()
