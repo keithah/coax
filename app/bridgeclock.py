@@ -1,0 +1,90 @@
+"""Match recent clear pictures when local players have closed different timestamp gaps."""
+
+import math
+import statistics
+
+
+def report(header):
+    """Current transport position and ages in ms. No picture bytes or device clocks."""
+    if header == "wait":
+        return None
+    if len(header) > 1500:
+        raise ValueError
+    value, *pairs = header.split(",")
+    position = float(value)
+    if not math.isfinite(position) or not 5 <= len(pairs) <= 96:
+        raise ValueError
+    samples = {}
+    for pair in pairs:
+        key, _, age = pair.partition(".")
+        checksum, ms = int(key, 16), int(age)
+        if not 0 <= ms <= 4000 or not 0 <= checksum <= 0xffffffff:
+            raise ValueError
+        # A frozen frame, logo or repeated picture has no unambiguous presentation time.
+        samples[checksum] = ms / 1000 if checksum not in samples else None
+    return position, {k: v for k, v in samples.items() if v is not None}
+
+
+class Pictures:
+    """One share, under its condition lock. A target is private to a player's local time axis."""
+
+    def __init__(self):
+        self.samples = {}
+        self.targets = {}
+        self.next_check = 0
+
+    def remove(self, viewer):
+        self.samples.pop(viewer, None)
+        self.targets.pop(viewer, None)
+
+    def target(self, viewer, sample, now, edge, wrap, history):
+        self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
+        self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
+        if sample is not None:
+            position, ages = sample
+            if (edge - position) % wrap > history:
+                self.remove(viewer)
+                return None
+            self.samples[viewer] = now, position, {k: now - age for k, age in ages.items()}
+            if now >= self.next_check and len(self.samples) > 1:
+                self._align(viewer, now, edge, wrap, history)
+        else:
+            self.samples.pop(viewer, None)
+        if viewer in self.targets:
+            origin, _ = self.targets[viewer]
+            return (origin + now) % wrap
+        return sample[0] % wrap if sample is not None else None
+
+    def _align(self, viewer, now, edge, wrap, history):
+        reference = self.samples[viewer][2]
+        delays = {viewer: 0.0}
+        for peer, (_, _, frames) in self.samples.items():
+            if peer == viewer:
+                continue
+            offsets = [frames[k] - reference[k] for k in reference.keys() & frames.keys()]
+            if len(offsets) < 5:
+                return
+            delay = statistics.median(offsets)
+            # Wait out a rebuffer or speed change crossing the sample window.
+            if sum(abs(x - delay) < 0.012 for x in offsets) < 0.8 * len(offsets):
+                return
+            delays[peer] = delay
+        spread = max(delays.values()) - min(delays.values())
+        if not 0.024 < spread <= 3:
+            return
+        # Small leads are shorter than the two rate transitions on some TVs.
+        # Give every player room to slow, finishing together without a seek.
+        lead = {v: max(delays.values()) - d for v, d in delays.items()}
+        margin = 0.20 if any(0.020 < d < 0.18 for d in lead.values()) else 0
+        targets = {}
+        for v, seconds in lead.items():
+            stamp, position, _ = self.samples[v]
+            adjustment = seconds + margin
+            origin = position - stamp - adjustment
+            if (edge - (origin + now)) % wrap > history:
+                return
+            if adjustment > 0.020:
+                targets[v] = origin, now + 5 + min(0.5, adjustment) / 0.04 + max(0, adjustment - 0.5) / 0.1
+        self.targets = targets
+        self.samples.clear()
+        self.next_check = max(end for _, end in targets.values())

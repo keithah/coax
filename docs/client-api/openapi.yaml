@@ -788,6 +788,18 @@ paths:
         at the request midpoint. Missing or null pts means keep playing without correction.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - name: X-Coax-Frames
+          in: header
+          description: |
+            Optional for clock=1 on a clear shared bridge. While playing at normal speed,
+            send transport seconds followed by 5 to 96 comma-separated checksum.age pairs.
+            The checksum is hexadecimal 32-bit FNV-1a over 16 by 10 luma samples in row
+            order at floor(width * x / 17), floor(height * y / 11), counting from one.
+            Keep even checksums. Age is milliseconds before the current item time (0–4000).
+            Send wait during rate adjustment. Omit position when using this header.
+            The live share compares recent samples in memory. It can return a different
+            pts for each device when their player timelines disagree after an ad splice.
+          schema: {type: string, maxLength: 1500}
         - name: position
           in: query
           description: |

@@ -12,7 +12,7 @@ import logging
 import threading
 import time
 
-from app import adbreaks
+from app import adbreaks, bridgeclock
 from app.engine import quality
 
 log = logging.getLogger("coax.hub")
@@ -107,6 +107,7 @@ class Share:
         self._ad_offset = self._ad_skip = 0
         self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered)
         self._marked = False
+        self._pictures = bridgeclock.Pictures()
         self._sync = None  # (monotonic seconds, target MPEG-TS seconds) for this feed
         self._feed = None
         self._feed_start = 0
@@ -253,6 +254,7 @@ class Share:
             if viewer not in self.viewers:
                 return False
             self.viewers.remove(viewer)
+            self._pictures.remove(viewer)
             last = not self.live
             self.ended = self.ended or last
             self.cond.notify_all()
@@ -317,7 +319,7 @@ class Share:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
 
-    def bridge_time(self, position=None):
+    def bridge_time(self, position=None, *, viewer=None, frames=None):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic()
@@ -328,6 +330,10 @@ class Share:
                     return None
                 edge = quality.last_time(chunk, -offset % 188)
                 if edge is not None:
+                    if viewer is not None:
+                        if viewer not in self.live or viewer.engine is not None:
+                            return None
+                        return self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
                     # Follow the slowest playing viewer within the live window. A
                     # late join or rebuffer must not force that viewer to seek.
                     pts = (edge - START - 1) % quality.WR
@@ -359,6 +365,7 @@ class Share:
             self._marked = False
             self._handoffs.clear()
             self._sync = None
+            self._pictures = bridgeclock.Pictures()
         self.chunks.append((self.end, now, chunk))
         self.end += len(chunk)
         old = now - HISTORY

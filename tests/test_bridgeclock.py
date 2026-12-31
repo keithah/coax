@@ -1,0 +1,49 @@
+"""Picture timing is relative to the viewer's own transport clock."""
+import unittest
+
+from app import bridgeclock
+
+
+class PictureTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = bridgeclock.Pictures()
+
+    def report(self, name, position, delay=0, now=10, edge=102):
+        # The same six pictures are shown at different times. The two clients
+        # can have different origins even for exactly the same pictures.
+        frames = {i: now - (9 - i / 10 + delay) for i in range(6)}
+        return self.clock.target(name, (position, frames), now, edge, 1000, 12)
+
+    def test_equal_clocks_different_pictures(self):
+        self.assertEqual(self.report("first", 100), 100)
+        self.assertEqual(self.report("late", 101, 0.455, now=11), 101)
+        self.assertAlmostEqual(self.clock.target("first", None, 12, 104, 1000, 12), 101.545)
+        self.clock.remove("first")
+        self.assertIsNone(self.clock.target("first", None, 12, 104, 1000, 12))
+
+    def test_different_clocks_same_pictures(self):
+        self.report("first", 100)
+        self.assertEqual(self.report("second", 99, 0.014), 99)
+        self.assertEqual(self.clock.targets, {})
+
+    def test_small_lead_budgets_for_rate_changes_on_both(self):
+        self.report("first", 100)
+        self.assertAlmostEqual(self.report("late", 100, 0.046), 99.8)
+        self.assertAlmostEqual(self.clock.target("first", None, 11, 103, 1000, 12), 100.754)
+        self.assertIsNone(self.clock.target("first", None, 80, 172, 1000, 12))
+
+    def test_expired_out_of_window_and_conflicting_samples(self):
+        self.report("first", 100)
+        self.report("second", 100, 0.4, now=14)
+        self.assertIsNone(self.report("outside", 70, now=14))
+        self.clock.target("third", (100, {i: i / 5 for i in range(6)}), 14, 102, 1000, 12)
+        self.assertEqual(self.clock.targets, {})
+
+    def test_header_is_bounded_and_repeated_frames_are_ignored(self):
+        self.assertIsNone(bridgeclock.report("wait"))
+        position, ages = bridgeclock.report("4.5,a.20,b.40,a.60,c.100,d.120")
+        self.assertEqual((position, ages), (4.5, {11: 0.04, 12: 0.1, 13: 0.12}))
+        for bad in ("", "4," + "0.1," * 500, "nan,a.20,b.40,a.60,c.100,d.120",
+                    "1,a.20,b.40,c.60,d.70,e.4001", "1,a.1,b.1,c.1,d.1,g.1"):
+            with self.assertRaises(ValueError):
+                bridgeclock.report(bad)

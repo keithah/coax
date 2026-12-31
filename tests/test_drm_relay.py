@@ -1626,6 +1626,12 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
             self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
             sample.assert_called_once_with(12.5)
+            self.assertEqual(self.ask("GET", clock, self.other, **{"X-Coax-Frames": "bad"})[0], 400)
+            header = {"X-Coax-Frames": "12.5,a.120,b.96,c.72,d.48,e.24"}
+            self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
+            self.assertEqual(self.ask("GET", clock, self.other, **header)[1]["pts"], 123.25)
+            self.assertEqual(sample.call_args.kwargs["frames"][1][10], 0.120)
+            self.assertIs(sample.call_args.kwargs["viewer"], hub._sessions[0].share.live[0])
             self.assertEqual(self.ask("GET", clock, self.other)[1]["pts"], 123.25)
             self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
