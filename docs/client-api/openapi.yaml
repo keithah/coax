@@ -1609,7 +1609,7 @@ components:
           minimum: 1
           maximum: 86400
           description: |
-            Shared estimate when every playback choice agrees. Otherwise use the chosen stream’s drm.rewind_seconds. Learned from a live
+            Shared estimate when every playback choice agrees. Otherwise use the chosen stream’s drm.rewind_seconds, with no history for a clear stream. Learned from a live
             playlist or DASH manifest during channel refresh or playback. A channel without its own measurement uses its source's
             estimate. Absent when unknown. The player's current seekable range determines what can play.
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
@@ -1683,13 +1683,13 @@ components:
               type: integer
               minimum: 1
               maximum: 86400
-              description: Estimated history in seconds for this stream. Absent when short or unknown. Clamp playback to the actual seekable range.
+              description: Estimated history in seconds for this stream. Absent when unknown or under ten minutes unless the playlist starts in the past. Clamp playback to the actual seekable range.
             rewind:
               type: boolean
               description: |
                 FairPlay only. True once coax knows this source keeps history before live to go back through; absent
                 otherwise. coax learns it from a play (the live playlist starts in the past, or holds 10 minutes or more), so a
-                source nobody has played yet is without it. Omitted on a channel measured to have a short window.
+                source nobody has played yet is without it. Omitted on a channel measured to have a short window unless it starts in the past.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

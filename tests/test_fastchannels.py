@@ -1196,6 +1196,12 @@ class ResolveTests(unittest.TestCase):
         self.fake.set("/preview/drm/v.m3u8", (200, {}, media.encode()))
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got.get("rewind_seconds"), 720)
+        for status in (404, 503):
+            self.fake.set("/preview/drm/v.m3u8", (status, {}, b""))
+            with patch("app.providers.net.sleep"):
+                got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual(got.get("rewind_seconds"), 720)
+            self.assertTrue(got["license_url"])
         fastchannels.mark_rewind(self.provider, got, 3600, "widevine")
         fastchannels.mark_rewind(self.provider, got, 1800, "fairplay")
         self.fake.set("/preview/drm/v.m3u8", (200, {}, (media + "#EXT-X-ENDLIST\n").encode()))

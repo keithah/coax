@@ -310,7 +310,7 @@ class Writer:
             raise
 
     def _history(self):
-        """Keep completed airings missing from the start of a refreshed feed, only on returning channels."""
+        """Keep past and current airings missing from the start of a refreshed feed, only on returning channels."""
         if not self._origin or self.source == "events":
             return
         old = open_reader(self.source)
@@ -322,7 +322,7 @@ class Writer:
             starts = dict(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
             cutoff = int(self.now) - KEEP_BEFORE
             # An older or damaged index must never prevent a fresh download replacing it.
-            for row in old.completed(cutoff, int(self.now)):
+            for row in old.history(cutoff, int(self.now)):
                 channel, start, stop = row[:3]
                 if stop <= starts.get(channel, cutoff):
                     self.program(channel, start, stop, *row[3:9], genres=row[9].splitlines(), explicit=row[10])
@@ -462,11 +462,11 @@ class Reader:
         """The channels with a program that has not ended."""
         return {row[0] for row in self._db.execute("SELECT channel FROM ends WHERE stop > ?", (self._now(),))}
 
-    def completed(self, cutoff, now):
+    def history(self, cutoff, now):
         """Stream rows for the next index, preserving whether the end time was inferred."""
         try:
             yield from self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
-                                        " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
+                                        " WHERE p.stop > ? AND p.start <= ?", (cutoff, now))
         except sqlite3.Error:
             log.warning("prior guide history unavailable for %s", self.source)
 
@@ -859,8 +859,7 @@ def provider_sink(provider_id, url, provider=None, others=()):
 
 def built_from(source, url, provider):
     """Whether the index in place was built from url (the provider's or standalone source's, as the refresh hands it to
-    provider_sink), None when not known: what was indexed is remembered in this process only, never on disk (a URL can
-    hold a login)."""
+    provider_sink), None when not known: the URL stays in memory only. The index stores a digest to match history."""
     with _lock:
         last = _last_url.get(source)
     return None if last is None else _guide_of(url, provider) == last

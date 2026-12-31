@@ -89,6 +89,17 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(refresh("a", [(n-100, n+100, "New")]), ["Correction", "New"])
         self.assertEqual(refresh("b", [(n, n+100, "Different")]), ["Different"])
 
+    def test_provider_history_with_a_rotated_xtream_line(self):
+        n = int(time.time())
+        for offset, start in ((0, n-100), (5*3600, n+100)):
+            with mock.patch("app.guide.index.time.time", return_value=n+offset):
+                sink = index.provider_sink("rotation", f"http://tv.test/xmltv.php?line={offset}", {"id": "rotation"})
+                self.assertIsNotNone(sink)
+                sink._writer.program("c", start, start+200, "Listing")
+                sink.commit()
+        with index.Reader("xmltv-rotation") as reader:
+            self.assertEqual([p.start for p in reader.programs(["c"], n-200, n+300)["c"]], [n-100, n+100])
+
     def test_window_kept(self):
         n = self.now
         history, d14 = 86400, 14 * 86400
