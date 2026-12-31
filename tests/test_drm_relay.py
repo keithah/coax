@@ -1621,7 +1621,11 @@ class StatusTests(RelayCase):
         self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])  # no tune, leaves plan intact
         tune(self.other)
         self.assertTrue(wait_for(lambda: hub._takes(hub._sessions[0])))
-        with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25):
+        for bad in ("nan", "inf", "bad"):
+            self.assertEqual(self.ask("GET", clock + "&position=" + bad, self.other)[0], 400)
+        with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
+            self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
+            sample.assert_called_once_with(12.5)
             self.assertEqual(self.ask("GET", clock, self.other)[1]["pts"], 123.25)
             self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):

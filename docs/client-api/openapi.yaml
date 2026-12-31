@@ -790,7 +790,12 @@ paths:
         - {$ref: "#/components/parameters/Uid"}
         - name: position
           in: query
-          description: Optional current transport seconds of a lagging player at normal speed. Omit when paused or time-shifted.
+          description: |
+            Optional current transport seconds. Send only if a previous sample projected to
+            the local presentation instant places the player over 25 ms behind at normal speed.
+            Never send periodically when aligned, paused, slowed or time-shifted. A report
+            can delay the target within the live window. The delay persists for the tune
+            so remaining viewers do not have to skip or accelerate after someone leaves.
           schema: {type: number}
         - name: clock
           in: query

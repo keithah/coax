@@ -759,6 +759,11 @@ class AdsTests(RelayCase):
         ads.sent("tv", 4, {}, MPD)
         self.assertEqual(ads.handoff("tv", 4, NOON), (True, None))
 
+    def test_zero_duration_cue_does_not_mark_a_channel(self):
+        for value in ("0", "0.0", 'DURATION="00:00:00"'):
+            self.assertFalse(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:" + value]))
+        self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT"]))
+
     def test_unmarked_channel_keeps_the_normal_join(self):
         self.media = playlist(12)
         self.playing_bridge(tables() + picture(50))

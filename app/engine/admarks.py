@@ -117,6 +117,12 @@ def binary_cue(name, value):
         return None
 
 
+def cue_duration(value):
+    """Seconds, None for an open cue, zero for an explicit non-break."""
+    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
+    return (_number(found[1]) or 0.0) if found else None
+
+
 def _is_ad(text):
     """Whether the SCTE35-OUT of a date range can be an ad's: not when it is a whole message that says something else."""
     try:
@@ -269,9 +275,8 @@ class Marks:
                     if self.lost and not left:
                         continue
                 else:
-                    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
-                    left = _number(found[1]) if found else None
-                    if found and not left:        # it says there is none
+                    left = cue_duration(value)
+                    if left == 0:        # it says there is none
                         continue
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":

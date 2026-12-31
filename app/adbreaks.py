@@ -57,6 +57,8 @@ def _playlist_cues(lines):
         if not line.startswith("#"):
             continue
         tag, _, value = line.partition(":")
+        if tag == "#EXT-X-CUE-OUT" and admarks.cue_duration(value) == 0:
+            continue
         if tag in ("#EXT-X-CUE-IN", "#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
             return True
         if tag == "#EXT-X-DATERANGE":
