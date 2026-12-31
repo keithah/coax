@@ -232,7 +232,8 @@ def reconcile(provider, cfg, gen=None, current=None):
                 if fc_id not in bridged_attempt:
                     continue
             try:
-                fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
+                # FC's play address can move. Keep asking, but reuse a recent optional history measurement.
+                fastchannels.resolve(provider, fc_id, gen=gen, sync_entry=resolved_before.get(fc_id))
             except ProviderError as exc:
                 errors.append("%s: %s" % (by_id[fc_id].get("name") or fc_id, exc))
     except ProviderError as exc:

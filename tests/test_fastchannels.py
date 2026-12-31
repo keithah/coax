@@ -1133,12 +1133,16 @@ class ResolveTests(unittest.TestCase):
         self.assertFalse(fastchannels.widevine_known(got, now=time.time()+3601))
 
     def test_history_requires_the_same_preview_and_system_and_no_new_measurement(self):
+        captured = time.time()
         prior = dict(preview_url="/old", license_type="widevine", rewind_seconds=720)
+        matching = dict(preview_url="/old", license_type="widevine")
+        fastchannels._keep_history(matching, prior, captured)
+        self.assertEqual(matching, dict(prior, rewind_at=captured))
         for change in (dict(preview_url="/new"), dict(license_type="fairplay"), dict(rewind_seconds=0)):
             fresh = dict(preview_url="/old", license_type="widevine")
             fresh.update(change)
             expected = fresh.copy()
-            fastchannels._keep_history(fresh, prior, 123)
+            fastchannels._keep_history(fresh, prior, captured)
             self.assertEqual(fresh, expected)
 
     def test_static_dash_and_short_early_start(self):
@@ -1363,6 +1367,24 @@ class ResolveTests(unittest.TestCase):
                              3600)
             clock.time.return_value += 100
             self.assertFalse(fastchannels.load_state("p9")["rewind_seconds"])
+
+    def test_first_tune_defers_history_then_sync_reuses_recent_measurement(self):
+        from app import fcsync
+        self.serve_preview()
+        self.serve_history()
+        tuned = fastchannels.resolve(self.provider, "2709", deadline=time.monotonic()+3)
+        self.assertFalse(fcsync._captured(tuned))
+        self.assertNotIn("rewind_seconds", tuned)
+        fresh = fastchannels.resolve(self.provider, "2709", sync_entry=tuned)
+        self.assertEqual(fresh["rewind_seconds"], 720)
+        self.assertTrue(fcsync._captured(fresh))
+        self.fake.requests.clear()
+        again = fastchannels.resolve(self.provider, "2709", sync_entry=fresh)
+        self.assertEqual(again["rewind_at"], fresh["rewind_at"])
+        self.assertFalse(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
+        stale = dict(fresh, rewind_at=time.time()-fastchannels.HISTORY_RETRY)
+        fastchannels.resolve(self.provider, "2709", sync_entry=stale)
+        self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
 
     def test_long_sync_variant_and_permanent_size_limit(self):
         self.serve_preview()

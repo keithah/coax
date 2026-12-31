@@ -133,6 +133,13 @@ class IndexTest(unittest.TestCase):
         with mock.patch.object(index.Reader, "history", side_effect=AssertionError("incompatible format")):
             self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
 
+    def test_line_server_identifies_a_guide_without_a_provider_server(self):
+        provider = {"type": "xtream", "server": "", "lines": [
+            {"server": "http://first.test"}, {"server": "http://second.test"}]}
+        first = index._history_origin("http://first.test/xmltv.php", provider)
+        self.assertEqual(first, index._history_origin("http://second.test/xmltv.php", provider))
+        self.assertNotEqual(first, index._history_origin("http://unrelated.test/xmltv.php", provider))
+
     def test_provider_history_with_a_rotated_xtream_line(self):
         n = self.now
 
