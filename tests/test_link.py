@@ -258,6 +258,14 @@ class LinkApiTests(ClientApiCase):
             self.app.link_starts.clear("127.0.0.1")
             self.assertEqual([self.start()[0] for _ in range(auth.LINK_EACH + 1)], [200] * auth.LINK_EACH + [429])
 
+    def test_discovery_requires_an_account_only_when_first_enabled(self):
+        access = {"access": {"remote_discovery": True}}
+        self.assertEqual(self.request("PUT", "/api/config", access)[0], 200)
+        os.remove(self.app.users.path)
+        self.assertEqual(self.request("PUT", "/api/config", access)[0], 200)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"remote_discovery": False}})[0], 200)
+        self.assertEqual(self.request("PUT", "/api/config", access)[0], 400)
+
     def test_no_accounts(self):
         os.remove(self.app.users.path)
         with remote():

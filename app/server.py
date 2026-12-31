@@ -3986,11 +3986,13 @@ class Handler(BaseHTTPRequestHandler):
                         raise
             except lazy("app.discovery").Unavailable:
                 fails.refund(address)
-                raise ApiError(503, "Remote discovery is unavailable. Connect manually or try again.")
+                raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.")
         else:
             device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:
             self._audit("link_failed")
+            if away:
+                raise ApiError(403, "That code is incorrect, expired or already claimed. Get a new code on the TV.")
             raise ApiError(403, "That code is wrong or has expired.")
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
         self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
@@ -5051,7 +5053,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
             check_base_url(server["base_url"])
         access = body.get("access") if self.is_admin and isinstance(body.get("access"), dict) else {}
-        if access.get("remote_discovery") and self.app.users.none_made():
+        if (access.get("remote_discovery") and not self.app.store.get()["access"]["remote_discovery"]
+                and self.app.users.none_made()):
             raise bad_request("Add an account before enabling remote discovery.")
         if access.get("require_signin_at_home") and self.app.users.empty() \
                 and not (self.app.store.get().get("access") or {}).get("require_signin_at_home"):

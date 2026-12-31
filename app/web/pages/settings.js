@@ -2039,7 +2039,7 @@ async function save() {
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.discovery !== was.discovery) access.remote_discovery = d.discovery;
   if (d.captions !== was.captions) access.collect_captions = d.captions;
-  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root)];
+  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root), ...$$("[data-discovery]", root)];
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({

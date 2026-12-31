@@ -44,6 +44,10 @@ and sends the original secret directly to the server's link/poll endpoint with
 the prefix `remote:`. The server consumes the approval on the first successful
 exchange. The Worker never receives the TV secret or coax device token.
 
+A claim consumes the code even if the response is lost. The user goes back on
+the TV and starts pairing again. A retry cannot transfer an outstanding approval
+to a different person using the same server.
+
 The server renews a five-minute lease every two minutes and checks for a changed
 tunnel every 15 seconds. Disabling discovery requests removal. Failed removal
 leaves the lease to expire. A scheduled task deletes expired records every five
