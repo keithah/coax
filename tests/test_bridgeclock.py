@@ -14,6 +14,15 @@ class PictureTests(unittest.TestCase):
         frames = {i: now - (9 - i / 10 + delay) for i in range(6)}
         return self.clock.target(name, (position, frames), now, edge, 1000, 12)
 
+    def test_join_projects_only_live_fresh_peers_across_wrap(self):
+        self.report("first", 999, edge=1)
+        self.report("gone", 995, edge=1)
+        self.assertEqual(self.clock.playing(["first"], 12, 3, 1000, 12), 1)
+        self.assertIsNone(self.clock.playing(["first"], 13, 3, 1000, 12))
+        self.assertIsNone(self.clock.playing(["first"], 12, 14, 1000, 12))
+        self.clock.target("first", None, 12, 3, 1000, 12)
+        self.assertIsNone(self.clock.playing(["first"], 12, 3, 1000, 12))
+
     def test_equal_clocks_different_pictures(self):
         self.assertEqual(self.report("first", 100), 100)
         self.assertEqual(self.report("late", 101, 0.455, now=11), 101)

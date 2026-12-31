@@ -681,6 +681,23 @@ class AdsTests(RelayCase):
         stream._keep(picture(6))  # program resumed on the bridge
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
+    def test_handoff_starts_near_fresh_viewers_and_uses_their_clock_once(self):
+        mark = adbreaks.admarks._sei("one", None)
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+        frames = [picture(i, more=mark) for i in range(11)]
+        peer, join = [share.Viewer(stream.session, {}, "ip", "app") for _ in range(2)]
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+            stream._keep(tables() + b"".join(frames))
+            self.assertTrue(stream.add(peer))
+            stream.bridge_time(viewer=peer, pictures=True, frames=(2.1, dict.fromkeys(range(5), 0)))
+            self.assertTrue(stream.handoff(("mac",), 30))
+            self.assertTrue(stream.add(join))
+            self.assertTrue(stream.align(join, ("mac",)))
+            self.assertEqual(join.at, len(tables() + b"".join(frames[:4])))
+            now.return_value = 10.6
+            self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
+            self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
+
     def test_long_gops_can_prove_four_seconds_without_a_countdown(self):
         mark = adbreaks.admarks._sei("one", None)
         for gop in (90, 180):

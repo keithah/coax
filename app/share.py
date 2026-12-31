@@ -195,9 +195,18 @@ class Share:
             # join at the usual live buffer depth with four seconds of confirmed ad ahead.
             # A conflicting countdown must never fall back to this path.
             if untimed and not timed:
-                candidates = [(abs(marks.elapsed(latest_pts, pts) - START), offset, pts)
-                              for offset, pts in untimed
-                              if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
+                depth = START
+                with self.cond:
+                    edge = latest_pts / marks.TICKS
+                    playing = self._pictures.playing(self.live, time.monotonic(), edge, quality.WR, HISTORY)
+                if playing is not None:
+                    # Leave one second for opening the player. Prefer the nearest
+                    # eligible keyframe ahead so the join needs only a short hold.
+                    depth = max(START, (edge - playing) % quality.WR - 1)
+                for offset, pts in untimed:
+                    age = marks.elapsed(latest_pts, pts)
+                    if marks.elapsed(last_mark, pts) >= 4 and age <= HISTORY:
+                        candidates.append(((age > depth, abs(age - depth)), offset, pts))
         at, tables = None, None
         # A live bridge can run without an upstream reserve. Only a matched frame with
         # two seconds of video buffered after it can cover that gap.
@@ -245,6 +254,7 @@ class Share:
             if plan[1] < self.chunks[0][0]:
                 return False
             viewer.at, viewer.tables = plan[1:3]
+            viewer.join_clock = True
             return True
 
     def remove(self, viewer):
@@ -319,7 +329,7 @@ class Share:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
 
-    def bridge_time(self, position=None, *, viewer=None, frames=None):
+    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic()
@@ -333,7 +343,14 @@ class Share:
                     if viewer is not None:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
-                        return self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
+                        joining, viewer.join_clock = viewer.join_clock, False
+                        if pictures:
+                            return self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
+                        if joining:
+                            peers = [v for v in self.live if v is not viewer]
+                            playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
+                            if playing is not None:
+                                return playing
                     # Follow the slowest playing viewer within the live window. A
                     # late join or rebuffer must not force that viewer to seek.
                     pts = (edge - START - 1) % quality.WR
@@ -397,6 +414,7 @@ class Viewer:
     def __init__(self, session, channel_cfg, client_ip, user_agent):
         self.session = session
         self.bridge_viewer = None
+        self.join_clock = False
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
         self.name = channel_cfg.get("name") or str(self.channel_id)

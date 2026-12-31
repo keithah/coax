@@ -40,6 +40,21 @@ class Pictures:
         if self.pending and viewer in self.pending[1]:
             self.pending = None
 
+    def playing(self, viewers, now, edge, wrap, history):
+        """Project steady peers to now before a joining player can match pictures."""
+        if now < self.next_check:
+            return None
+        lags = []
+        for peer in viewers:
+            if peer not in self.samples:
+                continue
+            stamp, position, frames = self.samples[peer]
+            age = now - stamp
+            lag = (edge - position - age) % wrap
+            if 0 <= age < 3 and len(frames) >= 5 and lag <= history:
+                lags.append(lag)
+        return (edge - max(lags)) % wrap if lags else None
+
     def target(self, viewer, sample, now, edge, wrap, history):
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}

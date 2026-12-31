@@ -1677,7 +1677,7 @@ class Hub:
         if len(matches) != 1:
             return None
         stream, device = matches[0]
-        return stream.bridge_time(viewer=device, frames=frames) if pictures else stream.bridge_time(position)
+        return stream.bridge_time(position, viewer=device, pictures=pictures, frames=frames)
 
     def bridge_handoff(self, channel_id, feed, viewer, left):
         """Check the picture without holding the tuner lock while reading video."""
