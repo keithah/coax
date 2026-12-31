@@ -322,10 +322,10 @@ class Writer:
             starts = dict(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
             cutoff = int(self.now) - KEEP_BEFORE
             # An older or damaged index must never prevent a fresh download replacing it.
-            for row in old.history(cutoff, int(self.now)):
-                channel, start, stop = row[:3]
-                if stop <= starts.get(channel, cutoff):
-                    self.program(channel, start, stop, *row[3:9], genres=row[9].splitlines(), explicit=row[10])
+            for p, explicit in old.history(cutoff, int(self.now)):
+                if p.stop <= starts.get(p.channel, cutoff):
+                    self.program(p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id,
+                                 p.episode, genres=p.genres.splitlines(), explicit=explicit)
         self._flush()
 
     def _commit(self, empty):
@@ -465,8 +465,10 @@ class Reader:
     def history(self, cutoff, now):
         """Stream rows for the next index, preserving whether the end time was inferred."""
         try:
-            yield from self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
-                                        " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
+            rows = self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
+                                    " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
+            for row in rows:
+                yield Program(*row[:-1]), bool(row[-1])
         except sqlite3.Error as e:
             self._damaged(e)
 

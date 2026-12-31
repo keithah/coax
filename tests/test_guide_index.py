@@ -91,6 +91,25 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.write("xmltv-a", [(n, n+100, "Different")], origin="b"), 1)
         self.assertEqual(self.write("xmltv-a", [(n+200, n+300, "Other")], now=n+200, channel="c2", origin="b"), 1)
 
+    def test_guide_address_is_not_saved_in_the_index(self):
+        url = "https://example.test/listings?password=private-marker"
+        sink = index.provider_sink("private", url)
+        sink.element(ET.Element("channel", id="c"))
+        sink.commit()
+        with open(index.path("xmltv-private"), "rb") as db:
+            self.assertNotIn(b"private-marker", db.read())
+        with index.Reader("xmltv-private") as reader:
+            self.assertEqual(len(reader.origin), 64)
+
+    def test_no_history_from_an_index_without_explicit_stops(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old")], origin="same")
+        db = sqlite3.connect(index.path("dvr"))
+        with db:
+            db.execute("ALTER TABLE program DROP COLUMN explicit_stop")
+        db.close()
+        self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
+
     def test_provider_history_with_a_rotated_xtream_line(self):
         n = self.now
 

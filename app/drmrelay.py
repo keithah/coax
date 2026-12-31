@@ -25,7 +25,7 @@ import requests
 
 from app import pvr, renditions
 from app.guide import output
-from app.recordings.dash import local_name as _local, timestamp
+from app.recordings.dash import history as dash_history, local_name as _local, timestamp
 
 log = logging.getLogger("coax.server")
 
@@ -123,7 +123,7 @@ def _listed(segments):
     return any(name == "SegmentURL" for name, _ in files) and all(child.get(named[name]) for name, child in files)
 
 
-def _stands_alone(provider, body):
+def _stands_alone(provider, body, history=None):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
     internet and not FastChannels'."""
     from app.netguard import _local_host
@@ -170,7 +170,10 @@ def _stands_alone(provider, body):
         return all(walk(child, base, templated) for child in element)
 
     try:
-        return walk(root, here, False)
+        valid = walk(root, here, False)
+        if valid and history is not None:
+            history.append(dash_history(root))
+        return valid
     except (ValueError, RecursionError):
         return False
 
@@ -208,27 +211,16 @@ def guide_depth(seconds, early=False):
     return int(min(seconds, KEEP_BEFORE)) if early or seconds >= KEEPS else 0
 
 
+def hls_starts_in_past(text):
+    """A nonnegative offset is relative to the beginning. Negative offsets are relative to live."""
+    return bool(re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text))
+
+
 def hls_history(text):
-    """Seconds listed on a live media playlist. A finished playlist has no rolling window."""
+    """Seconds listed on a live media playlist. Zero for finished, None if no durations were found."""
     if "#EXT-X-ENDLIST" in text:
         return 0
-    return sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text))
-
-
-def dash_history(body):
-    """Seconds of DASH history. None means unknown, zero means no rolling window."""
-    from app.recordings.dash import _seconds
-    try:
-        root = ET.fromstring(body)
-        if _local(root) == "MPD":
-            if root.get("type") == "static":
-                return 0
-            duration = root.get("timeShiftBufferDepth", "").strip()
-            if root.get("type") == "dynamic" and duration not in ("", "P", "PT"):
-                return _seconds(duration)
-    except (ET.ParseError, LookupError, ValueError):
-        pass
-    return None
+    return sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)) or None
 
 
 def starts_early(provider, url, kept=None):
@@ -254,9 +246,9 @@ def starts_early(provider, url, kept=None):
         return False
     if "#EXT-X-ENDLIST" in text:
         return False
-    if kept is not None:
-        kept.append(hls_history(text))
-    if not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
+    if kept is not None and (seconds := hls_history(text)) is not None:
+        kept.append(seconds)
+    if not hls_starts_in_past(text):
         return False
     if jar or "#EXT-X-DEFINE" in text:
         log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",
@@ -560,14 +552,14 @@ class Relay:
             self._failures[line] = now + 60
             return True
 
-    def manifest(self, provider, found, deadline=None):
+    def manifest(self, provider, found, deadline=None, history=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
         manifest itself (bytes) when FastChannels serves it and it can be passed on."""
         url = found["manifest"]
         if at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
-                if not _stands_alone(provider, url):
+                if not _stands_alone(provider, url, history):
                     raise RelayError("manifest: FastChannels answered HTTP 200")
                 return url
         if not public(url):

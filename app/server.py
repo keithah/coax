@@ -3288,7 +3288,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("the program on channel %s was not read", uid, exc_info=True)
         return None
 
-    def _drm_source(self, uid, system, step, starts=False, repeats=False):
+    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
@@ -3298,7 +3298,7 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
+        sources = [row for row in pvr.drm_sources(cfg, found[0], fc_states) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         if starts and sources:
             def fields(row):
@@ -3406,21 +3406,22 @@ class Handler(BaseHTTPRequestHandler):
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest update" if own else "manifest"
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
+        states, kept = {}, []
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own,
+                                                          fc_states=states)
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
-                url = self.app.drm.manifest(provider, found)
-            kept = []
+                url = self.app.drm.manifest(provider, found, history=kept)
             early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) else (sum(kept) or None)
+        seconds = kept[0] if kept else None
         if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
             depth = drmrelay.guide_depth(seconds, early) if seconds is not None else None
             try:
                 lazy("app.providers.fastchannels").mark_rewind(
-                    provider, entry, depth, system)
+                    provider, entry, depth, system, snapshot=states.get(provider["id"]))
             except OSError:   # the play goes on; the next one tries again
                 log.warning("could not save that a source can rewind", exc_info=True)
         if early:

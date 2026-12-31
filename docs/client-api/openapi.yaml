@@ -1688,8 +1688,8 @@ components:
               type: boolean
               description: |
                 FairPlay only. True once coax knows this source keeps history before live to go back through; absent
-                otherwise. coax learns it from a play (the live playlist starts in the past, or holds 10 minutes or more), so a
-                source nobody has played yet is without it. Omitted on a channel measured to have a short window unless it starts in the past.
+                otherwise. Playback sets this source flag. A channel measurement from pairing or playback can
+                suppress it for a short playlist. Use rewind_seconds for guide history even when this flag is absent.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

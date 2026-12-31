@@ -91,6 +91,7 @@ _down = {}   # provider id -> time.monotonic() until which a tune does not ask F
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
+HISTORY_RETRY = 3600   # a temporary failure of a variant with a master session key
 NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
@@ -581,6 +582,11 @@ def _measurement(row):
     return None
 
 
+def _channel_prefix(source):
+    """Quote the whole key so a source named 'sling free' cannot contribute to 'sling'."""
+    return json.dumps(source) + " "
+
+
 def rewind_seconds(state, provider, entry, system):
     """A channel measurement beats an estimate. None is unknown, zero is known short."""
     source = system + " " + rewind_mark(provider, entry)
@@ -591,41 +597,49 @@ def rewind_seconds(state, provider, entry, system):
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
     captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
-    played = depths.get(source + " " + (entry.get("xmltv_id") or ""))
+    played = depths.get(_channel_prefix(source) + (entry.get("xmltv_id") or ""))
     measured = _measurement(played)
     if measured is not None and (seconds is None or played["at"] >= _stamp(captured)):
         return measured
     return seconds if seconds is not None else _depth(depths.get(source))
 
 
-def mark_rewind(provider, entry, seconds=None, system="fairplay"):
+def _depth_changed(state, provider, entry, system, channel, seconds):
+    previous = _measurement(state["rewind_seconds"].get(channel))
+    selected = rewind_seconds(state, provider, entry, system)
+    # Ignore segment-length jitter, but never ignore a change in availability.
+    return any(n is None or bool(n) != bool(seconds) or abs(n - seconds) >= 10 for n in (previous, selected))
+
+
+def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None):
     """Learn each key system separately. Only FairPlay controls the existing source badge."""
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
     if not mark or (seconds is not None and _depth(seconds) is None):
         return
+    source = system + " " + mark
+    prefix = _channel_prefix(source)
+    channel = prefix + entry["xmltv_id"]
+    # DASH updates already loaded this state for authorization. Only re-read under lock for a possible change.
+    if snapshot is not None and system != "fairplay" and seconds is not None:
+        if not _depth_changed(snapshot, provider, entry, system, channel, seconds):
+            return
     with state_lock(pid):
         state = load_state(pid)
         depths = state["rewind_seconds"]
-        source = system + " " + mark
-        channel = source + " " + entry["xmltv_id"]
         changed = False
         if system == "fairplay" and seconds != 0 and mark not in state["rewind"]:
             state["rewind"].append(mark)
             changed = True
-        if seconds is not None:
-            previous = _measurement(depths.get(channel))
-            selected = rewind_seconds(state, provider, entry, system)
-            # Ignore segment-length jitter, but never ignore a change in availability.
-            if any(n is None or bool(n) != bool(seconds) or abs(n - seconds) >= 10 for n in (previous, selected)):
-                depths[channel] = {"at": time.time(), "seconds": seconds}
-                # Conservative across channels, but a refilled playlist replaces its own earlier low.
-                estimates = [depth for key, value in depths.items()
-                             if key.startswith(source + " ") and (depth := _measurement(value))]
-                if estimates:
-                    depths[source] = min(estimates)
-                else:
-                    depths.pop(source, None)
-                changed = True
+        if seconds is not None and _depth_changed(state, provider, entry, system, channel, seconds):
+            depths[channel] = {"at": time.time(), "seconds": seconds}
+            # Conservative across channels, but a refilled playlist replaces its own earlier low.
+            estimates = [depth for key, value in depths.items()
+                         if key.startswith(prefix) and (depth := _measurement(value))]
+            if estimates:
+                depths[source] = min(estimates)
+            else:
+                depths.pop(source, None)
+            changed = True
         if changed:
             save_state(pid, state)
 
@@ -1101,21 +1115,24 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
     return body.decode("utf-8", "ignore"), final_url, None
 
 
-def _keep_history(fresh, prior, captured):
-    """A session key proves pairing even when the variant timed out or a tune skipped it."""
-    if (fresh and "rewind_seconds" not in fresh and "rewind_seconds" in prior
+def _keep_history(fresh, prior, captured, tune=False):
+    """Carry a matching preview's depth and original timestamp. A tune cannot cancel a pending sync retry."""
+    if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
             and fresh.get("license_type") == prior.get("license_type")):
-        fresh["rewind_seconds"] = prior["rewind_seconds"]
-        fresh["rewind_at"] = prior.get("rewind_at", captured)
+        if "rewind_seconds" in prior:
+            fresh["rewind_seconds"] = prior["rewind_seconds"]
+            fresh["rewind_at"] = prior.get("rewind_at", captured)
+        if tune and "rewind_retry_at" in prior:
+            fresh.setdefault("rewind_retry_at", prior["rewind_retry_at"])
 
 
 def _preview_history(fields, text, kind, read_at):
     """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
     from app import drmrelay
     seconds = drmrelay.dash_history(text) if kind == "dash" else drmrelay.hls_history(text)
-    if seconds or "#EXT-X-ENDLIST" in text or (kind == "dash" and seconds is not None):
-        early = kind == "hls" and re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text)
+    if seconds is not None:
+        early = kind == "hls" and drmrelay.hls_starts_in_past(text)
         fields["rewind_seconds"] = drmrelay.guide_depth(seconds, early)
         fields["rewind_at"] = read_at
 
@@ -1127,7 +1144,8 @@ def _manifest_paired(provider, url, deadline, fields):
     masters are followed to their first variant so keys in media playlists are seen, with the cookies the master set, as
     a player keeps them (Fubo's CDN names its access token in one and refuses a variant without it). A
     definite non-DRM answer (HTTP 401/403/404, a clear playlist, an empty or non-playlist body) is _UNFETCHABLE.
-    A transport failure is _TRANSIENT so the next reconcile retries. Never raises."""
+    A transport failure is _TRANSIENT so the next reconcile retries. A session key proves pairing on its own.
+    In that case a tune skips the variant. Sync records its depth or transient retry time in fields. Never raises."""
     if not url:
         return _UNFETCHABLE, set(), "hls", False
     end = time.monotonic() + DRM_PAIR_DEADLINE
@@ -1153,7 +1171,8 @@ def _manifest_paired(provider, url, deadline, fields):
         if verror:
             # A session key on the master still proves pairing even when the optional depth is unknown.
             if types and text.lstrip().startswith("#EXTM3U"):
-                fields["rewind_retry_at"] = time.time() + 3600
+                if verror == _TRANSIENT:
+                    fields["rewind_retry_at"] = time.time() + HISTORY_RETRY
                 return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
         _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
@@ -1350,7 +1369,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
         if entry.get("xmltv_id") == prior.get("xmltv_id"):
             if outcome == _PAIRED:
-                _keep_history(entry, prior, prior.get("captured_at"))
+                _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
             if beside:
                 _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
         state["resolved"][fc_id] = entry

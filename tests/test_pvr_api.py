@@ -555,6 +555,18 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertTrue(before - 86400 <= start <= after - 86400, (before, start, after))
         self.assertEqual(stop - start, 4 * 86400)
 
+    def test_end_only_uses_guide_history(self):
+        from app.guide import index
+        import time
+        calls = self.stub_browser({})
+        before = int(time.time())
+        end = before + 3600
+        self.assertEqual(self.epg("?end=%d" % end)[0], 200)
+        [(_, start, stop)] = calls
+        self.assertEqual(stop, end)
+        self.assertTrue(before <= start + index.KEEP_BEFORE <= int(time.time()))
+        self.assertEqual(self.epg("?end=%d" % (before + 14 * 86400))[0], 400)
+
     def test_start_only_defaults_end_three_days_later(self):
         calls = self.stub_browser({})
         status, _data, _res = self.epg("?start=%d" % self.T0)
@@ -594,11 +606,13 @@ class PvrPureGameEpgTests(unittest.TestCase):
 
     def test_game_defaults_keep_yesterday_and_three_days_ahead(self):
         from app import pvr
+        from app.guide import index
+        edge = -index.KEEP_BEFORE // 3600
         elems = [self._game_elem(6000, self.T0 + h*3600, self.T0 + (h+1)*3600, str(h))
-                 for h in (-25, -23, 71, 72)]
+                 for h in (edge-1, edge+1, 71, 72)]
         out = pvr.epg({}, "main", {}, output=self._fake_output(), now=self.T0,
                       game_entries=lambda cfg, lid, now=None: ([], elems))
-        self.assertEqual([p["title"] for p in out], ["-23", "71"])
+        self.assertEqual([p["title"] for p in out], [str(edge+1), "71"])
 
     def test_game_records_merged_in_window_only(self):
         from app import pvr

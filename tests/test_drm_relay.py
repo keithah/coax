@@ -671,6 +671,7 @@ class RewindTests(RelayCase):
             self.assertEqual(self.depth(), expected)
         self.assertIsNone(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")))
         self.assertEqual(drmrelay.dash_history(body.replace(b"dynamic", b"static")), 0)
+        self.assertEqual(drmrelay.dash_history(MPD), 0)
 
     def test_a_play_marks_the_source(self):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[

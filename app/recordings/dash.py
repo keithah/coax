@@ -69,6 +69,21 @@ def _root(text):
     return root
 
 
+def history(body):
+    """Seconds of DASH history. None means unknown, zero means no rolling window."""
+    try:
+        root = body if isinstance(body, ET.Element) else _root(body)
+        if local_name(root) == "MPD":
+            if root.get("type", "static") == "static":
+                return 0
+            duration = root.get("timeShiftBufferDepth", "").strip()
+            if root.get("type") == "dynamic" and duration not in ("", "P", "PT"):
+                return _seconds(duration)
+    except (ET.ParseError, LookupError, ValueError):
+        pass
+    return None
+
+
 def location(text, base):
     """Where the manifest says it is to be read from next, "" when it does not."""
     found = _all(_root(text), "Location")
