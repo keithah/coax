@@ -675,6 +675,13 @@ class AdsTests(RelayCase):
         self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
+    def test_an_unmatched_return_is_not_hidden_by_an_unrelated_non_ad(self):
+        self.media = playlist(12, {1: '#EXT-X-DATERANGE:ID="earlier",SCTE35-IN=0x01',
+                                   4: '#EXT-X-DATERANGE:ID="other",SCTE35-OUT=0x02'})
+        self.playing_bridge(tables() + picture(50))
+        with mock.patch.object(adbreaks.admarks, "_is_ad", return_value=False):
+            self.assertEqual(self.bridge(), "direct")
+
     def test_redirected_dash_can_gain_cues(self):
         self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'
                       '<Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015"/></MPD>')

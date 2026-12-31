@@ -491,7 +491,7 @@ class Ads:
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
                                          or any(r[2] for r in source["marks"].ranges.values())
                                          or "#EXT-X-CUE-IN" in text or "#EXT-X-CUE-OUT" in text
-                                         or "SCTE35-IN=" in text and "SCTE35-OUT=" not in text
+                                         or "SCTE35-IN=" in text
                                          or any(admarks._is_ad(value) for value in re.findall(r'SCTE35-OUT=([^,\s]+)', text)))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
