@@ -334,6 +334,17 @@ class RelayTests(RelayCase):
         response = conn.getresponse()
         return response.status, response.getheader("Content-Type"), response.read()
 
+    def test_later_manifest_cues_block_handoff(self):
+        self.self_served(MPD)
+        _, _, location = self.drm("/3/widevine/manifest")
+        self.assertEqual(self.get(location)[0], 200)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer]["marked"])
+        self.self_served(MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>'))
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
+        self.assertTrue(self.app.ads._sources[viewer]["marked"])
+
     def test_a_self_contained_dash_manifest_is_served_by_coax(self):
         self.self_served(MPD)
         row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
@@ -908,6 +919,15 @@ class WarpTests(RelayCase):
             for item in period.iter():
                 found.setdefault(period.get("id"), {}).setdefault((item.tag.rpartition("}")[2], item.get("id")), item)
         return body, found
+
+    def test_later_manifest_cues_block_handoff(self):
+        location = self.dash(DASH_MPD)
+        self.manifest(location)
+        viewer, = self.app.ads._sources
+        self.source[DASH.replace("token=abc", "token=next")] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        self.manifest(location)
+        self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
+        self.assertTrue(self.app.ads._sources[viewer]["marked"])
 
     def test_a_widevine_dash_stream_goes_through_warp_too(self):
         location = self.dash(DASH_MPD)
@@ -1609,6 +1629,10 @@ class StatusTests(RelayCase):
         tune(self.token)
         self.assertEqual(self.app.drm.held(), [])
         self.assertEqual((engine.count(), len(hub._sessions[0].share.live)), (1, 2))
+        share = hub._sessions[0].share
+        with mock.patch.object(share, "bridge_time", return_value=10), mock.patch.object(share.live[0], "engine"):
+            self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])
+            self.assertEqual(self.ask("GET", clock, self.token)[1]["pts"], 10)
 
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()

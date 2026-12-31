@@ -813,9 +813,10 @@ paths:
                   pts:
                     type: [number, "null"]
                     description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.
-        "400": {description: Invalid picture date.}
-        "403": {description: The channel is outside the caller's grants.}
-        "404": {description: Unknown channel.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /client/v1/channels/{uid}/media-token:
     get:
       summary: "A `t=` for one channel, for a player that cannot send the device's token."

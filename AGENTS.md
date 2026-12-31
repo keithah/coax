@@ -292,6 +292,9 @@ their last-seen time on the next start).
    tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
    `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds
    of marked video ahead of the join point. A stale tune returns 409 and the app resumes direct playback.
+   On a shared tune, `clock=1` reads `Hub.bridge_time` for that device only. `Share.bridge_time` runs at
+   normal speed from five seconds behind the newest transport timestamp. It resets after a large drift
+   or feed change. A stale feed or viewer with a separate quality encoder has no shared clock.
    A bridge or coax itself (`engine/admarks.py`) may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
    keep the SEI messages of the video, or the players cannot mute.
    A failover onto or off a bridge, including between bridges, holds the destination slot once reported.

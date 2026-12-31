@@ -659,11 +659,17 @@ class StartPointTests(unittest.TestCase):
         self.assertLessEqual(at, len(data) // 2)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BridgeClockTests(unittest.TestCase):
+    def test_time_from_video_after_a_partial_packet_and_before_tables(self):
+        from tests.test_admarks import picture, tables
+        stream = share.Share(mock.Mock(cur_key=("fc", "one")))
+        data = tables() + picture(23.5)
+        with stream.cond:
+            stream._keep(data[:193])
+            stream._keep(data[193:])
+            stream._keep(tables())
+        self.assertAlmostEqual(stream.bridge_time(), 18.5)
+
     def test_bursts_wrap_stale_feed_and_restart(self):
         stream = share.Share(mock.Mock(cur_key=("fc", "one")))
         with mock.patch.object(share.time, "monotonic") as now, mock.patch.object(share.quality, "last_time") as pts:
@@ -685,3 +691,7 @@ class BridgeClockTests(unittest.TestCase):
             stream.session.cur_key = ("fc", "two")
             self.assertIsNone(stream.bridge_time())
             self.assertAlmostEqual(send(20, 92), 87)
+
+
+if __name__ == "__main__":
+    unittest.main()

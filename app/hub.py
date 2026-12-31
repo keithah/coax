@@ -1673,7 +1673,7 @@ class Hub:
         """Only the device already reading this shared channel may follow its clock."""
         with self._lock:
             matches = [s.share for s in self._sessions if s.share and any(
-                v.channel_id == channel_id and v.bridge_viewer == viewer for v in s.share.live)]
+                v.channel_id == channel_id and v.bridge_viewer == viewer and v.engine is None for v in s.share.live)]
         return matches[0].bridge_time() if len(matches) == 1 else None
 
     def bridge_handoff(self, channel_id, feed, viewer, left):
