@@ -1597,8 +1597,13 @@ class StatusTests(RelayCase):
         tune(self.token, 409)
         self.assertEqual(len(self.app.drm.held()), 1)
         self.assertEqual(self.bridge_choice(self.other), "start")
+        clock = "/channels/3/bridge?clock=1&playing=1"
+        self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])  # no tune, leaves plan intact
         tune(self.other)
         self.assertTrue(wait_for(lambda: hub._takes(hub._sessions[0])))
+        with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25):
+            self.assertEqual(self.ask("GET", clock, self.other)[1]["pts"], 123.25)
+            self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
             self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
         tune(self.token)

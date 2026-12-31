@@ -783,8 +783,15 @@ paths:
         marked ad video after a keyframe near the normal live position. A caption guess cannot qualify.
         A conflicting countdown, missing source clock or unmarked bridge defers the switch on a marked feed.
         A check before playback counts as an arrival for five seconds. Only a tune takes a slot.
+        While reading the bridge, clock=1 samples a common target for this channel without
+        requesting a tune. Ignore the bridge field on clock reads. Estimate the sample time
+        at the request midpoint. Missing or null pts means keep playing without correction.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - name: clock
+          in: query
+          description: Sample the active bridge clock instead of asking for advice.
+          schema: {type: integer, enum: [1]}
         - name: playing
           in: query
           description: Set to 1 while already playing DRM. Omit before tuning.
@@ -803,6 +810,9 @@ paths:
                 required: [bridge]
                 properties:
                   bridge: {type: string, enum: [direct, start, warming, ready]}
+                  pts:
+                    type: [number, "null"]
+                    description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.
         "400": {description: Invalid picture date.}
         "403": {description: The channel is outside the caller's grants.}
         "404": {description: Unknown channel.}

@@ -7,6 +7,7 @@ it, a viewer that falls MAX_BYTES behind is dropped alone. A new viewer starts a
 buffer, which takes nothing from the engine's reserve. The hub decides who joins what (Hub._playing_for)."""
 
 import collections
+import itertools
 import logging
 import threading
 import time
@@ -106,6 +107,7 @@ class Share:
         self._ad_offset = self._ad_skip = 0
         self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered)
         self._marked = False
+        self._sync = None  # (monotonic seconds, target MPEG-TS seconds) for this feed
         self._feed = None
         self._feed_start = 0
         self.viewers = []
@@ -315,6 +317,27 @@ class Share:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
 
+    def bridge_time(self):
+        """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
+        with self.cond:
+            now = time.monotonic()
+            if self.ended or now - self.pulled > FRESH or self._feed != self.session.cur_key:
+                return None
+            for offset, stamp, chunk in itertools.islice(reversed(self.chunks), 64):
+                if offset < self._feed_start or now - stamp > FRESH:
+                    return None
+                edge = quality.last_time(chunk, -offset % 188)
+                if edge is not None:
+                    if self._sync is not None:
+                        then, target = self._sync
+                        pts = (target + now - then) % quality.WR
+                        if 2 <= (edge - pts) % quality.WR <= HISTORY:
+                            return pts
+                    pts = (edge - START - 1) % quality.WR
+                    self._sync = now, pts
+                    return pts
+            return None
+
     def clock(self, viewer):
         """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last
         one sent is not always it."""
@@ -330,6 +353,7 @@ class Share:
             self._feed, self._feed_start = feed, self.end
             self._marked = False
             self._handoffs.clear()
+            self._sync = None
         self.chunks.append((self.end, now, chunk))
         self.end += len(chunk)
         old = now - HISTORY
@@ -360,6 +384,7 @@ class Viewer:
 
     def __init__(self, session, channel_cfg, client_ip, user_agent):
         self.session = session
+        self.bridge_viewer = None
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
         self.name = channel_cfg.get("name") or str(self.channel_id)

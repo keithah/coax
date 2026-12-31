@@ -661,3 +661,27 @@ class StartPointTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BridgeClockTests(unittest.TestCase):
+    def test_bursts_wrap_stale_feed_and_restart(self):
+        stream = share.Share(mock.Mock(cur_key=("fc", "one")))
+        with mock.patch.object(share.time, "monotonic") as now, mock.patch.object(share.quality, "last_time") as pts:
+            def send(at, edge):
+                now.return_value = at
+                pts.return_value = edge
+                with stream.cond:
+                    stream._keep(b"data")
+                return stream.bridge_time()
+
+            self.assertIsNone(send(10, None))
+            self.assertAlmostEqual(send(11, 4), share.quality.WR - 1)
+            self.assertAlmostEqual(send(12.25, 7), 0.25)
+            self.assertAlmostEqual(send(13, 7), 1)
+            now.return_value = 17
+            self.assertIsNone(stream.bridge_time())
+            self.assertAlmostEqual(send(18, 7), 2)
+            self.assertAlmostEqual(send(19, 90), 85)
+            stream.session.cur_key = ("fc", "two")
+            self.assertIsNone(stream.bridge_time())
+            self.assertAlmostEqual(send(20, 92), 87)

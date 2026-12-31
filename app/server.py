@@ -3185,8 +3185,10 @@ class Handler(BaseHTTPRequestHandler):
             return {"bridge": "direct"}
         source = (provider["id"], str(ref["stream_id"]))
         relay = self.app.drm
-        audience = relay.audience(int(uid), source)
         viewer = relay.viewer(self.user, self.device, self.client_address[0])
+        if self.query.get("clock") == "1":
+            return {"bridge": "direct", "pts": self.app.hub.bridge_time(found[0]["id"], viewer)}
+        audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:
             return {"bridge": "direct"}
@@ -4278,6 +4280,7 @@ class Handler(BaseHTTPRequestHandler):
             session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""))
             if session is None:
                 raise ApiError(409, "The shared stream is no longer available.")
+            session.bridge_viewer = who
             self._drm_ended()
             full = False
         else:
