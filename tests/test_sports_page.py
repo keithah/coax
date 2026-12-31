@@ -120,6 +120,43 @@ Date.now = () => %d;
         self.assertIn('aria-label="Pin Cricket"', html)
         self.assertNotIn("star", html)
 
+    def test_pinned_schedule(self):
+        got = self.run_js("""
+await pickDay();
+const url = "GET /api/sports/day?date=2026-12-06&sport=pinned";
+ROUTES[url] = { ...st.day, sport: "pinned" };
+await pickSport("pinned");
+const html = bodyHtml();
+ROUTES[url.replace("06&", "09&")] = { ...st.day, date: "2026-12-09" };
+await pickDay("2026-12-09");
+await pin("Cricket", true);
+await showView("browse");
+return { html, asked };""")
+        self.assertIn('data-sport="pinned" aria-current="true">Pinned sports</button>', got["html"])
+        self.assertEqual(got["asked"].count("GET /api/sports/day?date=2026-12-09&sport=pinned"), 2)
+        self.assertEqual(got["asked"][-1], "GET /api/sports/browse?sport=Unamerican%20Football")
+
+    def test_late_pinned_day_cannot_undo_a_pin_saved_in_browse(self):
+        got = self.run_js("""
+await pickDay();
+const url = "GET /api/sports/day?date=2026-12-06&sport=pinned";
+ROUTES[url] = { ...ROUTES["GET /api/sports/day"], sport: "pinned" };
+const real = globalThis.fetch;
+let release;
+globalThis.fetch = (path, opts) => {
+  const reply = real(path, opts);
+  if ("GET " + path !== url || release) return reply;
+  return new Promise(resolve => { release = () => resolve(reply); });
+};
+const pending = pickSport("pinned");
+await showView("browse");
+await pin("Cricket", true);
+ROUTES[url] = { ...ROUTES[url], sports: st.day.sports };
+release(); await pending;
+return st.day.sports.filter(s => s.pinned).map(s => s.sport);
+""")
+        self.assertEqual(got, ["Unamerican Football", "Cricket"])
+
     def test_game_rows(self):
         html = self.run_js("await pickDay(undefined); return bodyHtml();")
         self.assertIn('<span class="sp-when num">17:00</span>', html)   # local start time

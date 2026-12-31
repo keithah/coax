@@ -1441,10 +1441,11 @@ def followed(leagues, teams, games=()):
     return _read(lambda con: _games(con, where, tuple(leagues + teams + games)), [])
 
 
-def starting(start, stop, sport):
-    """The games of one sport starting in [start, stop), by start."""
+def starting(start, stop, *sports):
+    """The games of the selected sports starting in [start, stop), by start."""
+    marks = ",".join("?" * len(sports))
     return _read(lambda con: _games(con, "g.start >= ? AND g.start < ? AND g.league_key IN "
-                                         "(SELECT key FROM league WHERE sport = ?)", (start, stop, sport)), [])
+                                         f"(SELECT key FROM league WHERE sport IN ({marks}))", (start, stop, *sports)), [])
 
 
 def starts():
