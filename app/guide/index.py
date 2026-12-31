@@ -310,7 +310,7 @@ class Writer:
             raise
 
     def _history(self):
-        """Keep past and current airings missing from the start of a refreshed feed, only on returning channels."""
+        """Keep completed airings missing from the start of a refreshed feed, only on returning channels."""
         if not self._origin or self.source == "events":
             return
         old = open_reader(self.source)
@@ -466,7 +466,7 @@ class Reader:
         """Stream rows for the next index, preserving whether the end time was inferred."""
         try:
             yield from self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
-                                        " WHERE p.stop > ? AND p.start <= ?", (cutoff, now))
+                                        " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
         except sqlite3.Error:
             log.warning("prior guide history unavailable for %s", self.source)
 
