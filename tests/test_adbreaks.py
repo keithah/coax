@@ -717,6 +717,21 @@ class AdsTests(RelayCase):
                 stream._keep(picture(7, more=mark))
                 self.assertTrue(stream.handoff(("mac",), 20))
 
+    def test_no_reachability_across_a_reset_or_during_a_group_slowdown(self):
+        mark = adbreaks.admarks._sei("one", 20)
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+        peer = share.Viewer(stream.session, {}, "ip", "app")
+        with mock.patch.object(share.time, "monotonic", return_value=10):
+            stream._keep(tables() + picture(50, more=mark) + picture(8) + picture(9))
+            self.assertTrue(stream.add(peer))
+            stream.bridge_time(viewer=peer, pictures=True, frames=(5, dict.fromkeys(range(5), 0)))
+            self.assertFalse(stream.handoff(("mac",), 20))
+            stream._keep(picture(10, more=mark))
+            stream._pictures.next_check = 11
+            self.assertFalse(stream.handoff(("mac",), 20))
+            stream._pictures.next_check = 10
+            self.assertTrue(stream.handoff(("mac",), 20))
+
     def test_long_gops_can_prove_four_seconds_without_a_countdown(self):
         mark = adbreaks.admarks._sei("one", None)
         for gop in (90, 180):

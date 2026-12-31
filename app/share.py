@@ -199,14 +199,16 @@ class Share:
                               if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
             if candidates:
                 with self.cond:
+                    now = time.monotonic()
                     edge = latest_pts / marks.TICKS
-                    playing = self._pictures.playing(self.live, time.monotonic(), edge, quality.WR, HISTORY)
+                    playing = self._pictures.playing(self.live, now, edge, quality.WR, HISTORY)
                 depth = START
                 if playing is not None:
                     # Opening the new player can take a second. If all marked
                     # pictures will be late, stay direct until the next check.
                     depth = (edge - playing) % quality.WR - 1
-                    candidates = [c for c in candidates if marks.elapsed(latest_pts, c[2]) <= depth]
+                    candidates = [c for c in candidates
+                                  if c[1] >= continuous and 0 <= marks.elapsed(latest_pts, c[2]) <= depth]
                 if not timed:
                     candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
                                   for _, offset, pts in candidates]
@@ -237,6 +239,9 @@ class Share:
             if self.session.cur_key != feed or self._feed_start != feed_start or not self.chunks:
                 return False
             self._marked |= marked
+            # During a group correction the peers have no steady clock to project.
+            if marked and time.monotonic() < self._pictures.next_check:
+                return False
             if self.session.reserve_empty and not buffered:
                 return False
             if at is None or at < self.chunks[0][0] or (self._marked and left is None):
