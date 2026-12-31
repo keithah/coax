@@ -3415,9 +3415,9 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) else sum(kept)
-        if early or seconds:   # ESPN keeps 4 hours and starts at live
-            depth = drmrelay.guide_depth(seconds, early) if seconds else None
+        seconds = drmrelay.dash_history(url) if isinstance(url, bytes) else (sum(kept) or None)
+        if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
+            depth = drmrelay.guide_depth(seconds, early) if seconds is not None else None
             try:
                 lazy("app.providers.fastchannels").mark_rewind(
                     provider, entry, depth, system)

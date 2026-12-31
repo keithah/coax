@@ -663,13 +663,13 @@ class RewindTests(RelayCase):
         status, _, location = self.drm("/3/widevine/manifest")
         self.assertEqual(status, 302)
         self.assertEqual(self.depth(), 9000)
-        for duration, expected in ((b"PT1H", 3600), (b"PT90S", None)):
+        for duration, expected in ((b"broken", 9000), (b"PT0S", None), (b"PT1H", 3600), (b"PT90S", None)):
             updated = body.replace(b"PT2H30M", duration)
             self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, updated))
             response = self.drm(location.split("/client/v1/drm")[1], token=False)
             self.assertEqual(response[:2], (200, updated))
             self.assertEqual(self.depth(), expected)
-        self.assertEqual(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")), 0)
+        self.assertIsNone(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")))
         self.assertEqual(drmrelay.dash_history(body.replace(b"dynamic", b"static")), 0)
 
     def test_a_play_marks_the_source(self):

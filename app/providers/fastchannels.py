@@ -13,7 +13,7 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
                         "preview_url", "license_url", "license_type" (an explicit value or Widevine derived
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
                         "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
-                        "rewind_seconds" (playlist depth), "rewind_at" (original time if carried forward),
+                        "rewind_seconds" (playlist depth), "rewind_at" (when the manifest was read),
                         "rewind_retry_at" (retry an unavailable variant on a later sync),
                         "widevine" (beside FairPlay's fields: the same fields of the source's Widevine stream, {} when it
                         has none, missing when FC could not be asked yet) and "widevine_at" (when FC said so),
@@ -1110,13 +1110,14 @@ def _keep_history(fresh, prior, captured):
         fresh["rewind_at"] = prior.get("rewind_at", captured)
 
 
-def _preview_history(fields, text, kind):
+def _preview_history(fields, text, kind, read_at):
     """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
     from app import drmrelay
     seconds = drmrelay.dash_history(text) if kind == "dash" else drmrelay.hls_history(text)
-    if seconds or "#EXT-X-ENDLIST" in text or (kind == "dash" and re.search(r"""type\s*=\s*["']static["']""", text)):
+    if seconds or "#EXT-X-ENDLIST" in text or (kind == "dash" and seconds is not None):
         early = kind == "hls" and re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text)
         fields["rewind_seconds"] = drmrelay.guide_depth(seconds, early)
+        fields["rewind_at"] = read_at
 
 
 def _manifest_paired(provider, url, deadline, fields):
@@ -1135,18 +1136,20 @@ def _manifest_paired(provider, url, deadline, fields):
     absolute = _abs_url(base(provider), url)
     cookies = requests.cookies.RequestsCookieJar()
     text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies)
+    read_at = time.time()
     if error:
         return error, set(), "hls", False
     own = http_origin(urlsplit(final_url)) == http_origin(urlsplit(base(provider)))
     kind, types, variants = _inspect_manifest_text(text)
     if kind == "dash":
         if types:
-            _preview_history(fields, text, kind)
+            _preview_history(fields, text, kind, read_at)
         return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
     media = text
     if variants and (not types or deadline is None):
         variant_url = urljoin(final_url or absolute, variants[0])
         vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
+        read_at = time.time()
         if verror:
             # A session key on the master still proves pairing even when the optional depth is unknown.
             if types and text.lstrip().startswith("#EXTM3U"):
@@ -1159,7 +1162,7 @@ def _manifest_paired(provider, url, deadline, fields):
     if not text.lstrip().startswith("#EXTM3U"):
         return _UNFETCHABLE, set(), "hls", False
     if types:
-        _preview_history(fields, media, kind)
+        _preview_history(fields, media, kind, read_at)
     return (_PAIRED if types else _UNFETCHABLE), types, "hls", own
 
 

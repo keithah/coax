@@ -1100,6 +1100,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual((got["license_type"], got["preview_url"], got["license_url"]),
                          ("fairplay", "/play/src/x/fairplay.m3u8", "/play/src/fairplay/license"))
         self.assertTrue(fastchannels.widevine_known(got))
+        self.assertLessEqual(got["widevine"].pop("rewind_at"), got["widevine_at"])
         self.assertEqual(got["widevine"], {"license_type": "widevine", "preview_url": "/preview/drm/x.m3u8",
                                            "license_url": "/play/src/license", "custom_headers": {"X-H": "1"},
                                            "manifest_own": True, "rewind_seconds": 0})
@@ -1139,10 +1140,20 @@ class ResolveTests(unittest.TestCase):
 
     def test_static_dash_and_short_early_start(self):
         fields = {}
-        fastchannels._preview_history(fields, '<MPD type="static" timeShiftBufferDepth="PT4H"/>', "dash")
+        fastchannels._preview_history(fields, '<MPD type="static" timeShiftBufferDepth="PT4H"/>', "dash", 100)
         self.assertEqual(fields["rewind_seconds"], 0)
-        fastchannels._preview_history(fields, "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n#EXTINF:60,\nx.ts", "hls")
+        fastchannels._preview_history(fields, "#EXTM3U\n#EXT-X-START:TIME-OFFSET=0\n#EXTINF:60,\nx.ts", "hls", 200)
         self.assertEqual(fields["rewind_seconds"], 60)
+
+    def test_play_between_preview_read_and_capture_wins(self):
+        entry = {"xmltv_id": "src.x", "captured_at": 300}
+        fastchannels._preview_history(entry, '<MPD type="dynamic" timeShiftBufferDepth="PT1H"/>', "dash", 100)
+        source = "widevine " + fastchannels.rewind_mark(self.provider, entry)
+        played = {"at": 200, "seconds": 900}
+        state = {"rewind_seconds": {source+" src.x": played}}
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 900)
+        played["at"] = 90
+        self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 3600)
 
     def test_source_estimate_tracks_recovery_and_ignores_jitter(self):
         for name, seconds, estimate in (("x", 1200, 1200), ("x", 1203, 1200), ("y", 800, 800),

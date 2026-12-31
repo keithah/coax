@@ -216,15 +216,19 @@ def hls_history(text):
 
 
 def dash_history(body):
-    """The advertised window on a live DASH manifest already fetched by the relay."""
+    """Seconds of DASH history. None means unknown, zero means no rolling window."""
     from app.recordings.dash import _seconds
     try:
         root = ET.fromstring(body)
-        if _local(root) == "MPD" and root.get("type") == "dynamic":
-            return _seconds(root.get("timeShiftBufferDepth")) or 0
+        if _local(root) == "MPD":
+            if root.get("type") == "static":
+                return 0
+            duration = root.get("timeShiftBufferDepth", "").strip()
+            if root.get("type") == "dynamic" and duration not in ("", "P", "PT"):
+                return _seconds(duration)
     except (ET.ParseError, LookupError, ValueError):
         pass
-    return 0
+    return None
 
 
 def starts_early(provider, url, kept=None):
