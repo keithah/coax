@@ -332,6 +332,18 @@ class LinkApiTests(ClientApiCase):
             self.linked()
             post.assert_not_called()
 
+    def test_invalid_remote_address_is_never_sent_to_discovery(self):
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with mock.patch.object(self.app.discovery, "call") as call:
+            for url in ("http://tv.example.org", "https://user:pass@tv.example.org", "https://tv.example.org/?t=secret",
+                        "https://tv.example.org/private", "https://tv.example.org:invalid"):
+                with mock.patch.dict(os.environ, COAX_REMOTE_URL=url):
+                    self.app.discovery.sync()
+            call.assert_not_called()
+            with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://TV.example.org:443/"):
+                self.app.discovery.sync()
+            call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
+
     def test_away_approval_requires_tv_secret_and_signed_in_account(self):
         import hashlib
         secret = "a" * 64

@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from urllib.parse import urlsplit
 
 import requests
 
@@ -32,7 +33,17 @@ class Discovery:
             return ""
         fixed = os.getenv("COAX_REMOTE_URL", "").rstrip("/")
         if fixed:
-            return fixed
+            # Reject credentials, paths and query strings before any registration leaves coax.
+            try:
+                parts = urlsplit(fixed)
+                host, port = parts.hostname, parts.port
+            except ValueError:
+                return ""
+            if not host or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
+                return ""
+            if fixed.lower() != "https://" + host + (f":{port}" if port else ""):
+                return ""
+            return "https://" + host + (f":{port}" if port and port != 443 else "")
         state = self.app.tunnel.status() if self.app.tunnel else {}
         return state.get("url", "") if state.get("state") == "connected" else ""
 
