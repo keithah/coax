@@ -391,7 +391,7 @@ class Browser:
                 if row.kind == "coax" and row.channel_id in listed]
         # Keep live source priority intact. Only fill missing rows from the retained schedule.
         missing = {row.channel_id for row in rows if not row.source}
-        if missing and start < self._now():
+        if missing and start < int(self._now()):
             rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history=True)
                         if row.channel_id in missing)
         # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.

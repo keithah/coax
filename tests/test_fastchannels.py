@@ -1178,13 +1178,14 @@ class ResolveTests(unittest.TestCase):
             fastchannels.mark_rewind(self.provider, entry, 3601, "widevine", snapshot=state)
 
     def test_play_between_preview_read_and_capture_wins(self):
-        entry = {"xmltv_id": "src.x", "captured_at": 300}
-        fastchannels._preview_history(entry, '<MPD type="dynamic" timeShiftBufferDepth="PT1H"/>', "dash", 100)
+        now = time.time()
+        entry = {"xmltv_id": "src.x", "captured_at": now+200}
+        fastchannels._preview_history(entry, '<MPD type="dynamic" timeShiftBufferDepth="PT1H"/>', "dash", now)
         source = "widevine " + fastchannels.rewind_mark(self.provider, entry)
-        played = {"at": 200, "seconds": 900}
+        played = {"at": now+100, "seconds": 900}
         state = {"rewind_seconds": {fastchannels._channel_prefix(source) + "src.x": played}}
         self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 900)
-        played["at"] = 90
+        played["at"] = now-10
         self.assertEqual(fastchannels.rewind_seconds(state, self.provider, entry, "widevine"), 3600)
 
     def test_source_estimate_tracks_recovery_and_ignores_jitter(self):
@@ -1330,6 +1331,25 @@ class ResolveTests(unittest.TestCase):
         self.assertNotIn("rewind_seconds", got)
         self.assertNotIn("widevine", got)
         self.assertNotIn("captured_at", got)
+
+    def test_steady_plays_renew_an_unchanged_depth(self):
+        entry = {"xmltv_id": "src.x"}
+        with patch.object(fastchannels, "time", wraps=time) as clock:
+            for day in range(9):
+                clock.time.return_value = 100 + day * 86400
+                snapshot = fastchannels.load_state("p9")
+                if day:
+                    self.assertEqual(fastchannels.rewind_seconds(snapshot, self.provider, entry, "widevine"), 900)
+                fastchannels.mark_rewind(self.provider, entry, 900, "widevine", snapshot=snapshot)
+            clock.time.return_value += fastchannels.REWIND_FOR
+            self.assertFalse(fastchannels.load_state("p9")["rewind_seconds"])
+
+    def test_expired_preview_is_not_carried_across_variant_failures(self):
+        fresh = {"preview_url": "/same"}
+        prior = dict(fresh, rewind_seconds=720, rewind_at=time.time()-fastchannels.REWIND_FOR)
+        fastchannels._keep_history(fresh, prior, time.time())
+        self.assertNotIn("rewind_seconds", fresh)
+        self.assertIsNone(fastchannels.rewind_seconds({}, self.provider, prior, "widevine"))
 
     def test_expired_channel_no_longer_limits_source_estimate(self):
         with patch.object(fastchannels, "time", wraps=time) as clock:

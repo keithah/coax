@@ -871,13 +871,17 @@ def built_from(source, url, provider):
 
 
 def _history_origin(url, provider):
-    """Line selection may rotate credentials and hosts. Match the set of configured Xtream guide servers."""
+    """Line selection can rotate hosts. Use the provider address for its generated Xtream guides."""
     if provider and provider.get("type") == "xtream" and not (provider.get("xmltv_url") or "").strip():
         from app.guide import xmltv
         urls = {_guide_of(xmltv.provider_xmltv_url(dict(provider, lines=[line])), provider)
                 for line in provider.get("lines") or [] if isinstance(line, dict) and line.get("enabled", True)}
         if url in urls:
-            url = "\n".join(sorted(urls))
+            # Adding or toggling a line does not change the provider. An unrelated address still starts fresh.
+            primary = provider.get("server") or next((line.get("server") for line in provider.get("lines") or []
+                                                       if isinstance(line, dict) and line.get("server")), "")
+            if primary:
+                url = "xtream:" + primary.strip().rstrip("/")
     return hashlib.sha256(url.encode()).hexdigest()
 
 

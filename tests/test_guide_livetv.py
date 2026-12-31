@@ -412,6 +412,18 @@ class FallbackCopyTest(LivetvCase):
         self.assertEqual(len(ch2_progs), 1)
         self.assertEqual(ch2_progs[0].findtext("title"), "Copied Show")
 
+    def test_retained_history_does_not_hide_live_or_future_fallback(self):
+        cfg = _cfg([_channel(1, "News One")], [_lineup("main", [1])])
+        def stamp(offset):
+            return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(NOW + offset))
+
+        self._write_today_file("main", "".join(
+            f'<programme start="{stamp(start)}" stop="{stamp(stop)}" channel="coax-1"><title>{title}</title></programme>'
+            for start, stop, title in [(-3600, -1800, "Duplicate"), (-1800, 900, "Live"), (900, 2700, "Next")]))
+        browser = StubBrowser({1: [_prog(1, NOW-3600, NOW-1800, "Earlier")]})
+        root = self._parse_xml(livetv.generate("main", cfg, browser, now=NOW))
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier", "Live", "Next"])
+
     def test_fallback_drops_filler_programmes(self):
         """Fallback programmes that are filler (channel name as title) are dropped."""
         T = NOW

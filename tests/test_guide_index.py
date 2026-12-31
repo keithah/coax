@@ -139,11 +139,12 @@ class IndexTest(unittest.TestCase):
         def stamp(ts):
             return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
 
-        provider = {"id": "rotation", "type": "xtream", "lines": [
+        provider = {"id": "rotation", "type": "xtream", "server": "http://tv.test", "lines": [
             {"server": "http://tv.test"}, {"server": "http://other.test"}]}
         for offset, start, host in ((0, n-100, "tv.test"), (5*3600, n+100, "other.test")):
             with mock.patch.object(index, "time", wraps=time) as clock:
                 clock.time.return_value = n + offset
+                provider["lines"][0]["enabled"] = not offset
                 sink = index.provider_sink("rotation", f"http://{host}/xmltv.php?line={offset}", provider)
                 self.assertIsNotNone(sink)
                 sink.element(ET.Element("channel", id="c"))

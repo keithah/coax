@@ -613,7 +613,7 @@ def _channel_prefix(source):
 def _expire_rewind(depths):
     """Rebuild source minima when a playback sample expires, including channels no longer in the lineup."""
     cutoff = time.time() - REWIND_FOR
-    expired = [key for key, row in depths.items() if isinstance(row, dict) and _stamp(row.get("at")) < cutoff]
+    expired = [key for key, row in depths.items() if isinstance(row, dict) and _stamp(row.get("at")) <= cutoff]
     if not expired:
         return
     for key in expired:
@@ -621,8 +621,13 @@ def _expire_rewind(depths):
     for key in list(depths):
         if not isinstance(depths[key], dict):
             del depths[key]
-    for row in list(depths.values()):
+    for key, row in list(depths.items()):
         source, depth = row.get("source"), _measurement(row)
+        if source is None and key.startswith('"'):   # earlier samples only kept the quoted key
+            try:
+                source, _ = json.JSONDecoder().raw_decode(key)
+            except ValueError:
+                continue
         if isinstance(source, str) and depth:
             depths[source] = min(depths.get(source, depth), depth)
 
@@ -637,6 +642,8 @@ def rewind_seconds(state, provider, entry, system):
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
     captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
+    if _stamp(captured) and captured <= time.time() - REWIND_FOR:
+        seconds = None
     played = depths.get(_channel_prefix(source) + (entry.get("xmltv_id") or ""))
     measured = _measurement(played)
     if measured is not None and (seconds is None or played["at"] >= _stamp(captured)):
@@ -645,7 +652,11 @@ def rewind_seconds(state, provider, entry, system):
 
 
 def _depth_changed(state, provider, entry, system, channel, seconds):
-    previous = _measurement(state["rewind_seconds"].get(channel))
+    sample = state["rewind_seconds"].get(channel)
+    previous = _measurement(sample)
+    # Renew a steady window once a day, not on every manifest poll.
+    if previous is not None and time.time() - sample["at"] >= 86400:
+        return True
     selected = rewind_seconds(state, provider, entry, system)
     # Ignore segment-length jitter, but never ignore a change in availability.
     return any(n is None or bool(n) != bool(seconds) or abs(n - seconds) >= 10 for n in (previous, selected))
@@ -1163,9 +1174,10 @@ def _keep_history(fresh, prior, captured, tune=False):
     if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
             and fresh.get("license_type") == prior.get("license_type")):
-        if "rewind_seconds" in prior:
+        measured = _stamp(prior.get("rewind_at", captured))
+        if "rewind_seconds" in prior and measured > time.time() - REWIND_FOR:
             fresh["rewind_seconds"] = prior["rewind_seconds"]
-            fresh["rewind_at"] = prior.get("rewind_at", captured)
+            fresh["rewind_at"] = measured
         if tune and "rewind_retry_at" in prior:
             fresh.setdefault("rewind_retry_at", prior["rewind_retry_at"])
 
