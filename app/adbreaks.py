@@ -50,6 +50,30 @@ def _joined(spans):
     return out
 
 
+def _playlist_cues(lines):
+    """An undated or unmatched cue can be the only remaining evidence of a marked channel."""
+    returns, non_ads = set(), set()
+    for line in lines:
+        if not line.startswith("#"):
+            continue
+        tag, _, value = line.partition(":")
+        if tag in ("#EXT-X-CUE-IN", "#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
+            return True
+        if tag == "#EXT-X-DATERANGE":
+            attrs = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', value))
+            ident = attrs.get("ID")
+            if "SCTE35-OUT" in attrs:
+                if admarks._is_ad(attrs["SCTE35-OUT"]):
+                    return True
+                if ident:
+                    non_ads.add(ident)
+            if "SCTE35-IN" in attrs:
+                returns.add(ident)
+        elif (cue := admarks.binary_cue(tag, value)) and cue[4] != "cancel":
+            return True
+    return bool(returns - non_ads)
+
+
 def _dash_cues(body):
     # A namespace alone can be on every channel, including channels without ads.
     return bool(re.search(rb"""(?:<(?:[\w.-]+:)?(?:Inband)?EventStream\b[^>]*\bschemeIdUri\s*=\s*["'][^"']*scte|<(?:[\w.-]+:)?(?:Signal|SpliceInfoSection)\b)""",
@@ -490,9 +514,7 @@ class Ads:
                 # A cue may scroll out of the playlist before another viewer arrives.
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
                                          or any(r[2] for r in source["marks"].ranges.values())
-                                         or "#EXT-X-CUE-IN" in text or "#EXT-X-CUE-OUT" in text
-                                         or "SCTE35-IN=" in text
-                                         or any(admarks._is_ad(value) for value in re.findall(r'SCTE35-OUT=([^,\s]+)', text)))
+                                         or _playlist_cues(lines))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",

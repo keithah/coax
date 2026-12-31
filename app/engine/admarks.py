@@ -106,6 +106,17 @@ def _number(text):
         return None
 
 
+def binary_cue(name, value):
+    """A binary SCTE-35 playlist tag, including a return without a matching start."""
+    if name not in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
+        return None
+    cue = re.search(r'CUE="([^"]+)"', value)
+    try:
+        return splice(base64.b64decode(cue[1] if cue else value.split(",")[0]))
+    except ValueError:
+        return None
+
+
 def _is_ad(text):
     """Whether the SCTE35-OUT of a date range can be an ad's: not when it is a whole message that says something else."""
     try:
@@ -265,15 +276,10 @@ class Marks:
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
                 self.open, self.lost = None, False
-            elif name in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
-                cue = re.search(r'CUE="([^"]+)"', value)
-                try:
-                    said = splice(base64.b64decode(cue[1] if cue else value.split(",")[0]))
-                except ValueError:
-                    continue
-                if said and said[0]:
+            elif (said := binary_cue(name, value)):
+                if said[0]:
                     self._start(said[2])
-                elif said and said[4] != "cancel":
+                elif said[4] != "cancel":
                     self.open = None
         if not self.open:
             return []

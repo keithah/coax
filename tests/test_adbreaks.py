@@ -1,4 +1,5 @@
 """Where the ads are in clear and protected plays (POST /client/v1/ads, app/adbreaks.py)."""
+import base64
 import json
 import os
 import unittest
@@ -6,7 +7,7 @@ from unittest import mock
 
 from app import adbreaks, audit, hlscut, hub, renditions, share
 from app.guide import output
-from tests.test_admarks import VIDEO, cue, packet, picture, tables
+from tests.test_admarks import VIDEO, cue, packet, picture, splice_insert, tables
 from tests.test_auth_server import remote
 from tests.test_captionlog import batch
 from tests.test_drm_relay import CDN, FP, MPD, RelayCase
@@ -681,6 +682,19 @@ class AdsTests(RelayCase):
         self.playing_bridge(tables() + picture(50))
         with mock.patch.object(adbreaks.admarks, "_is_ad", return_value=False):
             self.assertEqual(self.bridge(), "direct")
+
+    def test_a_matched_non_ad_return_does_not_block_the_join(self):
+        self.media = playlist(12, {1: '#EXT-X-DATERANGE:ID="other",SCTE35-OUT=0x02',
+                                   4: '#EXT-X-DATERANGE:ID="other",SCTE35-IN=0x01'})
+        self.playing_bridge(tables() + picture(50))
+        with mock.patch.object(adbreaks.admarks, "_is_ad", return_value=False):
+            self.assertEqual(self.bridge(), "ready")
+
+    def test_a_binary_return_is_evidence_even_after_the_start_scrolled_out(self):
+        back = base64.b64encode(splice_insert(None, None, False)).decode()
+        self.media = playlist(12, {1: SPLICE % back})
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "direct")
 
     def test_redirected_dash_can_gain_cues(self):
         self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'
