@@ -599,7 +599,7 @@ paths:
                 required: [device_code, user_code, expires_in, interval]
                 properties:
                   device_code: {type: string, description: "For /client/v1/link/poll only."}
-                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, none that look alike."}
+                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, including at least one letter."}
                   expires_in: {type: integer, description: "Seconds until both codes end."}
                   interval: {type: integer, description: "Seconds to wait between polls."}
         "400": {$ref: "#/components/responses/Error"}
@@ -620,7 +620,11 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
   /client/v1/link/poll:
     post:
-      summary: Ask whether the code was typed yet. The first answer after that has the token, once.
+      summary: Check for approval and collect the device token once.
+      description: |
+        Remote polls can return pending while the server confirms readiness with the pairing service.
+        If the approved HTTPS address changes or discovery stops before redemption, the grant expires.
+        Get a new code on the TV to approve the new address.
       security: []
       requestBody:
         required: true
@@ -684,7 +688,7 @@ paths:
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
-          description: The TV gets its token at its next poll.
+          description: The TV can collect its token on the next poll. Show the device name and compare away_url with the TV before connecting.
           content:
             application/json:
               schema:

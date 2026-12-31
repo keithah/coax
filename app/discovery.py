@@ -26,6 +26,7 @@ class Discovery:
         self.handle = hashlib.sha256(self.key.encode()).hexdigest()
         self.published = ""
         self.until = 0
+        self.remove_until = 0
         self.wake = threading.Event()
         self.stopped = False
         self.invalid_address = False
@@ -77,18 +78,27 @@ class Discovery:
 
     def sync(self):
         url = self.address()
+        if self.published and url != self.published:
+            self.published, self.until = "", 0
+            self.app.links.cancel_remote()
         if not url:
-            if self.published:
-                self.app.links.cancel_remote()
-                self.published, self.until = "", 0
-                self.call("/remove")  # an unreachable registration expires in five minutes
+            if time.monotonic() < self.remove_until:
+                self.call("/remove")
+                self.remove_until = 0
             return
-        if url != self.published or time.monotonic() >= self.until - 180:
+        now = time.monotonic()
+        if url != self.published or now >= self.until - 180:
+            # Even a lost response may have registered this server.
+            self.remove_until = now + 305
             self.call("/register", id=self.app.identity["id"], url=url)
-            self.published, self.until = url, time.monotonic() + 295
+            self.published, self.until = url, now + 295
+
+    def active_url(self):
+        url = self.published
+        return url if url and url == self.address() and time.monotonic() < self.until else ""
 
     def active(self):
-        return bool(self.published and self.published == self.address() and time.monotonic() < self.until)
+        return bool(self.active_url())
 
     def claim(self, code):
         if not self.active():
@@ -112,5 +122,9 @@ class Discovery:
             except Unavailable:
                 if not failed:
                     logging.getLogger(__name__).warning("Remote discovery unavailable. Check the pairing service and remote address.")
+                failed = True
+            except Exception as exc:  # noqa: BLE001 - never log request details or credentials
+                if not failed:
+                    logging.getLogger(__name__).warning("Remote discovery failed (%s). Retrying.", type(exc).__name__)
                 failed = True
             self.wake.wait(15)

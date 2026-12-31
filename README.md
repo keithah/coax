@@ -3226,11 +3226,13 @@ While enabled, coax registers its server ID and remote address with the
 remembers a private lookup link. Anyone with that link can look up the address.
 Passwords, device tokens and video stay out of the pairing service.
 
-Turning discovery off requests removal and stops new remote pairing. A failed
-removal expires within five minutes. Already linked devices keep their access
+Turning discovery off cancels uncollected approvals and requests removal.
+If removal fails, coax retries. The registration expires within five minutes
+without renewal. Already linked devices keep their access
 until revoked or expired. If a temporary tunnel changes address, pair again
 to approve the new address. **Forget server** clears the current browser's
-lookup link. Revoke a TV under **Settings > Access > Devices**.
+lookup link. To revoke a TV under **Settings > Access > Devices**, look for
+the Remote TV name and six characters shown when you approved it.
 
 ### Signing in
 

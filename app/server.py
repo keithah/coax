@@ -3103,9 +3103,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"token": token, "device_id": device_id, "user": account["name"],
                     "role": self._device_role(account, opened, made)}
         device_code = self._body_object(limit=4096).get("device_code")
-        if isinstance(device_code, str) and device_code.startswith("remote:") and not self.app.store.get()["access"]["remote_discovery"]:
-            return {"status": "expired"}
-        answer = self.app.links.poll(device_code, create)
+        answer = self.app.links.poll(device_code, create, self.app.discovery.active_url)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
@@ -3940,7 +3938,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("Enter the six digits on your TV.")
             if self.trusted:
                 self._as_cookie_account()
-            if self.trusted or self.account.get("default") or (self.device and self.device.get("home")):
+            if self.trusted or self.account.get("default"):
                 raise ApiError(403, "Sign in on your phone first.")
         pin, linked_by, profile = None, None, None
         if self.trusted:
@@ -3976,23 +3974,25 @@ class Handler(BaseHTTPRequestHandler):
         if away:
             service = self.app.discovery
             try:
-                approved_url = service.published
+                approved_url = service.active_url()
                 proof = service.claim(code)
-                if service.published != approved_url:
+                if not approved_url or service.active_url() != approved_url:
                     raise lazy("app.discovery").Unavailable()
-                device = proof and service.active() and self.app.links.remote(
-                    proof, user, cap, linked_by, still, pin, pin and role, profile)
-                if device:
+                links = self.app.links
+                pending = proof and links.remote(proof, approved_url, user, cap, linked_by, still, pin, pin and role, profile)
+                device = None
+                if pending:
                     try:
                         service.call("/ready", code=code, proof=proof)
-                        if service.published != approved_url:
+                        if service.active_url() != approved_url:
                             raise lazy("app.discovery").Unavailable()
-                    except lazy("app.discovery").Unavailable:
-                        self.app.links.cancel_remote(proof)
-                        raise
+                        device = links.finish_remote(proof, pending, still)
+                    finally:
+                        if not device:
+                            links.cancel_remote(proof, pending)
             except lazy("app.discovery").Unavailable:
                 fails.refund(address)
-                raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.")
+                raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None
         else:
             device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:

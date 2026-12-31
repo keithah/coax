@@ -1036,25 +1036,35 @@ class Links:
             link.update(user=user, cap=cap, linked_by=linked_by or user, pin=pin, top=top, profile=profile)
             return link["name"], link["kind"]
 
-    def remote(self, proof, user, cap, linked_by, still, pin, top, profile):
-        """Only the TV that generated the secret can redeem this approval."""
+    def remote(self, proof, url, user, cap, linked_by, still, pin, top, profile):
+        """Keep the owner for end_user, but block redemption until /ready succeeds."""
         with self.lock:
             key = "remote:" + proof
             if key in self._live() or not still():
                 return None
-            self.items[key] = dict(code=None, name="Remote TV", kind="tv", started=time.monotonic(),
-                                   polled=None, user=user, cap=cap, linked_by=linked_by or user,
-                                   pin=pin, top=top, profile=profile)
-            return "Remote TV", "tv"
+            link = dict(code=None, name="Remote TV " + secrets.token_hex(3), kind="tv", started=time.monotonic(),
+                        polled=None, user=user, cap=cap, linked_by=linked_by or user,
+                        pin=pin, top=top, profile=profile, url=url, ready=False)
+            self.items[key] = link
+            return link
 
-    def cancel_remote(self, proof=None):
+    def finish_remote(self, proof, link, still):
+        with self.lock:
+            if self._live().get("remote:" + proof) is not link or not still():
+                return None
+            link["ready"] = True
+            return link["name"], link["kind"]
+
+    def cancel_remote(self, proof=None, link=None):
         with self.lock:
             if proof:
-                self.items.pop("remote:" + proof, None)
+                key = "remote:" + proof
+                if link is None or self.items.get(key) is link:
+                    self.items.pop(key, None)
             else:
                 self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
 
-    def poll(self, device_code, create):
+    def poll(self, device_code, create, active_url=lambda: ""):
         """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
         profile).
         create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
@@ -1067,6 +1077,12 @@ class Links:
             link = self._live().get(device_code) if isinstance(device_code, str) else None
             if not link:
                 return "expired"
+            if "url" in link:
+                if link["url"] != active_url():
+                    del self.items[device_code]
+                    return "expired"
+                if not link["ready"]:
+                    return "pending"
             if link["polled"] is not None and now - link["polled"] < LINK_POLL:
                 return "slow_down"
             link["polled"] = now

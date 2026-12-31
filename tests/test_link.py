@@ -1,11 +1,12 @@
 """Linking a TV with a code (/client/v1/link): start on the TV, approve by somebody signed in, poll for the token."""
+import hashlib
 import json
 import os
 import threading
 import unittest
 from unittest import mock
 
-from app import auth
+from app import auth, discovery
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD, ClientApiCase
 
@@ -352,8 +353,109 @@ class LinkApiTests(ClientApiCase):
                 self.app.discovery.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
 
+    def test_discovery_http_responses(self):
+        call = self.app.discovery.call
+        with mock.patch.object(discovery.requests, "post") as post:
+            resp = post.return_value
+            resp.status_code = 400
+            self.assertEqual(call("/claim"), {})
+            for resp.status_code in (400, 429, 503, 302):
+                self.assertRaises(discovery.Unavailable, call, "/register")
+            resp.status_code = 200
+            resp.json.side_effect = [[], ValueError(), {"proof": "a" * 64}]
+            for _ in range(2):
+                self.assertRaises(discovery.Unavailable, call, "/claim")
+            self.assertEqual(call("/claim"), {"proof": "a" * 64})
+            self.assertFalse(post.call_args.kwargs["allow_redirects"])
+            post.side_effect = discovery.requests.ConnectionError()
+            self.assertRaises(discovery.Unavailable, call, "/claim")
+            post.reset_mock()
+            with mock.patch.object(discovery, "SERVICE", "http://example.org"):
+                self.assertRaises(discovery.Unavailable, call, "/claim")
+            post.assert_not_called()
+
+    def test_discovery_retries_unexpected_errors_without_logging_private_details(self):
+        service = self.app.discovery
+        with mock.patch.object(service, "sync", side_effect=[RuntimeError("private"), None]) as sync, \
+                mock.patch.object(service.wake, "wait", lambda _: setattr(service, "stopped", sync.call_count >= 2)), \
+                self.assertLogs("app.discovery") as logs:
+            service.run()
+        self.assertEqual(sync.call_count, 2)
+        self.assertNotIn("private", str(logs.output))
+
+    def discovery(self):
+        service = self.app.discovery
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        for patch in (mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"),
+                      mock.patch.object(service, "call")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        service.sync()
+        service.call.reset_mock()
+        service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
+        return service
+
+    def test_wrong_and_duplicate_away_codes_count_toward_limit(self):
+        service = self.discovery()
+        self.assertEqual(self.approve("abc123", "Sam", away=True)[0], 400)
+        service.call.assert_not_called()
+        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        for _ in range(auth.FAIL_LIMIT):
+            status, answer = self.approve("123456", "Sam")
+            self.assertEqual(status, 403)
+            self.assertIn("already claimed", answer["error"])
+            service.call.return_value = {}
+        self.assertEqual(self.approve("123456", "Sam")[0], 429)
+        self.assertEqual(sum(r["event"] == "link_failed" for r in self.events()), auth.FAIL_LIMIT)
+
+    def test_away_approval_cannot_be_redeemed_during_ready_or_after_a_failed_check(self):
+        service = self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+
+        def reply(path, **body):
+            if path == "/ready":
+                self.assertEqual(self.poll(link)[1]["status"], "pending")
+                if failure == "timeout":
+                    raise discovery.Unavailable()
+            if path == failure:
+                service.published = "https://other.example.org"
+            return service.call.return_value
+
+        service.call.side_effect = reply
+        for failure in ("/claim", "/ready", "timeout"):
+            service.published = service.address()
+            self.assertEqual(self.approve("123456", "Sam")[0], 503)
+            self.assertEqual(self.poll(link)[1]["status"], "expired")
+
+    def test_away_approval_requires_same_address_until_redemption(self):
+        service = self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+        local = self.linked()
+        for sync in (False, True):
+            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://other.example.org"):
+                if sync:
+                    service.sync()
+                    service.call.assert_called_with("/register", id=self.app.identity["id"], url=service.address())
+                else:
+                    self.assertEqual(self.poll(link)[1]["status"], "expired")
+            service.sync()
+            self.assertEqual(self.poll(link)[1]["status"], "expired")
+        self.assertIn("token", self.poll(local)[1])
+
+    def test_removal_failure_retries_and_cancels_remote_grants_immediately(self):
+        service = self.discovery()
+        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        self.store.update(lambda c: c["access"].update(remote_discovery=False))
+        service.call.side_effect = [discovery.Unavailable(), {}]
+        self.assertRaises(discovery.Unavailable, service.sync)
+        self.assertFalse(service.active())
+        self.assertFalse(self.app.links.items)
+        service.sync()
+        service.sync()
+        self.assertEqual(service.call.call_args_list[-2:], [mock.call("/remove")] * 2)
+
     def test_tunnel_claim_failures_leave_no_usable_grant(self):
-        import hashlib
         from app.discovery import Unavailable
         service = self.app.discovery
         secret = "a" * 64
@@ -371,7 +473,6 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.poll({"device_code": "remote:\ud800"})[1]["status"], "expired")
 
     def test_away_approval_requires_tv_secret_and_signed_in_account(self):
-        import hashlib
         secret = "a" * 64
         proof = hashlib.sha256(secret.encode()).hexdigest()
         service = self.app.discovery
@@ -400,7 +501,6 @@ class LinkApiTests(ClientApiCase):
             self.assertEqual(self.ask("GET", "/me", answer["token"])[0], 200)
 
     def test_signed_in_phone_and_home_browser_can_approve_away_codes(self):
-        import hashlib
         service = self.app.discovery
         with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"), mock.patch.object(service, "call") as call:
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
@@ -417,6 +517,8 @@ class LinkApiTests(ClientApiCase):
                     status, answer = self.ask("POST", "/link/approve", body={"user_code": "012345", "role": "viewer"},
                                               Cookie=cookie)
                 self.assertEqual(status, 200, answer)
+                self.assertAnswer(answer, "link-approve-away")
+                self.assertRegex(answer["device_name"], r"^Remote TV [0-9a-f]{6}$")
                 self.assertTrue(answer["away"])
                 self.assertEqual(answer["away_url"], "https://tv.example.org")
                 got = self.poll({"device_code": "remote:" + secret})[1]

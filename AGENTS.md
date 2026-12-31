@@ -30,7 +30,11 @@ app/
                      apps), static web UI
   discovery.py       opt-in remote TV pairing (access.remote_discovery, default false). Register COAX_REMOTE_URL
                      or the tunnel with COAX_PAIR_SERVICE (pairing/ Worker). Six-digit codes need a signed-in account.
-                     link.html?away= pre-fills one. The TV redeems remote:<secret> directly with auth.Links.poll.
+                     link.html?away= pre-fills one. /api/discovery reports the session role at home, whether discovery
+                     is enabled and the active server's remember link. Links.remote reserves the proof for the current
+                     HTTPS address. Only after /ready succeeds and the address and session still match does finish_remote
+                     allow auth.Links.poll to redeem remote:<secret>. Poll checks the active address under the link lock.
+                     A changed or removed address cancels remote approvals. Failed removal retries at the next sync.
   auth.py            users (accounts, profiles, grants, the default user), sessions, device tokens, TV links,
                      failed sign-in limits, and migrate() for the files from before users had ids; see "Remote access"
   access.py          what a user and profile may list and play, and a device's role; pure functions, no I/O
@@ -204,7 +208,7 @@ mode gracenote|xmltv|none, station_id, xmltv_id, ...; one source only: `config.o
 drops the XMLTV id beside it, on every load and save; new channels start as gracenote with the provider tvg-id
 as an Auto-match hint; a stored "both" in XMLTV-only lineups becomes xmltv), `lineups`
 (id, name, guide source, channel ids, sort, start_number, enabled, DVR options), `xmltv_sources`, `gracenote.regions`,
-`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true, `collect_captions` false; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
+`backups`, `timezone`, `access` (`require_signin_at_home` false, `home_device_admin` true, `collect_captions` false, `remote_discovery` false; saved by an admin only, kept through a restore; `home_device_admin` has no switch and is read only when the default user is first made (`auth.migrate` at startup or a restore, `Users.default()` after), as its first role, and ignored after), `plex` and the other video on demand settings (kept and validated, unused since VOD was removed; `PUT /api/config` ignores a `plex` block; an old `kodi` key is dropped at load and on a save), `autosave_minutes` (unused since the held
 suggestions replaced autosave),
 `thesportsdb_key` (masked like the Jellyfin key), `sports.game_limit` (100: the game channels one local day of
 coax's time zone may hold, `guide.limit`; the Sports page's box calls `POST /api/sports/limit`), per provider `event_groups` (group name -> `{kind: slots, zone}` or

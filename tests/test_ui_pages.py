@@ -94,6 +94,17 @@ setTimeout(() => {
         got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);")
         self.assertEqual(got["more"], ["viewer"])
 
+    def test_a_home_guest_needs_to_sign_in_for_six_digits(self):
+        got = self.page("http://coax.local/link.html", {"user": "local", "local": True, "enabled": True},
+                        [{"role": "admin", "pin": True, "owner": True}],
+                        """for (const value of ["012345", "ABC123"]) {
+                          els.linkCode.value = value; els.linkCode.on.input();
+                          els.linkRole.value = "viewer"; els.linkRole.on.change();
+                          more.push([els.linkBtn.disabled, els.linkPinField.hidden, els.linkNote.textContent]);
+                        }""")
+        self.assertEqual(got["more"], [[True, True, "Open the remote address and sign in to approve this TV."],
+                                      [False, False, ""]])
+
     def test_discovery_changes_account_only_for_six_digits(self):
         got = self.page("http://coax.local/link.html",
                         {"user": "local", "local": True, "signed_role": "manager", "enabled": True, "remember": "https://pair.example/#id"},

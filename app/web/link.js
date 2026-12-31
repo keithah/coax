@@ -26,7 +26,9 @@ async function ask(url, body) {
   return data;
 }
 
-const ready = () => { $("linkBtn").disabled = !most || !form.elements.role.value; };
+const signInNote = "Open the remote address and sign in to approve this TV.";
+let needsSignIn = false;
+const ready = () => { $("linkBtn").disabled = needsSignIn || !most || !form.elements.role.value; };
 
 function draw() {
   const top = ROLES.findIndex(([id]) => id === most);
@@ -73,8 +75,9 @@ async function start() {
     draw();
     if (away) {
       if (local) {
-        $("linkBtn").disabled = true;
-        show("linkError", "Open the remote address and sign in to approve this TV.");
+        needsSignIn = true;
+        ready();
+        show("linkError", signInNote);
         return;
       }
       form.elements.role.value = "viewer";
@@ -86,12 +89,17 @@ async function start() {
       const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
       if (remote === numeric) return;
       numeric = remote;
-      if (main && status?.signed_role && status.enabled) {
+      if (main && status?.signed_role) {
         local = !remote;
         most = remote ? status.signed_role : main.role;
-        $("linkPinField").hidden = remote || !main.pin;
       }
+      needsSignIn = remote && local;
+      $("linkPinField").hidden = remote || !main?.pin;
       draw();
+      if (needsSignIn) {
+        show("linkNote", signInNote);
+        return;
+      }
       if (remote) {
         form.elements.role.value = "viewer";
         ready();
@@ -114,6 +122,7 @@ form.elements.code.addEventListener("input", () => { drawQr(); resetAccount(); }
 form.elements.role.addEventListener("change", ready);
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (needsSignIn) return;
   show("linkError", "");
   show("linkDone", "");
   $("linkBtn").disabled = true;
@@ -123,7 +132,7 @@ form.addEventListener("submit", async (e) => {
     if (form.dataset?.own) body.own = true;
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
-    show("linkDone", done.away ? `Approved. Choose Connect only if the TV shows ${done.away_url}.` :
+    show("linkDone", done.away ? `Approved ${done.device_name}. Choose Connect only if the TV shows ${done.away_url}.` :
       `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
     form.elements.code.value = form.elements.pin.value = "";
     resetAccount();
