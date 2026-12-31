@@ -677,7 +677,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
-                away: {type: boolean, description: "Six-digit codes automatically use remote discovery. A signed-in browser or app can approve. Local codes always contain a letter."}
+                away: {type: boolean, description: "True requires a six-digit code or returns 400. Six-digit codes automatically use remote discovery. A signed-in browser or app can approve. Local codes always contain a letter."}
                 own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
@@ -690,6 +690,8 @@ paths:
                 required: [device_name, kind, user, role]
                 properties:
                   device_name: {type: string}
+                  away: {type: boolean, description: "True for a remote approval."}
+                  away_url: {type: string, description: "For remote approval, the HTTPS address to compare with the TV."}
                   kind: {$ref: "#/components/schemas/Kind"}
                   user: {type: string}
                   role: {$ref: "#/components/schemas/Role"}
@@ -702,6 +704,11 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
           description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: Remote discovery is unavailable. Get a new code on the TV or connect manually.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}

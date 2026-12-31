@@ -344,13 +344,31 @@ class LinkApiTests(ClientApiCase):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         with mock.patch.object(self.app.discovery, "call") as call:
             for url in ("http://tv.example.org", "https://user:pass@tv.example.org", "https://tv.example.org/?t=secret",
-                        "https://tv.example.org/private", "https://tv.example.org:invalid"):
+                        "https://tv.local", "https://tv.example.org/private", "https://tv.example.org:invalid"):
                 with mock.patch.dict(os.environ, COAX_REMOTE_URL=url):
                     self.app.discovery.sync()
             call.assert_not_called()
             with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://TV.example.org:443/"):
                 self.app.discovery.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
+
+    def test_tunnel_claim_failures_leave_no_usable_grant(self):
+        import hashlib
+        from app.discovery import Unavailable
+        service = self.app.discovery
+        secret = "a" * 64
+        proof = hashlib.sha256(secret.encode()).hexdigest()
+        with mock.patch.dict(os.environ, COAX_REMOTE_URL=""), mock.patch.object(self.app, "tunnel") as tunnel, \
+                mock.patch.object(service, "call") as call:
+            tunnel.status.return_value = {"state": "connected", "url": "https://tv.example.org"}
+            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+            service.sync()
+            call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
+            call.side_effect = [Unavailable(), {"proof": proof}, Unavailable()]
+            for code in ("123456", "654321"):
+                self.assertEqual(self.approve(code, "Sam")[0], 503)
+                self.assertEqual(self.poll({"device_code": "remote:" + secret})[1]["status"], "expired")
+            self.assertEqual(self.poll({"device_code": "remote:\ud800"})[1]["status"], "expired")
 
     def test_away_approval_requires_tv_secret_and_signed_in_account(self):
         import hashlib
@@ -397,6 +415,7 @@ class LinkApiTests(ClientApiCase):
                                               Cookie=cookie)
                 self.assertEqual(status, 200, answer)
                 self.assertTrue(answer["away"])
+                self.assertEqual(answer["away_url"], "https://tv.example.org")
                 got = self.poll({"device_code": "remote:" + secret})[1]
                 self.assertEqual((got["user"], got["role"]), (name, "viewer"))
                 call.assert_any_call("/claim", code="012345")

@@ -82,6 +82,17 @@ setTimeout(() => {
         got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
         self.assertEqual(got["more"], [["recorder", ["viewer", "recorder"], False]])   # signed in: as before
 
+    def test_discovery_changes_account_only_for_six_digits(self):
+        got = self.page("http://coax.local/link.html",
+                        {"user": "local", "local": True, "signed_role": "manager", "enabled": True, "remember": "https://pair.example/#id"},
+                        [{"role": "admin", "pin": True, "owner": True}],
+                        """more.push(els.rememberServer.href);
+                        for (const value of ["012 345", "ABC123"]) {
+                          els.linkCode.value = value; els.linkCode.on.input();
+                          more.push([els.linkRole.value, els.linkPinField.hidden]);
+                        }""")
+        self.assertEqual(got["more"], ["https://pair.example/#id", ["viewer", True], ["", False]])
+
     def test_the_code_in_the_address_is_filled_in_and_never_sent_by_itself(self):
         got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})
         self.assertEqual(got["shown"], ["k7m2xq", False, "http://192.168.1.50:7780/link.html?code=k7m2xq", True])
@@ -1825,7 +1836,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
 const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
-     [saved(true), { signin_home: false }, saved(false)]]) {
+     [saved(true), { signin_home: false }, saved(false)],
+     [{}, { discovery: true }, { access: { remote_discovery: true } }]]) {
   let cfg = shown;
   const d = Object.assign(accessOf(cfg), click);
   for (let i = 0; i < 2; i++) {
@@ -1838,7 +1850,8 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
 }
 console.log(JSON.stringify(out));""" % (before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
-        self.assertEqual(got, [{}, {}, [True, False, False], on, {}, [True, False, False], off, {}, [False, False, True]])
+        self.assertEqual(got, [{}, {}, [True, False, False], on, {}, [True, False, False], off, {}, [False, False, True],
+                               {"remote_discovery": True}, {}, [False, True, False]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")

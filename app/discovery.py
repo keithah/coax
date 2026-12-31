@@ -3,6 +3,7 @@ never the server key, account password, TV secret or resulting device token.
 """
 import hashlib
 import hmac
+import logging
 import os
 import re
 import threading
@@ -40,6 +41,8 @@ class Discovery:
             except ValueError:
                 return ""
             if not host or not re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", host):
+                return ""
+            if host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
                 return ""
             if fixed.lower() != "https://" + host + (f":{port}" if port else ""):
                 return ""
@@ -91,10 +94,14 @@ class Discovery:
         threading.Thread(target=self.run, name="remote-discovery", daemon=True).start()
 
     def run(self):
+        failed = False
         while not self.stopped:
             self.wake.clear()
             try:
                 self.sync()
+                failed = False
             except Unavailable:
-                pass
+                if not failed:
+                    logging.getLogger(__name__).warning("Remote discovery unavailable. Check the pairing service and remote address.")
+                failed = True
             self.wake.wait(15)

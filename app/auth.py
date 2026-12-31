@@ -1040,7 +1040,7 @@ class Links:
         """Only the TV that generated the secret can redeem this approval."""
         with self.lock:
             key = "remote:" + proof
-            if key in self._live() or len(self.items) >= LINK_MAX or not still():
+            if key in self._live() or not still():
                 return None
             self.items[key] = dict(code=None, name="Remote TV", kind="tv", started=time.monotonic(),
                                    polled=None, user=user, cap=cap, linked_by=linked_by or user,
@@ -1061,6 +1061,8 @@ class Links:
         now = time.monotonic()
         with self.lock:
             if isinstance(device_code, str) and device_code.startswith("remote:"):
+                if not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
+                    return "expired"
                 device_code = "remote:" + hashlib.sha256(device_code[7:].encode()).hexdigest()
             link = self._live().get(device_code) if isinstance(device_code, str) else None
             if not link:

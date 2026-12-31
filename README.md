@@ -2873,7 +2873,10 @@ address.
 an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)), and what
 it may watch is set on the [Users](#users) page.
 
-**Linking a TV.** Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
+**Linking a TV.** Six digits mean *Away from home* and always require a signed-in account.
+The following instructions cover local codes, which contain at least one letter.
+
+Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
 open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do.
 Signed in, the TV joins your account, with at most your own role. **At home without a sign-in the TV always joins the
 default user**, and the page asks for that user's PIN when its main profile has one. To put a TV on someone's account,

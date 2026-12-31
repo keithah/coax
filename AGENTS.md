@@ -28,6 +28,9 @@ app/
   config.py          /data/config.json: defaults, migration, validation, atomic writes, ConfigStore.update(mutate)
   server.py          HTTP: /stream, /output (M3U, XMLTV), /internal (engines), /api (UI), /client/v1 (coax's own
                      apps), static web UI
+  discovery.py       opt-in remote TV pairing (access.remote_discovery, default false). Register COAX_REMOTE_URL
+                     or the tunnel with COAX_PAIR_SERVICE (pairing/ Worker). Six-digit codes need a signed-in account.
+                     link.html?away= pre-fills one. The TV redeems remote:<secret> directly with auth.Links.poll.
   auth.py            users (accounts, profiles, grants, the default user), sessions, device tokens, TV links,
                      failed sign-in limits, and migrate() for the files from before users had ids; see "Remote access"
   access.py          what a user and profile may list and play, and a device's role; pure functions, no I/O

@@ -3997,7 +3997,7 @@ class Handler(BaseHTTPRequestHandler):
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
         self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
         return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role,
-                **({"away": True} if away else {})}
+                **({"away": True, "away_url": service.published} if away else {})}
 
     def h_audit(self):
         try:

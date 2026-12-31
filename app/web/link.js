@@ -6,6 +6,7 @@ const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Mana
 const $ = (id) => document.getElementById(id);
 const form = $("linkForm");
 const SIGN_IN = "/login.html?next=" + encodeURIComponent(location.pathname + location.search);
+let resetAccount = () => {};
 let most = null;     // the highest role the TV can be given
 let local = false;   // at home without a sign-in
 
@@ -54,7 +55,7 @@ async function start() {
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
     const status = (!filled || away) ? await ask("/api/discovery").catch(() => null) : null;
-    if (local && status?.signed_role && (away || status.enabled)) {
+    if (local && status?.signed_role && away) {
       local = false;
       me.role = status.signed_role;
       form.dataset.own = "yes";
@@ -77,6 +78,21 @@ async function start() {
       form.elements.role.value = "viewer";
       show("linkNote", "Away from home. Only approve if these six digits match your TV. Never approve a code someone sent you.");
       return;
+    }
+    if (!filled && local && status?.signed_role && status.enabled) {
+      const updateAccount = () => {
+        const remote = /^[0-9]{6}$/.test(form.elements.code.value.replace(/[\s-]/g, ""));
+        if (remote === !local) return;
+        local = !remote;
+        most = remote ? status.signed_role : main.role;
+        $("linkPinField").hidden = remote || !main.pin;
+        draw();
+        if (remote) form.elements.role.value = "viewer";
+        show("linkNote", remote ? "Link to your signed-in account only if your TV shows these six digits." : "");
+      };
+      form.elements.code.addEventListener("input", updateAccount);
+      updateAccount();
+      resetAccount = updateAccount;
     }
     if (!filled) {
       if (status?.remember) {
@@ -102,9 +118,10 @@ form.addEventListener("submit", async (e) => {
     if (form.dataset?.own) body.own = true;
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
-    show("linkDone", done.away ? "Approved. Check the address on the TV and choose Connect." :
+    show("linkDone", done.away ? `Approved. Choose Connect only if the TV shows ${done.away_url}.` :
       `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
     form.elements.code.value = form.elements.pin.value = "";
+    resetAccount();
     drawQr();
   } catch (err) {
     show("linkError", err.message);
