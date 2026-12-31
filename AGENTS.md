@@ -30,9 +30,10 @@ app/
                      apps), static web UI
   discovery.py       opt-in remote TV pairing (access.remote_discovery, default false). Register COAX_REMOTE_URL
                      or the tunnel with COAX_PAIR_SERVICE (pairing/ Worker). Six-digit codes need a signed-in account.
-                     link.html?away= pre-fills one. /api/discovery reports the session role at home, whether discovery
-                     is enabled and the active server's remember link. Links.remote reserves the proof for the current
-                     HTTPS address. Only after /ready succeeds and the address and session still match does finish_remote
+                     link.html?away= pre-fills one. /api/discovery reports enabled, active and signed_role (browser
+                     session role at home or away, otherwise null). Only a signed-in admin gets a remember link
+                     while active. Links.remote reserves the proof for the current HTTPS address.
+                     Only after /ready succeeds and the address and session still match does finish_remote
                      allow auth.Links.poll to redeem remote:<secret>. Poll checks the active address under the link lock.
                      A changed or removed address cancels remote approvals. Failed removal retries at the next sync.
   auth.py            users (accounts, profiles, grants, the default user), sessions, device tokens, TV links,
@@ -185,12 +186,15 @@ app/
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
+                     pairing.js (six-digit code check, warning and approval message shared by the TV link forms),
                      invite.html/invite.js (accept an invite), welcome.html/welcome.js (every way to watch), applinks.js (the
                      app download addresses APPLE_APP_URL, ANDROID_APP_URL and KODI_ADDON_URL; an empty one hides its section),
                      popover.js, app.css, pages/{channels,guide,sports,status,lineups,users,providers,settings,logs}.js,
                      pages/lineupview.js (the Channels page lineup-view helpers, including planUseFirst and
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
                      pages/watchpage.js (the Watch tab)
+pairing/             remote TV pairing service and phone page (worker.mjs), D1 schema.sql, wrangler.toml,
+                     test_worker.mjs and the manual end-to-end test_flow.py (see pairing/README.md)
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 docs/client-api/     openapi.yaml, the contract of /client/v1; its recorded answers are tests/fixtures/clientapi
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)

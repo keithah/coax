@@ -3217,9 +3217,16 @@ Some guest networks prevent devices from finding each other.
   and choose a role. This also works on separate networks.
 - Scan the QR code or visit `pair.streams.media` on your phone. Enter the code
   and your server's HTTPS address. Sign in on your own server if asked.
-- To skip address entry next time, open **Link a TV** on your server and choose
-  **Remember this server for Away from home**. Confirm the address. This replaces
-  the previous server in that browser.
+- To skip address entry next time, sign in as an admin in that browser, even
+  at home. While discovery is active, open **Link a TV** on your server and
+  choose **Remember this server for Away from home**. Confirm the address.
+  This replaces the previous server in that browser.
+
+If discovery is off, ask an admin to enable it or connect manually. If coax
+is waiting for registration, check the tunnel or `COAX_REMOTE_URL` and retry
+the same code before it expires. If coax is renewing discovery, wait a few
+seconds and try the same code. If discovery is unavailable, get a new code
+on the TV or choose **Connect manually**.
 
 While enabled, coax registers its server ID and remote address with the
 [pairing service](pairing/README.md). There is no public list. The browser

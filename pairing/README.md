@@ -29,6 +29,9 @@ The QR query contains a short-lived code. Do not cache any responses.
 All API calls use JSON POST. The server derives a separate registration key from
 its persistent secret. The handle is the SHA-256 hex digest of that key. Only
 the key can register, update, claim, publish or remove entries for that handle.
+While discovery is active, coax returns the lookup link in `GET /api/discovery`
+only to a signed-in admin browser session. Home network access alone leaves
+`remember` empty. Any signed-in viewer can still approve a TV.
 The browser saves a handle from the fragment after explicit confirmation. Anyone
 with that handle can resolve the server's current HTTPS address. It grants no
 account access. The Worker is trusted to route pairing requests.
@@ -47,9 +50,11 @@ and sends the original secret directly to the server's link/poll endpoint with
 the prefix `remote:`. The server consumes the approval on the first successful
 exchange. The Worker never receives the TV secret or coax device token.
 
-A claim consumes the code even if the response is lost. The user goes back on
-the TV and starts pairing again. A retry cannot transfer an outstanding approval
-to a different person using the same server.
+If /claim returns 410, the registration has expired and the code is unused.
+coax tells the user to retry that code in a few seconds while it renews the
+registration. A successful claim consumes the code even if the response is
+lost. In that case, restart pairing on the TV. A retry cannot transfer an
+outstanding approval to a different person using the same server.
 
 The server renews a five-minute lease every two minutes and checks for a changed
 tunnel every 15 seconds. Disabling discovery requests removal. Failed removal

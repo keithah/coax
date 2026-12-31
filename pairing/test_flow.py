@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import requests
 
-from app import discovery
+from app import auth, discovery
 from tests import test_link
 
 LOCAL = "http://127.0.0.1:18743"
@@ -38,7 +38,10 @@ class Pairing(unittest.TestCase):
         with patch.dict(os.environ, COAX_REMOTE_URL=url), patch.object(discovery.requests, "post", local):
             case.store.update(lambda c: c["access"].update(remote_discovery=True))
             service.sync()
-            remember = case.request("GET", "/api/discovery")[1]["remember"]
+            self.assertEqual(case.request("GET", "/api/discovery")[1]["remember"], "")
+            session = case.app.sessions.create(case.app.users.id_of("Keith"))
+            headers = {"Cookie": "%s=%s" % (auth.COOKIE, session)}
+            remember = case.request("GET", "/api/discovery", headers=headers)[1]["remember"]
             handle = remember.split("#")[1]
             self.assertEqual(worker("/resolve", handle=handle).json(), {"url": url})
             self.assertEqual(case.approve(pair["code"], "Sam", away=True)[0], 200)

@@ -714,7 +714,13 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "503":
-          description: Remote discovery is unavailable. Get a new code on the TV or connect manually.
+          description: |
+            For "Remote discovery is off", ask an admin to enable it in Settings > Access
+            or connect manually. For "Remote discovery is waiting for registration", check
+            the tunnel or COAX_REMOTE_URL and retry the same code while it is valid.
+            If the error says "Renewing remote discovery", the code is unused.
+            Retry the same code in a few seconds. For "Remote discovery is unavailable",
+            get a new code on the TV or connect manually. A claim may already have consumed the code.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
