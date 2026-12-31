@@ -46,6 +46,13 @@ class PictureTests(unittest.TestCase):
         self.assertAlmostEqual(self.report("first", 103, now=13, edge=116), 102.754)
         self.assertIsNone(self.clock.target("first", None, 80, 172, 1000, 12))
 
+    def test_subframe_network_jitter_does_not_restart_a_rate_change(self):
+        for now in (10, 11, 12):
+            self.report("first", now + 90, now=now, edge=now + 92)
+            self.report("late", now + 90, 0.027, now=now, edge=now + 92)
+        self.assertIsNone(self.clock.pending)
+        self.assertEqual(self.clock.targets, {})
+
     def test_transient_request_jitter_does_not_slow_the_group(self):
         self.report("first", 100)
         self.report("late", 100, 0.038)

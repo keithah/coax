@@ -94,7 +94,9 @@ class Pictures:
                 return
             delays[peer] = delay
         spread = max(delays.values()) - min(delays.values())
-        if not 0.025 < spread <= 3:
+        # A few ms of request jitter can turn an aligned 21 ms group into a
+        # 27 ms estimate. Two rate changes would cost more than that lead.
+        if not 0.030 < spread <= 3:
             self.pending = None
             return
         # Small leads are shorter than the two rate transitions on some TVs.
