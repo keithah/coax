@@ -3173,6 +3173,49 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
 
 ## Remote access
 
+### Away from home on Apple TV and Android TV
+
+**Remote discovery is off by default.** Local discovery and **Connect manually**
+work without the pairing service. Enabling a tunnel does not enable discovery.
+
+1. Add a coax account and connect a tunnel. For an existing reverse proxy, set
+   `COAX_REMOTE_URL` in the container to its HTTPS origin. Check that the remote
+   address requires sign-in.
+2. In **Settings > Access > Remote discovery**, enable pairing and save.
+3. On the TV choose **Away from home > Pair with a code**. Leave the six digits
+   on screen while you approve the TV. They expire in ten minutes.
+4. On the same Wi-Fi, open the signed-in coax app on your iPhone or Android
+   phone. Match the code in **Link nearby TV?** to the one on your TV before
+   choosing **Link TV**. The TV gets viewer access. On the TV check the server
+   address and choose **Connect**.
+
+The TV advertises its public code on the local network only while showing it.
+The coax server can be elsewhere. Allow local network access on both devices.
+Some guest networks prevent devices from finding each other.
+
+**Other ways to approve**
+
+- Already signed in on the web or phone? Enter the six digits in **Link a TV**
+  and choose a role. This also works on separate networks.
+- Scan the QR code or visit `pair.streams.media` on your phone. Enter the code
+  and your server's HTTPS address. Sign in on your own server if asked.
+- To skip address entry next time, open **Link a TV** on your server and choose
+  **Remember this server for Away from home**. Confirm the address. This replaces
+  the previous server in that browser.
+
+While enabled, coax registers its server ID and remote address with the
+[pairing service](pairing/README.md). There is no public list. The browser
+remembers a private lookup link. Anyone with that link can look up the address.
+Passwords, device tokens and video stay out of the pairing service.
+
+Turning discovery off requests removal and stops new remote pairing. A failed
+removal expires within five minutes. Already linked devices keep their access
+until revoked or expired. If a temporary tunnel changes address, pair again
+to approve the new address. **Forget server** clears the current browser's
+lookup link. Revoke a TV under **Settings > Access > Devices**.
+
+### Signing in
+
 coax decides who has to sign in by the address a request comes from. Requests from your home network (the
 private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale
 (100.64.0.0/10) do not sign in and can do everything, unless you turn on *Require sign-in at home* (below).

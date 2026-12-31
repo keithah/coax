@@ -835,7 +835,7 @@ class ProfileTests(ClientApiCase):
             self.assertEqual(self.request("PUT", "/api/config", {"access": {"home_device_admin": "no"}},
                                           headers={"Cookie": cookie["Keith"]})[0], 400)
             self.assertEqual(self.request("PUT", "/api/config", off, headers={"Cookie": cookie["Keith"]})[0], 200)
-        self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False, "collect_captions": False})
+        self.assertEqual(self.store.get()["access"], {"require_signin_at_home": False, "home_device_admin": False, "collect_captions": False, "remote_discovery": False})
         self.app.users.set_role(self.default(), "viewer")
         status, answer = self.pick()
         token = answer["token"]

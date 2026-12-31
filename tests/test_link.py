@@ -17,6 +17,7 @@ class LinksTests(unittest.TestCase):
     def test_codes(self):
         got = self.links.start("Den TV", "tv", "192.0.2.1")
         self.assertRegex(got["user_code"], "^[%s]{6}$" % auth.APP_ALPHABET)
+        self.assertFalse(got["user_code"].isdigit())
         self.assertGreaterEqual(len(got["device_code"]), 43)
         self.assertEqual((got["expires_in"], got["interval"]), (600, 3))
 
@@ -323,11 +324,70 @@ class LinkApiTests(ClientApiCase):
         with remote():
             self.assertEqual(self.poll(self.linked("Sam", name="Keith"))[1]["user"], "Sam")
 
+    def test_remote_off_never_registers_and_manual_still_works(self):
+        with mock.patch("app.discovery.requests.post") as post:
+            self.app.discovery.sync()
+            self.assertFalse(self.request("GET", "/api/discovery")[1]["enabled"])
+            self.assertEqual(self.approve("123456", "Sam", away=True)[0], 503)
+            self.linked()
+            post.assert_not_called()
+
+    def test_away_approval_requires_tv_secret_and_signed_in_account(self):
+        import hashlib
+        secret = "a" * 64
+        proof = hashlib.sha256(secret.encode()).hexdigest()
+        service = self.app.discovery
+        with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"), \
+                mock.patch.object(service, "call", return_value={"proof": proof}) as call:
+            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+            service.sync()
+            call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
+            self.assertTrue(self.request("GET", "/api/discovery")[1]["remember"].endswith(service.handle))
+            self.assertEqual(self.approve("123456", away=True)[0], 403)
+            self.assertEqual(self.approve("123456", "Mia", away=True, role="admin")[0], 403)
+            self.assertEqual(self.approve("123456", "Mia", away=True, role="viewer")[0], 200)
+            call.assert_called_with("/ready", proof=proof, code="123456")
+            self.assertEqual(self.poll({"device_code": "remote:" + proof})[1]["status"], "expired")
+            link = {"device_code": "remote:" + secret}
+            answer = self.poll(link)[1]
+            self.assertEqual((answer["role"], answer["user"]), ("viewer", "Mia"))
+            self.assertEqual(self.poll(link)[1]["status"], "expired")
+            self.store.update(lambda c: c["access"].update(remote_discovery=False))
+            service.sync()
+            call.assert_called_with("/remove")
+            self.assertFalse(service.active())
+            self.assertEqual(self.ask("GET", "/me", answer["token"])[0], 200)
+
+    def test_signed_in_phone_and_home_browser_can_approve_away_codes(self):
+        import hashlib
+        service = self.app.discovery
+        with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"), mock.patch.object(service, "call") as call:
+            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+            service.sync()
+            phone = self.login("Sam")[1]["token"]
+            self.assertEqual(self.approve("012 345", token=phone, role="manager")[0], 403)
+            for i, name in enumerate(("Sam", "Mia")):
+                secret = str(i) * 64
+                call.return_value = {"proof": hashlib.sha256(secret.encode()).hexdigest()}
+                if not i:
+                    status, answer = self.approve("012 345", token=phone, role="viewer")
+                else:
+                    cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
+                    status, answer = self.ask("POST", "/link/approve", body={"user_code": "012345", "role": "viewer"},
+                                              Cookie=cookie)
+                self.assertEqual(status, 200, answer)
+                self.assertTrue(answer["away"])
+                got = self.poll({"device_code": "remote:" + secret})[1]
+                self.assertEqual((got["user"], got["role"]), (name, "viewer"))
+                call.assert_any_call("/claim", code="012345")
+
     def test_who_may_ask(self):
         with remote():
             link = self.start()[1]
             self.assertEqual(self.approve(link["user_code"])[0], 401)
             self.assertEqual(self.request("GET", "/link.html")[0], 302)
+            redirect = self.request("GET", "/link.html?away=012345&other=ignored")[2].getheader("Location")
+            self.assertEqual(redirect, "/login.html?next=%2Flink.html%3Faway%3D012345")
             for path in ("/link.html", "/link.js"):
                 cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Sam")))}
                 self.assertEqual(self.request("GET", path, headers=cookie)[0], 200)

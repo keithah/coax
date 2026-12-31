@@ -36,6 +36,7 @@ function draw() {
 
 // This page's own address with the code typed so far. Nothing else goes into it. Not for an address only this computer has.
 function drawQr() {
+  if (away) return;
   if (/^(localhost|127\..*|\[::1\])$/.test(location.hostname)) return;
   const code = form.elements.code.value.toLowerCase().replace(/[^a-z0-9]/g, "");
   const address = `${location.origin}/link.html${code ? `?code=${code}` : ""}`;
@@ -52,6 +53,12 @@ async function start() {
     const me = await ask("/api/auth/me");
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
+    const status = (!filled || away) ? await ask("/api/discovery").catch(() => null) : null;
+    if (local && status?.signed_role && (away || status.enabled)) {
+      local = false;
+      me.role = status.signed_role;
+      form.dataset.own = "yes";
+    }
     if (local && me.accounts === false) {
       show("linkNote", "No accounts yet. Add one on the Users page, then link the TV here.");
       return;
@@ -61,6 +68,22 @@ async function start() {
     most = local ? main.role : me.role;
     $("linkPinField").hidden = !main?.pin;
     draw();
+    if (away) {
+      if (local) {
+        $("linkBtn").disabled = true;
+        show("linkError", "Open the remote address and sign in to approve this TV.");
+        return;
+      }
+      form.elements.role.value = "viewer";
+      show("linkNote", "Away from home. Only approve if these six digits match your TV. Never approve a code someone sent you.");
+      return;
+    }
+    if (!filled) {
+      if (status?.remember) {
+        $("rememberServer").href = status.remember;
+        $("rememberServer").hidden = false;
+      } else if (status?.enabled) show("awayStatus", "Waiting for remote discovery. Check the tunnel and reload this page.");
+    }
     if (filled) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();
   } catch (err) { show("linkError", err.message); }
@@ -75,9 +98,12 @@ form.addEventListener("submit", async (e) => {
   $("linkBtn").disabled = true;
   try {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
+    if (away) body.away = true;
+    if (form.dataset?.own) body.own = true;
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
-    show("linkDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    show("linkDone", done.away ? "Approved. Check the address on the TV and choose Connect." :
+      `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
     form.elements.code.value = form.elements.pin.value = "";
     drawQr();
   } catch (err) {
@@ -88,7 +114,9 @@ form.addEventListener("submit", async (e) => {
   }
 });
 
-const filled = (new URLSearchParams(location.search).get("code") || "").slice(0, 12);
+const params = new URLSearchParams(location.search);
+const away = params.has("away");
+const filled = (params.get(away ? "away" : "code") || "").slice(0, 12);
 form.elements.code.value = filled;
 drawQr();
 start();

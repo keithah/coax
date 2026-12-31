@@ -1015,7 +1015,8 @@ class Links:
             if len(waiting) >= LINK_MAX or waiting.count(address) >= LINK_EACH:
                 return None
             taken, code = {v["code"] for v in items.values()}, None
-            while code is None or code in taken:
+            # Six digits belong to Away from home. Local codes always contain a letter.
+            while code is None or code in taken or code.isdigit():
                 code = "".join(secrets.choice(APP_ALPHABET) for _ in range(LINK_LENGTH))
             device_code = secrets.token_urlsafe(32)
             items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None,
@@ -1035,12 +1036,32 @@ class Links:
             link.update(user=user, cap=cap, linked_by=linked_by or user, pin=pin, top=top, profile=profile)
             return link["name"], link["kind"]
 
+    def remote(self, proof, user, cap, linked_by, still, pin, top, profile):
+        """Only the TV that generated the secret can redeem this approval."""
+        with self.lock:
+            key = "remote:" + proof
+            if key in self._live() or len(self.items) >= LINK_MAX or not still():
+                return None
+            self.items[key] = dict(code=None, name="Remote TV", kind="tv", started=time.monotonic(),
+                                   polled=None, user=user, cap=cap, linked_by=linked_by or user,
+                                   pin=pin, top=top, profile=profile)
+            return "Remote TV", "tv"
+
+    def cancel_remote(self, proof=None):
+        with self.lock:
+            if proof:
+                self.items.pop("remote:" + proof, None)
+            else:
+                self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
+
     def poll(self, device_code, create):
         """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
         profile).
         create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
         now = time.monotonic()
         with self.lock:
+            if isinstance(device_code, str) and device_code.startswith("remote:"):
+                device_code = "remote:" + hashlib.sha256(device_code[7:].encode()).hexdigest()
             link = self._live().get(device_code) if isinstance(device_code, str) else None
             if not link:
                 return "expired"

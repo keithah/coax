@@ -149,7 +149,7 @@ def default_config():
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
         # collect_captions: keep the captions coax's apps send, to build the search for ads on (app/captionlog.py).
-        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False},
+        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False, "remote_discovery": False},
         # Settings > Access: the mail server (app/mail.py). password is masked like a line's; tested is the digest
         # of the settings the last passed test ran with.
         "mail": default_mail(),
@@ -667,6 +667,7 @@ def validate(cfg):
     _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
              "access.require_signin_at_home must be true or false")
     _require(isinstance(cfg["access"].get("home_device_admin"), bool), "access.home_device_admin must be true or false")
+    _require(isinstance(cfg["access"].get("remote_discovery"), bool), "access.remote_discovery must be true or false")
     _require(isinstance(cfg["access"].get("collect_captions"), bool), "access.collect_captions must be true or false")
     block = cfg.get("mail")
     _require(isinstance(block, dict), "mail must be an object")

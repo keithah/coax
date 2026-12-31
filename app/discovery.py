@@ -1,0 +1,89 @@
+"""Opt-in remote pairing. The service receives a derived registration credential,
+never the server key, account password, TV secret or resulting device token.
+"""
+import hashlib
+import hmac
+import os
+import re
+import threading
+import time
+
+import requests
+
+SERVICE = os.environ.get("COAX_PAIR_SERVICE", "https://pair.streams.media").rstrip("/")
+
+
+class Unavailable(Exception):
+    pass
+
+
+class Discovery:
+    def __init__(self, app):
+        self.app = app
+        self.key = hmac.digest(app.identity["key"].encode(), b"coax remote registration v1", "sha256").hex()
+        self.handle = hashlib.sha256(self.key.encode()).hexdigest()
+        self.published = ""
+        self.until = 0
+        self.wake = threading.Event()
+        self.stopped = False
+
+    def address(self):
+        if not self.app.store.get()["access"].get("remote_discovery") or self.app.users.none_made():
+            return ""
+        fixed = os.getenv("COAX_REMOTE_URL", "").rstrip("/")
+        if fixed:
+            return fixed
+        state = self.app.tunnel.status() if self.app.tunnel else {}
+        return state.get("url", "") if state.get("state") == "connected" else ""
+
+    def call(self, path, **body):
+        if not SERVICE.startswith("https://"):
+            raise Unavailable()
+        try:
+            r = requests.post(SERVICE + path, json=dict(body, key=self.key), timeout=5, allow_redirects=False)
+            if r.status_code == 400 and path == "/claim":
+                return {}
+            if r.status_code != 200:
+                raise Unavailable()
+            data = r.json()
+            if isinstance(data, dict):
+                return data
+        except (requests.RequestException, ValueError):
+            pass
+        raise Unavailable()
+
+    def sync(self):
+        url = self.address()
+        if not url:
+            if self.published:
+                self.app.links.cancel_remote()
+                self.published, self.until = "", 0
+                self.call("/remove")  # an unreachable registration expires in five minutes
+            return
+        if url != self.published or time.monotonic() >= self.until - 180:
+            self.call("/register", id=self.app.identity["id"], url=url)
+            self.published, self.until = url, time.monotonic() + 295
+
+    def active(self):
+        return bool(self.published and self.published == self.address() and time.monotonic() < self.until)
+
+    def claim(self, code):
+        if not self.active():
+            raise Unavailable()
+        proof = self.call("/claim", code=code).get("proof")
+        if isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof):
+            return proof
+        return None
+
+    def start(self):
+        self.app.store.listeners.append(lambda old, new: self.wake.set())
+        threading.Thread(target=self.run, name="remote-discovery", daemon=True).start()
+
+    def run(self):
+        while not self.stopped:
+            self.wake.clear()
+            try:
+                self.sync()
+            except Unavailable:
+                pass
+            self.wake.wait(15)

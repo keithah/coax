@@ -60,7 +60,7 @@ $("tvCode").addEventListener("submit", async (e) => {
   $("codeBtn").disabled = true;
   try {
     const done = await ask("/client/v1/link/approve", "POST", { user_code: $("code").value, own: true });
-    show("codeDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    show("codeDone", done.away ? "Approved. Check the address on your TV and choose Connect." : `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
     $("code").value = "";
   } catch (err) {
     show("codeError", err.message);

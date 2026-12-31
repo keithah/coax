@@ -630,7 +630,7 @@ paths:
               type: object
               required: [device_code]
               properties:
-                device_code: {type: string}
+                device_code: {type: string, description: "The device code from link/start. For Away from home, use remote: followed by the original TV secret. Send it directly to the approved HTTPS server."}
       responses:
         "200":
           description: A status while there is no token, else the token.
@@ -677,6 +677,7 @@ paths:
                 role:
                   description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
                   $ref: "#/components/schemas/Role"
+                away: {type: boolean, description: "Six-digit codes automatically use remote discovery. A signed-in browser or app can approve. Local codes always contain a letter."}
                 own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:

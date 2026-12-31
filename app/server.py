@@ -332,6 +332,7 @@ class App:
         self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
         self.links = authmod.Links()
         self.media_uses = clientapi.MediaUses()
+        self.discovery = lazy("app.discovery").Discovery(self)
         self.renditions = renditions.Names(self.identity["key"])
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
@@ -1566,6 +1567,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", RECORDING_LICENSE, "h_client_recordings_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("POST", r"/api/mail/test", "h_mail_test", "admin"),
+        ("GET", r"/api/discovery", "h_discovery", "viewer"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
@@ -2139,6 +2141,8 @@ class Handler(BaseHTTPRequestHandler):
                     code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
                     if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
                         path += "?code=" + code
+                    elif path == "/link.html" and re.fullmatch("[0-9]{6}", self.query.get("away", "")):
+                        path += "?away=" + self.query["away"]
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
@@ -3098,7 +3102,10 @@ class Handler(BaseHTTPRequestHandler):
             made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"]}
             return {"token": token, "device_id": device_id, "user": account["name"],
                     "role": self._device_role(account, opened, made)}
-        answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
+        device_code = self._body_object(limit=4096).get("device_code")
+        if isinstance(device_code, str) and device_code.startswith("remote:") and not self.app.store.get()["access"]["remote_discovery"]:
+            return {"status": "expired"}
+        answer = self.app.links.poll(device_code, create)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
@@ -3907,11 +3914,28 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, KeyError, ValueError) as exc:
             log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
+    def h_discovery(self):
+        service = self.app.discovery
+        active = service.active()
+        account = self._cookie_account() if self.trusted else None
+        return {"signed_role": account["role"] if account else None, "enabled": self.app.store.get()["access"]["remote_discovery"],
+                "remember": lazy("app.discovery").SERVICE + "/#" + service.handle if active else ""}
+
     def h_client_link_approve(self):
         """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
         is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
         main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
         body = self._body_object(limit=4096)
+        raw = body.get("user_code")
+        code = re.sub(r"[\s-]", "", raw) if isinstance(raw, str) else ""
+        away = body.get("away") is True or bool(re.fullmatch("[0-9]{6}", code))
+        if away:
+            if not re.fullmatch("[0-9]{6}", code):
+                raise bad_request("Enter the six digits on your TV.")
+            if self.trusted:
+                self._as_cookie_account()
+            if self.trusted or self.account.get("default") or (self.device and self.device.get("home")):
+                raise ApiError(403, "Sign in on your phone first.")
         if body.get("own") is True and not self.device:
             account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
             if not account:   # never on to the default user in their place
@@ -3948,13 +3972,30 @@ class Handler(BaseHTTPRequestHandler):
         cap = authmod.lower_role(role, cap)
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
-        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
+        if away:
+            service = self.app.discovery
+            try:
+                proof = service.claim(code)
+                device = proof and service.active() and self.app.links.remote(
+                    proof, user, cap, linked_by, still, pin, pin and role, profile)
+                if device:
+                    try:
+                        service.call("/ready", code=code, proof=proof)
+                    except lazy("app.discovery").Unavailable:
+                        self.app.links.cancel_remote(proof)
+                        raise
+            except lazy("app.discovery").Unavailable:
+                fails.refund(address)
+                raise ApiError(503, "Remote discovery is unavailable. Connect manually or try again.")
+        else:
+            device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:
             self._audit("link_failed")
             raise ApiError(403, "That code is wrong or has expired.")
         fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
         self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
-        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role}
+        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role,
+                **({"away": True} if away else {})}
 
     def h_audit(self):
         try:
@@ -5010,6 +5051,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
             check_base_url(server["base_url"])
         access = body.get("access") if self.is_admin and isinstance(body.get("access"), dict) else {}
+        if access.get("remote_discovery") and self.app.users.none_made():
+            raise bad_request("Add an account before enabling remote discovery.")
         if access.get("require_signin_at_home") and self.app.users.empty() \
                 and not (self.app.store.get().get("access") or {}).get("require_signin_at_home"):
             raise bad_request("Add an account first: with none, nobody could sign in at home.")

@@ -417,6 +417,8 @@ def main(argv=None):
         log.exception("Cloudflare Tunnel failed to start")
         app.tunnel = None
 
+    app.discovery.start()
+
     try:   # the same app over TLS for the home network, while Settings > Access has a secure address
         app.home_https = importlib.import_module("app.homehttps").HomeHTTPS(
             store, lambda context: servermod.make_server(app, "", servermod.HTTPS_PORT, tls=context), servermod.HTTPS_PORT)
@@ -446,6 +448,8 @@ def main(argv=None):
     finally:
         httpd.server_close()
         app.recorders.close()
+        app.discovery.stopped = True
+        app.discovery.wake.set()
         if app.tunnel is not None:
             app.tunnel.stop()
         if app.home_https is not None:

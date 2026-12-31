@@ -1838,7 +1838,7 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
 }
 console.log(JSON.stringify(out));""" % (before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
-        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, False], off, {}, [False, True]])
+        self.assertEqual(got, [{}, {}, [True, False, False], on, {}, [True, False, False], off, {}, [False, False, True]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
