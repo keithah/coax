@@ -1649,7 +1649,7 @@ class Hub:
                         and getattr(s, "hls_last_seen", None) is None]
             self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
             for session in sessions:
-                if self._takes(session):
+                if self._takes(session, handoff=playing):
                     if not playing:
                         self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False)
                     return "ready"
@@ -1672,11 +1672,11 @@ class Hub:
     def bridge_handoff(self, channel_id, feed, viewer, left):
         """Check the picture without holding the tuner lock while reading video."""
         with self._lock:
-            session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s)), None)
+            session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
         if not session or not session.share.handoff(viewer, left):
             return False
         with self._lock:
-            if session not in self._sessions or session.cur_key != feed or not self._takes(session):
+            if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._bridge_plans[viewer] = (time.monotonic() + 5, channel_id, feed, id(session), True)
             return True
@@ -2788,12 +2788,14 @@ class Hub:
             return list(dict.fromkeys([mine[0].channel_id] + [v.channel_id for v in mine[0].share.live]))
 
     @staticmethod
-    def _takes(s):
+    def _takes(s, *, handoff=False):
         """Whether a playing session can take another viewer (see _playing_for)."""
         now = time.monotonic()
         return bool(not s.closed and s.share.live and not s.share.ended and s.had_video
                     and getattr(s, "hls_last_seen", None) is None and now - s.share.pulled < share.FRESH
-                    and s.no_video < share.FRESH and s.screen is None and not s.reserve_empty and not s.locking and not s.switch_msg)
+                    and s.no_video < share.FRESH and s.screen is None and not s.locking and not s.switch_msg
+                    # Share.handoff and align verify the video buffered after the matched ad picture.
+                    and (handoff or not s.reserve_empty))
 
     def _could_play_locked(self, provider, line):
         """Whether a tune gets a slot on this line: it is free, or a browser watch or a line hold would give it up."""
@@ -2844,7 +2846,7 @@ class Hub:
         viewer = share.Viewer(session, channel_cfg, client_ip, user_agent)
         viewer.joined = True
         with self._lock:
-            if (session not in self._sessions or session.cur_key != key or not self._takes(session)
+            if (session not in self._sessions or session.cur_key != key or not self._takes(session, handoff=align is not None)
                     or not session.share.add(viewer)):
                 return None
         if align is None:

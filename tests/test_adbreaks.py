@@ -622,6 +622,26 @@ class AdsTests(RelayCase):
         self.media = playlist(15, first=15)
         self.assertEqual(self.bridge(NOON + 80), "direct")  # marker left the playlist
 
+    def test_buffered_ad_can_cover_an_empty_engine_reserve(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
+        session = stream.session
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+        who = self.app.drm.held()[0][0]
+        session.reserve_empty = True
+        self.assertFalse(stream.align(mock.Mock(), who))
+        self.assertEqual(self.bridge(NOON + 30), "direct")  # nothing after the match yet
+        stream._keep(picture(702) + picture(704))
+        self.assertFalse(self.app.hub._takes(session))  # ordinary tunes still wait
+        self.assertEqual(self.bridge(NOON + 15), "direct")
+        session.no_video = share.FRESH
+        self.assertEqual(self.bridge(NOON + 30), "direct")
+        session.no_video = 0
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+        viewer = self.app.hub._join((session, session.cur_key), {"id": 3, "name": "TV"}, "ip", "app", who)
+        self.assertIsNotNone(viewer)
+        self.assertEqual(viewer.at, len(tables()))
+
     def test_open_or_undated_cue_cannot_prove_enough_time_remains(self):
         self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
         self.playing_bridge(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
@@ -631,7 +651,7 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
     def test_a_match_expires_before_a_later_tune(self):
-        stream = share.Share(mock.Mock())
+        stream = share.Share(mock.Mock(reserve_empty=False))
         stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.assertTrue(stream.handoff(("tv",), 20))
         self.clock += 6
@@ -640,7 +660,7 @@ class AdsTests(RelayCase):
         self.assertEqual(viewer.at, 0)
 
     def test_keep_the_matched_picture_but_never_across_a_feed_change(self):
-        session = mock.Mock(cur_key=("fc1", "9"))
+        session = mock.Mock(cur_key=("fc1", "9"), reserve_empty=False)
         stream = share.Share(session)
         stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.clock += 11.9

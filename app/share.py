@@ -104,7 +104,7 @@ class Share:
         self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
-        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed)
+        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered)
         self._marked = False
         self._feed = None
         self._feed_start = 0
@@ -160,7 +160,7 @@ class Share:
         # The SEI identifier can straddle a transport packet boundary.
         if marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
-            for i, packet, _, _, head, cut in marks.Marks().pictures(whole, outgoing=True):
+            for i, packet, _, latest_pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
                 mark = adbreaks.Pictures._mark(head)
                 if not mark or mark[0].startswith("quiet-"):
                     continue
@@ -169,10 +169,15 @@ class Share:
                 if cut is None or not (packet[3] & 0x20 and packet[4] and packet[5] & 0x40):
                     continue
                 if left is not None and mark[1] is not None and mark[1] >= 4:
-                    candidates.append((abs(mark[1] - left), base + first + i))
+                    candidates.append((abs(mark[1] - left), base + first + i, latest_pts))
         at, tables = None, None
+        # A live bridge can run without an upstream reserve. Only a matched frame with
+        # two seconds of video buffered after it can cover that gap.
+        buffered = False
         if candidates:
-            error, at = min(candidates)
+            covered = [c for c in candidates if 2 <= marks.elapsed(latest_pts, c[2]) <= HISTORY]
+            error, at, stamp = min(covered if covered and self.session.reserve_empty else candidates)
+            buffered = 2 <= marks.elapsed(latest_pts, stamp) <= HISTORY
             if error > 2:
                 at = None
             else:
@@ -184,11 +189,13 @@ class Share:
             if self.session.cur_key != feed or not self.chunks:
                 return False
             self._marked |= marked
+            if self.session.reserve_empty and not buffered:
+                return False
             if (self._marked or left is not None) and (at is None or at < self.chunks[0][0]):
                 return False
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
-            self._handoffs[who] = (now + 5, at, tables, feed)
+            self._handoffs[who] = (now + 5, at, tables, feed, buffered)
         return True
 
     def align(self, viewer, who):
@@ -196,6 +203,8 @@ class Share:
         with self.cond:
             plan = self._handoffs.pop(who, None)
             if not plan or plan[0] <= time.monotonic() or not self.chunks or self.session.cur_key != plan[3]:
+                return False
+            if self.session.reserve_empty and not plan[4]:
                 return False
             if plan[1] is not None:
                 if plan[1] < self.chunks[0][0]:
@@ -295,7 +304,7 @@ class Share:
         self.end += len(chunk)
         old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)
-        for expires, offset, _, _ in self._handoffs.values():
+        for expires, offset, _, _, _ in self._handoffs.values():
             if expires > now and offset is not None:
                 needed = min(needed, offset)
         while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
