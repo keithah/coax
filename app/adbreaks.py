@@ -53,19 +53,29 @@ def _joined(spans):
 def _playlist_cues(lines):
     """An undated or unmatched cue can be the only remaining evidence of a marked channel."""
     returns, non_ads = set(), set()
+    skip_return = False
     for line in lines:
         if not line.startswith("#"):
             continue
         tag, _, value = line.partition(":")
-        if tag == "#EXT-X-CUE-OUT" and admarks.cue_duration(value) == 0:
+        if tag == "#EXT-X-CUE-OUT":
+            length = admarks.cue_duration(value)
+            if length is None or 0 < length <= admarks.LONGEST:
+                return True
+            # Ignore only the matching return. A stray IN still signals ads.
+            skip_return = True
             continue
-        if tag in ("#EXT-X-CUE-IN", "#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
+        if tag == "#EXT-X-CUE-IN" and skip_return:
+            skip_return = False
+            continue
+        if tag in ("#EXT-X-CUE-IN", "#EXT-X-CUE-OUT-CONT"):
             return True
         if tag == "#EXT-X-DATERANGE":
             attrs = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', value))
             ident = attrs.get("ID")
             if "SCTE35-OUT" in attrs:
-                if admarks._is_ad(attrs["SCTE35-OUT"]):
+                length = admarks._number(attrs.get("DURATION"))
+                if (length is None or 0 < length <= admarks.LONGEST) and admarks._is_ad(attrs["SCTE35-OUT"]):
                     return True
                 if ident:
                     non_ads.add(ident)
@@ -518,7 +528,8 @@ class Ads:
                 source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
                 # A cue may scroll out of the playlist before another viewer arrives.
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
-                                         or any(r[2] for r in source["marks"].ranges.values())
+                                         or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
+                                                for r in source["marks"].ranges.values())
                                          or _playlist_cues(lines))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
