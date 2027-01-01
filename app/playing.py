@@ -96,17 +96,13 @@ class Plays:
             # The start delay is sent once.
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
-            # Repeated retries and a final end report can carry elapsed time for a failed tune.
-            # Stop counting at the last good report until the player confirms playback again.
-            retry = report["state"] == "error" or (same.get("retry") and report["state"] != "playing")
-            row["retry"] = bool(retry)
-            elapsed = max(0, now - row["started"])
-            row["freeze"] = bool(retry or same.get("retry"))
-            if row["freeze"]:
-                row["lost"] = max(0, elapsed - same.get("watched", 0))
-            else:
-                row["lost"] = same.get("lost", 0)
-            row["watched"] = max(0, elapsed - row["lost"])
+            if device and self.history_path:
+                # A newer report can overtake a deferred save. Carry forward its timing sample
+                # until committed. Bound memory if the history disk stays unavailable.
+                row["writer"] = same.get("writer") or threading.Lock()
+                samples = row["samples"] = same.get("samples", [])
+                samples.append((row["wall_seen"], report.get("elapsed"), report["state"]))
+                del samples[:-64]
             row["failed"] = same.get("failed", False) or report["state"] == "error"
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
@@ -124,15 +120,42 @@ class Plays:
         db.execute("""CREATE TABLE IF NOT EXISTS plays (
             device TEXT, play TEXT, started REAL, seen REAL, finished INTEGER,
             kind TEXT, channel_name TEXT, title TEXT, watched_s REAL, anchor REAL,
-            PRIMARY KEY(device, play))""")
+            retry INTEGER DEFAULT 0, lost REAL DEFAULT 0, PRIMARY KEY(device, play))""")
         db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
 
+        columns = {c[1] for c in db.execute("PRAGMA table_info(plays)")}
+        if "retry" not in columns:
+            db.execute("ALTER TABLE plays ADD COLUMN retry INTEGER DEFAULT 0")
+        if "lost" not in columns:
+            db.execute("ALTER TABLE plays ADD COLUMN lost REAL DEFAULT 0")
+        db.execute("PRAGMA user_version=2")
+
+    @staticmethod
+    def _totals(saved, samples):
+        # Restore the last committed total on restart. Only explicit elapsed times can
+        # correct the start. A retry freezes the total through the first recovered picture.
+        started, watched, anchor, retry, lost = saved or (samples[0][0], 0, samples[0][0], False, 0)
+        for at, elapsed, state in samples:
+            step = min(PLAY_FOR, max(0, at - anchor))
+            if elapsed is not None:
+                started = at - elapsed
+            if retry or state == "error":
+                lost = max(0, elapsed - watched) if elapsed is not None else lost + step
+                retry = state != "playing"
+            elif elapsed is not None:
+                watched = max(0, elapsed - lost)
+            else:
+                watched += step
+            anchor = at
+        return started, watched, anchor, retry, lost
+
     def _remember(self, key, row, recording_title):
+        with row["writer"]:
+            self._save(key, row, recording_title)
+
+    def _save(self, key, row, recording_title):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
-        duration = row["watched"]
-        # Only an explicit elapsed time may correct the start saved before a server restart.
-        corrected = "elapsed" in row
         try:
             # SQLite inherits the process umask. Create this file privately before SQLite opens it.
             try:
@@ -142,9 +165,8 @@ class Plays:
                     os.chmod(self.history_path, 0o600)
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if not db.execute("PRAGMA user_version").fetchone()[0]:
+                if db.execute("PRAGMA user_version").fetchone()[0] < 2:
                     self._setup(db)
-                    db.execute("PRAGMA user_version=1")
                 if self._registered and not self._registered(row["device_id"]):
                     return
                 # The transaction holds the SQLite writer lock. A later report may have reached
@@ -152,17 +174,27 @@ class Plays:
                 with self._lock:
                     if self._plays.get(key) is not row:
                         return
-                db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    samples = list(row["samples"])
+                if not samples:
+                    return
+                identity = (row["device_id"], ":".join((row["play"], *row["identity"])))
+                saved = db.execute("SELECT started, watched_s, anchor, retry, lost FROM plays WHERE device=? AND play=?",
+                                   identity).fetchone()
+                started, watched, anchor, retry, lost = self._totals(saved, samples)
+                db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
-                    started=CASE WHEN ? THEN excluded.started ELSE plays.started END,
-                    finished=excluded.finished,
-                    watched_s=CASE WHEN ? THEN plays.watched_s WHEN ? THEN excluded.watched_s
-                                   ELSE plays.watched_s + min(?, max(0, excluded.anchor - plays.anchor)) END,
+                    started=excluded.started, finished=excluded.finished, watched_s=excluded.watched_s,
+                    retry=excluded.retry, lost=excluded.lost,
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
-                    (row["device_id"], ":".join((row["play"], *row["identity"])), row["wall_seen"] - (row["seen"] - row["started"]), now, row["state"] == "ended",
-                     row["kind"], row["channel"], recording_title or (row.get("program") or {}).get("title"), duration,
-                     row["wall_seen"], corrected and not row["freeze"], row["freeze"], corrected, PLAY_FOR))
+                    (*identity, started, now, row["state"] == "ended", row["kind"], row["channel"],
+                     recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
+            with self._lock:
+                # New reports can append during commit. Remove only samples actually saved.
+                for index, sample in enumerate(row["samples"]):
+                    if sample is samples[-1]:
+                        del row["samples"][:index + 1]
+                        break
         except (OSError, sqlite3.Error) as exc:
             with self._lock:
                 if time.monotonic() < self._warn_after:
@@ -193,6 +225,7 @@ class Plays:
             try:
                 if os.path.exists(self.history_path):
                     with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
+                        db.execute("BEGIN IMMEDIATE")
                         self._setup(db)
                         db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
                         db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in pending))
@@ -246,7 +279,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("retry", "freeze", "watched", "lost", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("writer", "samples", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

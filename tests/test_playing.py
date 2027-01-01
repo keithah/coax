@@ -261,6 +261,47 @@ class HistoryTests(unittest.TestCase):
             row, = plays.history(device, time.time(), 1)
             self.assertEqual(row["watched_s"], 60)
 
+    def test_old_history_is_upgraded_without_losing_totals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            now = time.time()
+            with sqlite3.connect(plays.history_path) as db:
+                db.execute("""CREATE TABLE plays (
+                    device TEXT, play TEXT, started REAL, seen REAL, finished INTEGER,
+                    kind TEXT, channel_name TEXT, title TEXT, watched_s REAL, anchor REAL,
+                    PRIMARY KEY(device, play))""")
+                db.execute("PRAGMA user_version=1")
+                db.execute("INSERT INTO plays VALUES (?, ?, ?, ?, 0, 'channel', 'News', NULL, 60, ?)",
+                           ("one", PLAY + ":channel:1", now - 60, now, now))
+            db.close()
+            plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("f", elapsed=90), str))
+            row, = plays.history(device, time.time() + playing.PLAY_FOR, 1)
+            self.assertEqual(row["watched_s"], 60)
+
+    def test_retry_after_restart_preserves_the_committed_total(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "history.db")
+            device = {"id": "one", "name": "TV"}
+            for state, elapsed in [("p", 60), ("f", 90), ("p", 120), ("e", 150)]:
+                plays = playing.Plays(path)
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News",
+                           playing.read(report(state, elapsed=elapsed), str))
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 90)
+
+    def test_retry_includes_the_last_good_deferred_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            pending = []
+            for state, elapsed in [("p", 30), ("p", 60), ("f", 90), ("e", 120)]:
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News",
+                           playing.read(report(state, elapsed=elapsed), str), defer=pending if elapsed == 60 else None)
+            pending[0]()
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
+
     def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
