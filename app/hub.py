@@ -1278,7 +1278,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
-        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, align)
+        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, align, play)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1628,7 +1628,7 @@ class Hub:
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
 
-    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False):
+    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
         sid = str(ref["stream_id"])
@@ -1651,7 +1651,7 @@ class Hub:
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False)
+                        self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False, play)
                     return "ready"
             if viewer in audience or playing:
                 return "direct"
@@ -1665,7 +1665,7 @@ class Hub:
                     and any(self._free_locked(provider, line) for line in self._lines(provider, sid)):
                 choice = "start"
             if choice == "start":
-                self._bridge_plans[viewer] = (now + 5, channel["id"], feed, None, False)
+                self._bridge_plans[viewer] = (now + 5, channel["id"], feed, None, False, play)
             self._arrivals[viewer] = (key, choice, now + 5)
             return choice
 
@@ -1681,7 +1681,7 @@ class Hub:
         joining = pts is not None and stream.joining()
         return pts, joining, joining and catch_up and stream.advancing(device)
 
-    def bridge_handoff(self, channel_id, feed, viewer, left):
+    def bridge_handoff(self, channel_id, feed, viewer, left, play=None):
         """Check the picture without holding the tuner lock while reading video."""
         with self._lock:
             session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
@@ -1690,10 +1690,10 @@ class Hub:
         with self._lock:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
-            self._bridge_plans[viewer] = (time.monotonic() + 5, channel_id, feed, id(session), True)
+            self._bridge_plans[viewer] = (time.monotonic() + 5, channel_id, feed, id(session), True, play)
             return True
 
-    def bridge_view(self, uuid, viewer, ip, agent):
+    def bridge_view(self, uuid, viewer, ip, agent, play=None):
         """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
         from app.providers import fastchannels
         cfg = self._config()
@@ -1702,8 +1702,8 @@ class Hub:
             plan = self._bridge_plans.pop(viewer, None)
         if not plan or not channel or not channel.get("enabled", True):
             return None
-        until, cid, feed, expected, align = plan
-        if until <= time.monotonic() or channel["id"] != cid:
+        until, cid, feed, expected, align, original = plan
+        if original is not play or until <= time.monotonic() or channel["id"] != cid:
             return None
         candidates = self._candidates(channel, self._providers(cfg))
         pair = next(((r, p) for r, p in candidates if (p["id"], str(r["stream_id"])) == feed), None)

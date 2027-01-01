@@ -3202,11 +3202,12 @@ class Handler(BaseHTTPRequestHandler):
             pts, joining, advance = self.app.hub.bridge_time(
                 found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1")
             return {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
+        play = relay.current(viewer)
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:
             return {"bridge": "direct"}
-        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now)
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play)
         if playing_now:
             try:
                 date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
@@ -3215,7 +3216,7 @@ class Handler(BaseHTTPRequestHandler):
             allowed, left = self.app.ads.handoff(viewer, int(uid), date)
             if choice != "ready" or not allowed:
                 choice = "direct"
-            elif not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left):
+            elif not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play):
                 # The next ten-second poll can miss the rest of a short break.
                 # A retry grants no tune and must check both pictures again.
                 retry = left is not None and left >= 7 and self.query.get("watch_break") == "1"
@@ -4325,11 +4326,13 @@ class Handler(BaseHTTPRequestHandler):
         viewer = self._viewer()      # a bad limit takes no line
         if self.query.get("bridge") == "1":
             who = self.app.drm.viewer(self.user, self.device, self.client_address[0])
-            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""))
+            play = self.app.drm.current(who)
+            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""), play)
             if session is None:
                 raise ApiError(409, "The shared stream is no longer available.")
             session.bridge_viewer = who
-            self._drm_ended()
+            if play is not None:
+                self._drm_ended(play)
             full = False
         else:
             self._drm_ended()   # the device's protected play is over: its place can be this tune's

@@ -1709,6 +1709,18 @@ class StatusTests(RelayCase):
         [(ref, provider)] = opening.call_args.args[1]
         self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
 
+    def test_bridge_decision_expires_when_device_starts_a_new_play(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        with remote():
+            self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        with mock.patch.object(self.app.hub, "_open", return_value=(None, False)) as opening:
+            status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 409)
+            opening.assert_not_called()
+        self.assertEqual(len(self.app.drm.held()), 1)
+
     def test_bridge_checks_channel_grants(self):
         self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["3"]})
         self.assertEqual(self.ask("GET", "/channels/3/bridge", self.token)[0], 403)
