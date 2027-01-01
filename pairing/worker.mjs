@@ -14,7 +14,8 @@ function origin(url) {
   } catch { return false; }
 }
 
-// Group IPv6 privacy addresses on the same /64. Cloudflare supplies this header.
+// Keep IPv4 intact. Group Cloudflare's IPv6 address by /64 at the edge and
+// by /48 for starts, registrations and claims. Use whole 16-bit words.
 function clientNetwork(ip, bits) {
   if (!ip?.includes(":")) return ip;
   const [left, right] = ip.split("::");
@@ -115,6 +116,11 @@ export default {
     const key = u.pathname + ":" + clientNetwork(ip, 64);
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
     if (!(await limiter.limit({key})).success) return reply({}, 429);
+    // Keep the /64 limit and cap allocations across rotating subnets too.
+    if ((u.pathname === "/start" || u.pathname === "/register") && ip?.includes(":")) {
+      const prefix = u.pathname + ":" + clientNetwork(ip, 48);
+      if (!(await limiter.limit({key: prefix})).success) return reply({}, 429);
+    }
     const b = await req.json().catch(() => null);
     return b && typeof b === "object" ? api(u.pathname, b, env.DB, ip) : invalid();
   }

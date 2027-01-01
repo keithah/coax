@@ -20,7 +20,13 @@ class PairWorkerTests(unittest.TestCase):
         db.executescript("""
             CREATE TABLE claim_attempts(id TEXT PRIMARY KEY, handle TEXT, bucket TEXT, expires INTEGER);
             CREATE INDEX claim_failures ON claim_attempts(bucket,expires) WHERE bucket IS NOT NULL;
-            INSERT INTO claim_attempts VALUES ('a','h','network',unixepoch()+60),('b','h',NULL,unixepoch()+60);
+        """)
+        db.executescript((PAIRING / "schema.sql").read_text())
+        # Old and new Workers can both write while the deployment rolls out.
+        db.executescript("""
+            INSERT INTO claim_attempts VALUES ('b','h',NULL,unixepoch()+60);
+            INSERT INTO claim_attempts VALUES ('a','h','network',unixepoch()+60);
+            INSERT INTO claim_attempts VALUES ('expired','h',NULL,unixepoch());
         """)
         for _ in range(2):
             for file in ("schema.sql", "upgrade-claims.sql"):

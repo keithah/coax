@@ -79,21 +79,31 @@ minutes. It keeps an expired registration while a claimed ticket is live so
 renewal can check the address. The address stays unavailable during the lapse.
 D1 retention and any infrastructure backups are separate from active lookup.
 
-## Claim limits
+## Upgrading an existing deployment
 
-For an existing deployment, apply `schema.sql` to D1 before deploying the
+Apply `schema.sql` to D1 before deploying the
 updated Worker. It adds the claim_attempts table and indexes and preserves
 existing registrations and tickets.
 
 If claim_attempts already has a nullable bucket, CREATE TABLE IF NOT EXISTS
-leaves it unchanged. After schema.sql, run
-`wrangler d1 execute coax-pair --remote --file=upgrade-claims.sql` before
-deploying. Use --local for a development database. This rebuilds only
+leaves it unchanged. Deploy the new Worker with `wrangler deploy` while
+the column is still nullable. Wait until all traffic uses the new version
+and requests to the old version have finished. Older Workers may still
+write null buckets and cannot run after the upgrade. Then run
+`wrangler d1 execute coax-pair --remote --file=upgrade-claims.sql`.
+Use `--local` for a development database. This rebuilds only
 claim_attempts with a required bucket and replaces the old claim_failures
 index. Repeating the upgrade preserves live attempts. A legacy null bucket
 uses its attempt ID to retain the handle count without grouping unrelated
 networks. Existing IPv6 hashes cannot be regrouped and count only toward
 the handle limit for their remaining lifetime of at most one minute.
+
+## Rate limits
+
+At each Cloudflare location, /start and /register each allow ten requests
+per minute per IPv4 address or IPv6 /64. Each endpoint also limits the
+entire IPv6 /48 to ten per minute so changing subnets gives no extra
+allocations at that location. Requests over either limit receive HTTP 429.
 
 D1 checks two rolling limits before consuming a code. Each registered
 handle gets five attempts per minute across networks and renewals. Each

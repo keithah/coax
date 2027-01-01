@@ -72,6 +72,28 @@ test("reject invalid requests before rate accounting and separate poll limits", 
   assert.deepEqual(polls, ["/poll:192.0.2.10"]);
 });
 
+test("starts and registrations each share an edge limit across IPv6 subnets", async () => {
+  const counts = new Map();
+  const env = {LIMIT: {limit({key}) {
+    const n = (counts.get(key) ?? 0) + 1;
+    counts.set(key, n);
+    return {success: n <= 10};
+  }}};
+  for (const path of ["/start", "/register"]) {
+    // Empty bodies reach validation (400) only when the edge admits them.
+    const status = async ip => (await post(path, {}, env, ip)).status;
+    for (let i = 0; i < 10; i++) {
+      assert.equal(await status(`2001:db8:0:${i}::1`), 400);
+      assert.equal(await status("192.0.2.1"), 400);
+    }
+    assert.equal(counts.get(path + ":2001:db8:0:1::/64"), 1);
+    assert.equal(await status("2001:0db8:0:a::1"), 429);
+    assert.equal(await status("2001:db8:1::1"), 400);
+    assert.equal(await status("192.0.2.1"), 429);
+    assert.equal(await status("192.0.2.2"), 400);
+  }
+});
+
 test("start retries code collisions and refuses exhausted attempts or repeated proofs", async t => {
   const random = crypto.getRandomValues.bind(crypto);
   const codes = [123, 123, 456, ...Array(5).fill(123), ...Array(5).fill(789)];
@@ -274,4 +296,10 @@ test("claim limits follow handles across networks and networks across handles", 
   const bucket = createHash("sha256").update("network:2001:db8:0::/48").digest("hex");
   assert.deepEqual(DB.prepare("SELECT bucket FROM claim_attempts").first(), {bucket});
   assert.deepEqual(DB.prepare("SELECT count(*) AS n FROM claim_attempts").first(), {n: 1});
+
+  for (let i = 0; i < 10; i++) {
+    assert.equal(await claim(keys[i % 3], "223458", "192.0.2.20"), 400);
+  }
+  assert.equal(await claim(keys[2], "223458", "192.0.2.20"), 429);
+  assert.equal(await claim(keys[2], "223458", "192.0.2.21"), 400);
 });

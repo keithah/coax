@@ -1,4 +1,5 @@
--- Apply schema.sql first. Preserve unexpired budgets during the table rebuild.
+-- Run after schema.sql and after all old Workers have stopped writing NULL.
+-- Preserve unexpired budgets during the table rebuild.
 CREATE TABLE claim_upgrade (
   id TEXT PRIMARY KEY, handle TEXT NOT NULL, bucket TEXT NOT NULL, expires INTEGER NOT NULL
 );
