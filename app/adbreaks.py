@@ -55,7 +55,7 @@ def _playlist_cues(lines, skip_return=False, programs=None):
     returns, non_ads = set(), set()
     # A binary OUT may end with a plain IN. When both OUTs are present,
     # the binary return leaves the plain OUT waiting for its own IN.
-    binary_program = False
+    program = skip_return
     for line in lines:
         if not line.startswith("#"):
             continue
@@ -65,18 +65,18 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
             # Ignore only the matching return. A stray IN still signals ads.
-            skip_return = True
+            program = "plain"
             continue
-        if tag == "#EXT-X-CUE-IN" and (skip_return or binary_program):
-            skip_return = binary_program = False
+        if tag == "#EXT-X-CUE-IN" and program:
+            program = False
             continue
         if tag == "#EXT-X-CUE-OUT-CONT":
             elapsed, length = admarks.cue_progress(value)
-            if (skip_return or binary_program) and (length is None or length <= (elapsed or 0)):
+            if program and (length is None or length <= (elapsed or 0)):
                 continue
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
-            skip_return = True
+            program = "plain"
             continue
         if tag == "#EXT-X-CUE-IN":
             return True
@@ -102,12 +102,13 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             out, _, length, ident, kind = cue
             # Splice inserts and segmentation descriptors have separate ID spaces.
             if not out:
-                binary_program = False
+                if program == "binary":
+                    program = False
                 returns.add((kind, ident))
             elif length is None or 0 < length <= admarks.LONGEST:
                 return True
             else:
-                binary_program = True
+                program = program or "binary"
                 if ident is not None:
                     non_ads.add((kind, ident))
     if programs is not None:

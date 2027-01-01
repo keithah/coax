@@ -1026,6 +1026,24 @@ class AdsTests(RelayCase):
         self.assertFalse(adbreaks._playlist_cues([out, end]))
         self.assertTrue(adbreaks._playlist_cues([out, back, end]))
 
+    def test_sliding_program_returns_keep_the_plain_out_until_its_in(self):
+        out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
+        back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
+        plain, end = "#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-IN"
+        for starts, returns in (([out], [back]), ([out], [end]), ([plain], [end]),
+                                ([out, plain], [back, end]), ([plain, out], [end, back])):
+            ads = adbreaks.Ads()
+            ads.sent("tv", 3, {}, CDN)
+            tags = dict(enumerate(starts, 1))
+            tags.update({6 + 3 * i: tag for i, tag in enumerate(returns)})
+            stray = 7 + 3 * (len(returns) - 1)
+            tags[stray] = end
+            for first in range(stray - 1):
+                with self.subTest(starts=starts, returns=returns, first=first):
+                    self.clock += 10
+                    self.media = playlist(3, tags, first)
+                    self.assertEqual(ads.handoff("tv", 3, NOON + 40), (first < stray - 2, None))
+
     def test_binary_program_return_matches_only_its_own_splice(self):
         out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
         back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
