@@ -736,7 +736,7 @@ class AdsTests(RelayCase):
         session.reserve_empty = True
         self.assertFalse(stream.align(mock.Mock(dropped=False), pin))
         self.assertEqual(self.bridge(NOON + 30), "direct")  # nothing after the match yet
-        stream._keep(picture(702) + picture(703) + picture(704))
+        stream._keep(picture(702, key=False) + picture(703, key=False) + picture(704, key=False))
         self.assertFalse(self.app.hub._takes(session))  # ordinary tunes still wait
         self.assertEqual(self.bridge(NOON + 15), "direct")
         session.no_video = share.FRESH
@@ -752,7 +752,7 @@ class AdsTests(RelayCase):
         reset = bytearray(picture(0))
         reset[5] |= 0x80  # discontinuity indicator
         for tail, ok in [(picture(7), False), (bytes(reset) + picture(1), False),
-                         (b"".join(picture(t) for t in range(13)), True)]:
+                         (b"".join(picture(t, key=False) for t in range(13)), True)]:
             stream = share.Share(mock.Mock(reserve_empty=True))
             stream._keep(tables() + frame + tail)
             self.assertEqual(stream.handoff(("tv",), 20), ok)
@@ -894,10 +894,10 @@ class AdsTests(RelayCase):
         stream = share.Share(session)
         stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.clock += 11.9
-        stream._keep(tables() + b"".join(picture(t) for t in range(51, 63)))
+        stream._keep(tables() + b"".join(picture(t, key=False) for t in range(51, 63)))
         self.assertTrue(stream.handoff(("tv",), 20))
         self.clock += .2
-        stream._keep(picture(63))
+        stream._keep(picture(63, key=False))
         viewer = mock.Mock(at=0, dropped=False)
         self.assertTrue(stream.align(viewer, ("tv",)))
         self.assertEqual(viewer.at, len(tables()))

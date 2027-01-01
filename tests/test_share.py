@@ -94,6 +94,38 @@ class ConcurrentJoinTests(unittest.TestCase):
                 self.assertEqual(stream.handoff(("tv",), None, arrival=True), complete)
                 self.assertEqual(stream.align(xr, ("xr",)), complete)
 
+    def test_ad_match_expires_on_reset_or_break_change_with_or_without_reserve(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        for buffered in (False, True):
+            end = 52 if buffered else 50
+            initial = tables() + picture(50, more=mark("one", 20))
+            initial += b"".join(picture(i, key=False) for i in range(51, end + 1))
+            for tail, valid in ((picture(0, key=False), False), (picture(end + 1), False),
+                                (picture(end + 1, more=mark("two", 10)), False),
+                                (picture(end + 1, more=mark("quiet-1", None)), False),
+                                (picture(end + 1, key=False), True)):
+                with self.subTest(buffered=buffered, tail=tail[-48:]):
+                    stream = share.Share(mock.Mock(reserve_empty=buffered))
+                    stream._keep(initial + tail[:30])
+                    self.assertTrue(stream.handoff(("xr",), 20))
+                    stream._keep(tail[30:])
+                    self.assertEqual(stream.align(mock.Mock(dropped=False), ("xr",)), valid)
+                    self.assertEqual(stream.handoff(("tv",), 20), valid)
+
+    def test_unbuffered_ad_match_requires_fresh_video(self):
+        from tests.test_adbreaks import picture, tables
+
+        stream = share.Share(mock.Mock(reserve_empty=False))
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+            stream._keep(tables() + picture(50, more=share.adbreaks.admarks._sei("one", 20)))
+            self.assertTrue(stream.handoff(("xr",), 20))
+            now.return_value += share.FRESH + .1
+            stream._keep(tables())
+            self.assertFalse(stream.handoff(("tv",), 20))
+            self.assertFalse(stream.align(mock.Mock(dropped=False), ("xr",)))
+
     def test_empty_reserve_ad_switch_rechecks_video_age_and_depth(self):
         from tests.test_adbreaks import picture, tables
 
@@ -101,15 +133,16 @@ class ConcurrentJoinTests(unittest.TestCase):
             stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
             xr = share.Viewer(stream.session, {}, "xr", "app")
             with mock.patch.object(share.time, "monotonic", return_value=10) as now:
-                mark = share.adbreaks.admarks._sei("one", 30)
-                stream._keep(tables() + picture(0, more=mark) + picture(1) + picture(2))
-                self.assertTrue(stream.handoff(("xr",), 30))
+                left = int(share.HISTORY) + 1
+                mark = share.adbreaks.admarks._sei("one", left)
+                stream._keep(tables() + picture(0, more=mark) + picture(1, key=False) + picture(2, key=False))
+                self.assertTrue(stream.handoff(("xr",), left))
                 if burst:
-                    stream._keep(b"".join(picture(i) for i in range(3, int(share.HISTORY) + 2)))
+                    stream._keep(b"".join(picture(i, key=False) for i in range(3, left + 1)))
                 else:
                     now.return_value += share.FRESH + .1
                     stream._keep(tables())
-                self.assertFalse(stream.handoff(("tv",), 30))
+                self.assertFalse(stream.handoff(("tv",), left))
                 self.assertFalse(stream.align(xr, ("xr",)))
 
     def test_arrival_tail_burst_can_age_out_pinned_picture_across_wrap(self):

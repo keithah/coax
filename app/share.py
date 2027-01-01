@@ -31,6 +31,32 @@ def _gap(pts, previous):
     return previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1
 
 
+class _AdRun:
+    """Keep a match only while the same announced break continues."""
+
+    def __init__(self):
+        self.name = self.countdown = None
+
+    def read(self, packet, pts, head, cut, access):
+        mark = adbreaks.Pictures._mark(head)
+        if mark and not mark[0].startswith("quiet-"):
+            changed = self.name is not None and self.name != mark[0]
+            self.name = mark[0]
+            if changed:
+                self.countdown = None
+            if mark[1] is not None:
+                self.countdown = pts, mark[1]
+            return mark, changed
+        # Only a keyframe confirms that the programme has resumed. Intermediate
+        # pictures carry no SEI even during a break.
+        if self.name is not None and (
+                mark or access or cut is not None and adbreaks.admarks.Marks.keyframe(packet, head, through_slice=True)
+                or self.countdown and adbreaks.admarks.elapsed(pts, self.countdown[0]) >= self.countdown[1]):
+            self.name = self.countdown = None
+            return None, True
+        return None, False
+
+
 def _payload(pkt):
     """A packet's payload (b"" without one)."""
     if not pkt[3] & 0x10:
@@ -181,10 +207,12 @@ class Share:
             whole = data[first:first + (len(data) - first) // 188 * 188]
             latest_pts = None
             scanner = marks.Marks()
+            ad = _AdRun()
             run = scanner.video_run
             for i, packet, _, pts, head, cut in scanner.pictures(whole, outgoing=True):
                 if run != scanner.video_run or _gap(pts, latest_pts):
                     run = scanner.video_run
+                    ad = _AdRun()
                     candidates.clear()
                     timed = False
                     untimed.clear()
@@ -197,10 +225,12 @@ class Share:
                     if access and cut is not None:
                         candidates.append((0, base + first + i, pts))
                     continue
-                mark = adbreaks.Pictures._mark(head)
-                if not mark or mark[0].startswith("quiet-"):
-                    if access or cut is not None and marks.Marks.keyframe(packet, head, through_slice=True):
-                        untimed.clear()  # an unmarked keyframe ends the break
+                mark, changed = ad.read(packet, pts, head, cut, access)
+                if changed:
+                    candidates.clear()
+                    untimed.clear()
+                    timed = False
+                if not mark:
                     continue
                 marked = True
                 last_mark = pts
@@ -256,7 +286,7 @@ class Share:
         # two seconds of video buffered after it can cover that gap.
         buffered = False
         if candidates:
-            covered = [c for c in candidates if 2 <= marks.elapsed(latest_pts, c[2]) <= HISTORY]
+            covered = [c for c in candidates if marks.elapsed(latest_pts, c[2]) >= 2]
             match = min(covered if covered and self.session.reserve_empty else candidates)
             error, at, matched_pts = match
             buffered = match in covered
@@ -286,11 +316,13 @@ class Share:
             if at is None or at < self.chunks[0][0] or (self._marked and left is None and not arrival):
                 return False
             now = time.monotonic()
-            if buffered and not self._fresh_video(latest_packet, now):
+            if candidates and not self._fresh_video(latest_packet, now):
                 return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
-            scan = (scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts) if buffered else None
+            scan = None
+            if candidates:
+                scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts, ad
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
@@ -302,7 +334,7 @@ class Share:
             return False
         expires, at, tables, feed, buffered, start, scan = plan
         if scan:
-            scanner, offset, previous, latest_packet, matched_pts = scan
+            scanner, offset, previous, latest_packet, matched_pts, ad = scan
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
         while True:
@@ -314,7 +346,10 @@ class Share:
                 if not scan or self.end - offset < 188:
                     if scan:
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
-                        if not 2 <= depth <= HISTORY or not self._fresh_video(latest_packet, time.monotonic()):
+                        # HISTORY limits arrival clock projection. A countdown match
+                        # can still be retained across a larger burst of video.
+                        if (buffered and depth < 2 or start is not None and depth > HISTORY
+                                or not self._fresh_video(latest_packet, time.monotonic())):
                             return False
                     viewer.at, viewer.tables = at, tables
                     self.start_join_clock(viewer, project=True, start=start)
@@ -327,9 +362,13 @@ class Share:
                 end = self.end - self.end % 188
             data = b"".join(reversed(tail))[offset - base:end - base]
             run = scanner.video_run
-            for i, _, _, pts, _, _ in scanner.pictures(data, outgoing=True):
+            for i, packet, _, pts, head, cut in scanner.pictures(data, outgoing=True):
                 if _gap(pts, previous):
                     return False
+                if start is None:
+                    access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
+                    if ad.read(packet, pts, head, cut, access)[1]:
+                        return False
                 previous = pts
                 latest_packet = offset + i
             if run != scanner.video_run:
