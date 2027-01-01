@@ -644,13 +644,13 @@ threads). `hlsloop.py` is the recommended path.
   N switches, Ns keepalive`. The hub saves it to history and uses it for credit and the Unsteady badge.
 
 - **Recovery reporting:** The hub consumes private engine stderr records (`@primed`, `@input`, `@depleted`,
-  `@refilled`, `@handoff`, `@output`, `@reserve`) and keeps them out of the log. On `@handoff` the hub stops counting
-  output and the engine reports zero reserve because the shared queue may still hold the previous source.
+  `@refilled`, `@handoff`, `@output`, `@reserve`) and keeps them out of the log. On `@handoff` the hub still counts
+  filler but withholds program video credit. The engine reports zero reserve while old input can remain queued.
   Both resume when the pump successfully writes the new revision to stdout and emits the matching `@output`.
   An encoder shared across sources keeps its first revision, so ambiguous output stays unconfirmed.
   After initial fill the writer tracks the lowest queued duration plus positive playback lead between
   heartbeats. Once a second the engine can send this sample with its source revision and monotonic time.
-  The hub ignores samples outside confirmed output. A zero sample alone never counts as an exhaustion.
+  The hub ignores startup samples and tracks drainage through filler. A zero sample alone never counts as an exhaustion.
   Session `Recovery` counts a covered stall only when stable program output
   spans a measured input gap on the same source, with reserve remaining and no depletion. Overlaps count
   once. This measures output at coax, not what a viewer saw. It never changes Smart Standby or switching.
