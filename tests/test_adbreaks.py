@@ -594,7 +594,7 @@ class AdsTests(RelayCase):
     def playing_bridge(self, video):
         self.bridge_fc()
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
-        session = mock.Mock(cur_key=("fc1", "9"), closed=False, had_video=True, hls_last_seen=None,
+        session = mock.Mock(cur_key=("fc1", "9"), closed=False, transcoded=False, had_video=True, hls_last_seen=None,
                             no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         stream = session.share = share.Share(session)
         stream.viewers.append(mock.Mock(dropped=False, at=0))
@@ -621,6 +621,32 @@ class AdsTests(RelayCase):
         self.clock += 10
         self.media = playlist(15, first=15)
         self.assertEqual(self.bridge(NOON + 80), "direct")  # marker left the playlist
+
+    def test_short_break_retries_until_video_recovers_without_granting_a_tune(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 9)))
+        path = "/channels/3/bridge?playing=1&watch_break=1&date="
+        session = stream.session
+        session.had_video = False
+        self.assertEqual(self.bridge(NOON + 40), "direct")
+        self.assertEqual(self.ask("GET", path + str(NOON + 40), self.token)[1]["bridge"], "warming")
+        session.had_video = True
+        session.no_video = share.FRESH
+        self.assertEqual(self.ask("GET", path + str(NOON + 41), self.token)[1]["bridge"], "warming")
+        self.assertFalse(self.app.hub._bridge_plans)
+        session.no_video = 0
+        self.assertEqual(self.ask("GET", path + str(NOON + 42), self.token)[1]["bridge"], "ready")
+
+    def test_unmarked_bridge_retries_are_bounded_and_skip_transcodes(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        stream = self.playing_bridge(tables() + picture(701))
+        path = "/channels/3/bridge?playing=1&watch_break=1&date=" + str(NOON + 30)
+        stream.session.transcoded = True
+        self.assertEqual(self.ask("GET", path, self.token)[1]["bridge"], "direct")
+        stream.session.transcoded = False
+        for expected in ["warming"] * 10 + ["direct"]:
+            self.assertEqual(self.ask("GET", path, self.token)[1]["bridge"], expected)
+        self.assertFalse(self.app.hub._bridge_plans)
 
     def test_buffered_ad_can_cover_an_empty_engine_reserve(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})

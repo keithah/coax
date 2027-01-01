@@ -46,6 +46,7 @@ app/
     recorder.py      one thread per recorded stream saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
   hlscut.py          a playing stream as HLS for players that take nothing else (hls_url): one more Viewer, cut at keyframes, in memory
+  bridgeclock.py     compares frame timings from viewers of the same shared stream
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
@@ -293,6 +294,9 @@ their last-seen time on the next start).
    A shareable direct tune checks `/client/v1/channels/{uid}/bridge` on arrival and during playback. The third
    device (second for a two-stream source) starts the bridge if free. A five-second, single-use `bridge=1`
    tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
+   With `watch_break=1`, a dated break with at least seven seconds left can prompt up to ten
+   one-second retries while the matching bridge starts, recovers or waits for matching video.
+   Warming grants no tune. Only the tune may displace a browser watch or line hold.
    `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds
    of marked video ahead of the join point. A stale tune returns 409 and the app resumes direct playback.
    On a shared tune, `clock=1` reads `Hub.bridge_time` for that device only. `Share.bridge_time` runs at

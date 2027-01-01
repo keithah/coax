@@ -1269,6 +1269,9 @@ class LineHold:
 
 
 class Hub:
+    BRIDGE_PLAN = 5
+    BREAK_RETRIES = 10
+
     def __init__(self, get_config, stream_url=None, engine_command=None, stream_probe=None):
         self._get_config = get_config
         self._stream_url = stream_url or _default_stream_url
@@ -1278,6 +1281,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        self._break_retries = {}  # viewer -> (feed, last poll, retries)
         self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, align, play)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
@@ -1628,6 +1632,41 @@ class Hub:
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
 
+    def _bridges_locked(self, feed):
+        return [s for s in self._sessions if s.cur_key == feed and not s.closed and not isinstance(s, WatchSession)
+                and getattr(s, "hls_last_seen", None) is None]
+
+    def _bridge_room_locked(self, provider, ref, viewer):
+        """Free now, or the exact watch or hold a tune can displace. Checking never stops either."""
+        from app.providers import fcsources
+        full = self._source_full_locked(provider, ref, viewer)
+        if full:
+            source = fcsources.of(provider, ref)[0]
+            playing = self._on_source_locked(provider, source)
+        for line in self._lines(provider, ref["stream_id"]):
+            if not full and self._free_locked(provider, line):
+                return True, None
+            key = provider["id"], line["id"]
+            for holder in self._slots.get(key, ()):
+                if isinstance(holder, WatchSession) and not holder.claimed and (not full or holder in playing):
+                    return True, holder
+                if isinstance(holder, LineHold) and not full:
+                    return True, key
+        return False, None
+
+    def bridge_retry(self, feed, viewer):
+        """Bound fast polls even when a player pauses or the bridge never marks this break."""
+        with self._lock:
+            if not any(not getattr(s, "transcoded", False) and (not s.share or not s.share.ended)
+                       for s in self._bridges_locked(feed)):
+                return False
+            now = time.monotonic()
+            self._break_retries = {v: row for v, row in self._break_retries.items() if now - row[1] < 10}
+            previous, _, count = self._break_retries.get(viewer, (feed, now, 0))
+            count = count + 1 if previous == feed else 1
+            self._break_retries[viewer] = (feed, now, count)
+            return count <= self.BREAK_RETRIES
+
     def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
@@ -1645,28 +1684,29 @@ class Hub:
         with self._lock:
             now = time.monotonic()
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
-            sessions = [s for s in self._sessions if s.cur_key == feed and not s.closed and not isinstance(s, WatchSession)
-                        and getattr(s, "hls_last_seen", None) is None]
+            sessions = self._bridges_locked(feed)
             self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (now + 5, channel["id"], feed, id(session), False, play)
+                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), False, play)
                     return "ready"
+            if playing and sessions:
+                return "warming"
             if viewer in audience or playing:
                 return "direct"
             # Simultaneous tunes can all check before the first manifest. Count each device only once.
             recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
                       if target == key and v != viewer and v not in audience}
-            if "start" in recent.values() or any(not s.had_video for s in sessions):
+            if "start" in recent.values() or any(not s.had_video or s.reserve_empty for s in sessions):
                 return "warming"
             choice = "direct"
-            if not sessions and len(audience) + len(recent) + 1 >= threshold and not self._source_full_locked(provider, ref, viewer) \
-                    and any(self._free_locked(provider, line) for line in self._lines(provider, sid)):
+            if not sessions and len(audience) + len(recent) + 1 >= threshold \
+                    and self._bridge_room_locked(provider, ref, viewer)[0]:
                 choice = "start"
             if choice == "start":
-                self._bridge_plans[viewer] = (now + 5, channel["id"], feed, None, False, play)
-            self._arrivals[viewer] = (key, choice, now + 5)
+                self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, False, play)
+            self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
             return choice
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False):
@@ -1686,39 +1726,63 @@ class Hub:
         with self._lock:
             session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
         if not session or not session.share.handoff(viewer, left):
+            log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
             return False
         with self._lock:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
-            self._bridge_plans[viewer] = (time.monotonic() + 5, channel_id, feed, id(session), True, play)
+            self._break_retries.pop(viewer, None)
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), True, play)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None):
         """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
         from app.providers import fastchannels
+        from app import pvr
+
+        def refused(reason):
+            log.info("Bridge tune refused: %s", reason)
+            return None
+
         cfg = self._config()
         channel = channel_of(cfg, uuid=uuid)
         with self._lock:
             plan = self._bridge_plans.pop(viewer, None)
         if not plan or not channel or not channel.get("enabled", True):
-            return None
+            return refused("missing plan or disabled channel")
         until, cid, feed, expected, align, original = plan
         if original is not play or until <= time.monotonic() or channel["id"] != cid:
-            return None
-        candidates = self._candidates(channel, self._providers(cfg))
-        pair = next(((r, p) for r, p in candidates if (p["id"], str(r["stream_id"])) == feed), None)
-        if not pair or not pair[1].get("enabled", True) or pair[1].get("type") != "fastchannels" or \
+            return refused("expired plan or different play or channel")
+        ref, provider = pvr.primary_feed(cfg, channel)
+        if not provider or (provider["id"], str(ref["stream_id"])) != feed:
+            return refused("primary feed changed")
+        pair = ref, fastchannels.TuneSnapshot(provider)
+        if provider.get("type") != "fastchannels" or \
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
-            return None
+            return refused("route unavailable")
         if expected is not None:
             with self._lock:
                 session = next((s for s in self._sessions if id(s) == expected), None)
-            if session is None:
-                return None
-            return self._join((session, feed), channel, ip, agent, viewer if align else None)
-        session, _ = self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
+            joined = session and self._join((session, feed), channel, ip, agent, viewer if align else None)
+            return joined or refused("session or picture changed")
+
+        def start():
+            return self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
+
+        session, full = start()
+        if full:
+            with self._lock:
+                _, victim = self._bridge_room_locked(pair[1], ref, viewer)
+            if victim is not None:
+                pids, owner = {feed[0]}, object()
+                evict = self._evict_watch if isinstance(victim, WatchSession) else self._evict_hold
+                try:
+                    if evict(pids, channel.get("name"), owner, lines={victim}):
+                        session, _ = start()
+                finally:
+                    self._done_evicting(pids, owner)
         if session is None:
-            return None
+            return refused("feed busy or unavailable")
         return self._first_viewer(session, channel, ip, agent)
 
     def _source_full_locked(self, provider, stream, but=None):
@@ -2803,7 +2867,7 @@ class Hub:
     def _takes(s, *, handoff=False):
         """Whether a playing session can take another viewer (see _playing_for)."""
         now = time.monotonic()
-        return bool(not s.closed and s.share.live and not s.share.ended and s.had_video
+        return bool(not s.closed and s.share and s.share.live and not s.share.ended and s.had_video
                     and getattr(s, "hls_last_seen", None) is None and now - s.share.pulled < share.FRESH
                     and s.no_video < share.FRESH and s.screen is None and not s.locking and not s.switch_msg
                     # Share.handoff and align verify the video buffered after the matched ad picture.
@@ -2938,9 +3002,7 @@ class Hub:
                 continue
             for line in self._lines(provider, stream.get("stream_id")):
                 with self._lock:
-                    if bridge_only and any(s.cur_key == (provider["id"], str(stream["stream_id"]))
-                                           and not s.closed and not isinstance(s, WatchSession)
-                                           and getattr(s, "hls_last_seen", None) is None for s in self._sessions):
+                    if bridge_only and self._bridges_locked((provider["id"], str(stream["stream_id"]))):
                         return None, False
                     limit = self._source_full_locked(provider, stream, replacing)
                     if limit:

@@ -3174,6 +3174,8 @@ class Handler(BaseHTTPRequestHandler):
                                    output=lazy("app.guide.output"), start=start, end=end)
         return [row for row in rows if keep(row["channel_uid"])]
 
+    BREAK_RETRY_MIN = 7  # one second to retry, then six seconds for Ads.handoff
+
     def h_client_bridge(self, uid):
         """Advice only. The normal stream request checks access and takes the slot."""
         cfg, output = self.app.store.get(), lazy("app.guide.output")
@@ -3214,12 +3216,11 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise bad_request("date must be seconds since the epoch")
             allowed, left = self.app.ads.handoff(viewer, int(uid), date)
-            if choice != "ready" or not allowed:
+            if not allowed or choice == "direct":
                 choice = "direct"
-            elif not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play):
-                # The next ten-second poll can miss the rest of a short break.
-                # A retry grants no tune and must check both pictures again.
-                retry = left is not None and left >= 7 and self.query.get("watch_break") == "1"
+            elif choice != "ready" or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play):
+                retry = (left is not None and left >= self.BREAK_RETRY_MIN and self.query.get("watch_break") == "1"
+                         and self.app.hub.bridge_retry(source, viewer))
                 choice = "warming" if retry else "direct"
         return {"bridge": choice}
 

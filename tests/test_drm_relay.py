@@ -1717,6 +1717,40 @@ class StatusTests(RelayCase):
         [(ref, provider)] = opening.call_args.args[1]
         self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
 
+    def test_bridge_plan_rejects_another_channel_or_a_changed_primary_feed(self):
+        self.limit_one()
+        self.groups["10"] = self.groups["9"]  # same priority, so the new first ref wins
+        self.bridge_fc()
+        hub = self.app.hub
+        with mock.patch.object(hub, "_open") as opening:
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            who, = hub._bridge_plans
+            self.assertIsNone(hub.bridge_view("u1", who, "ip", "app"))
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].insert(
+                0, {"provider": "fc1", "stream_id": "10"}))
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+            opening.assert_not_called()
+
+    def test_only_the_bridge_tune_can_displace_a_watch_or_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        watch = hubmod.WatchSession(hub, "w1", "tv", provider, line, {"stream_id": "9"}, "", "ip", "app")
+        watch.stop = mock.Mock(side_effect=lambda reason: hub.line_release(watch))
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock(side_effect=lambda: hub.line_release(hold)))
+        for holder in (hold, watch):
+            hub._hold_locked(holder, ("fc1", "bridge"))
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            holder.stop.assert_not_called()
+            who, = hub._bridge_plans
+            with mock.patch.object(hub, "_stream_url", return_value=None) as build:
+                self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+                build.assert_called_once()
+            holder.stop.assert_called_once()
+
     def test_bridge_decision_expires_when_device_starts_a_new_play(self):
         self.limit_one()
         self.bridge_fc()
@@ -1831,6 +1865,9 @@ class StatusTests(RelayCase):
             session.had_video = True
             self.assertEqual(self.bridge_choice(self.token), "ready")
             self.app.drm._plays.clear()
+            session.reserve_empty = True
+            self.assertEqual(self.bridge_choice(self.other), "warming")
+            session.reserve_empty = False
             self.assertEqual(self.bridge_choice(self.other), "ready")
 
     def test_bridge_on_third_viewer_and_only_with_a_route(self):

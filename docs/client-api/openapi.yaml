@@ -778,6 +778,8 @@ paths:
         During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
         With watch_break=1, warming during direct playback means a source break is active
         but the bridge cannot switch yet. Check again after a second using a fresh picture date.
+        After ten fast retries, resume normal polling. Warming also ends when fewer than seven
+        seconds remain, the break or matching bridge disappears, or the bridge transcodes the video.
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
         break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
         this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
