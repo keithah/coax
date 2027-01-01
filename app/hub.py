@@ -44,6 +44,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 
 log = logging.getLogger("coax.hub")
 
@@ -611,6 +612,7 @@ class Session:
         self.spawned_at = self.tuned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.engine_was = None      # (channel id, instance) its engine keeps, once another channel took the session over
+        self.history_lock = threading.Lock()  # order periodic and final rows across handoffs
         self.recovery = Recovery(self) if type(self) is Session else None
         self.share = share.Share(self)
         self.hls_snapshot = None  # cached while spawn time, engine file identity and shared ad timeline match
@@ -1467,7 +1469,8 @@ class Hub:
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
         self.outside = lambda: []
         self.port = None                # the port coax listens on; main may set it (else config)
-        self._history_lock = threading.Lock()
+        self._history_guard = threading.Lock()
+        self._history_locks = weakref.WeakValueDictionary()
         self._writers_lock = threading.Lock()
         self._writers = set()
         self.history_dir = None         # default: <data dir>/cache/history
@@ -2631,26 +2634,32 @@ class Hub:
             folder = os.path.join(configmod.DATA_DIR, "cache", "history")
         return os.path.join(folder, "%s.jsonl" % re.sub(r"[^0-9A-Za-z_-]", "_", str(channel_id)))
 
+    def _history_lock(self, channel_id):
+        # Only active readers, writers and waiters keep a file lock alive.
+        with self._history_guard:
+            return self._history_locks.setdefault(str(channel_id), threading.Lock())
+
     def recovery_history(self, channel_id):
         latest = {}
         try:
-            with self._history_lock, open(self._history_path(channel_id), "rb") as handle:
-                for line in handle:
-                    try:
-                        row = json.loads(line)
-                        sid, stamp, complete = row["session_id"], row["t"], row["complete"]
-                        totals = {k: row["recovery"][k] for k in Recovery.fields}
-                        if not isinstance(sid, str) or not sid or type(stamp) is not int or type(complete) is not bool:
-                            continue
-                        if any(v is not None and (type(v) not in (int, float) or not 0 <= v < 1e12)
-                               for v in totals.values()):
-                            continue
-                        if sid not in latest or stamp >= latest[sid]["t"]:
-                            latest[sid] = dict(t=stamp, complete=complete, recovery=totals)
-                    except (ValueError, TypeError, KeyError, RecursionError):
-                        continue
+            with self._history_lock(channel_id), open(self._history_path(channel_id), "rb") as handle:
+                lines = handle.readlines()
         except FileNotFoundError:
             return []
+        for line in lines:
+            try:
+                row = json.loads(line)
+                sid, stamp, complete = row["session_id"], row["t"], row["complete"]
+                totals = {k: row["recovery"][k] for k in Recovery.fields}
+                if not isinstance(sid, str) or not sid or type(stamp) is not int or type(complete) is not bool:
+                    continue
+                if any(v is not None and (type(v) not in (int, float) or not 0 <= v < 1e12)
+                       for v in totals.values()):
+                    continue
+                if sid not in latest or stamp >= latest[sid]["t"]:
+                    latest[sid] = dict(t=stamp, complete=complete, recovery=totals)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                continue
         return sorted(reversed(list(latest.values())), key=lambda row: row["t"], reverse=True)[:20]
 
     def _final_history(self, session):
@@ -2668,7 +2677,7 @@ class Hub:
 
     def _history(self, session, line):
         """Serialize rotation with appends. Only log and close workers write."""
-        with self._history_lock:
+        with session.history_lock:
             if line is None or not session.closed:
                 self._append_history(session, line)
 
@@ -2688,16 +2697,17 @@ class Hub:
             log.warning("stream history for channel %s not saved: %s", session.channel_id, exc)
 
     def _write_history(self, channel_id, row):
-        path = self._history_path(channel_id)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(row) + "\n")
-        if os.path.getsize(path) > HISTORY_MAX:
-            with open(path, "rb") as handle:
-                rows = handle.readlines()
-            with open(path + ".tmp", "wb") as handle:
-                handle.writelines(rows[len(rows) // 2:])
-            os.replace(path + ".tmp", path)
+        with self._history_lock(channel_id):
+            path = self._history_path(channel_id)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+            if os.path.getsize(path) > HISTORY_MAX:
+                with open(path, "rb") as handle:
+                    rows = handle.readlines()
+                with open(path + ".tmp", "wb") as handle:
+                    handle.writelines(rows[len(rows) // 2:])
+                os.replace(path + ".tmp", path)
 
     # -- tune (ah4c tune()) ---------------------------------------------------------
 

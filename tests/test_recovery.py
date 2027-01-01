@@ -195,6 +195,37 @@ class RecoveryTests(unittest.TestCase):
         self.assertNotIn("private", json.dumps(rows))
         self.assertEqual(path.read_text(errors="replace").count('"complete": true'), 1)
 
+    def test_stalled_write_does_not_block_other_channels(self):
+        other = hub.Session(self.h, {"id": 8}, {"id": "a"}, {}, {"stream_id": "2"}, "", "", "")
+        with ThreadPoolExecutor(2) as pool:
+            with self.h._history_lock(7):
+                stalled = pool.submit(self.h._history, self.s, "first")
+                pool.submit(self.h._history, other, "second").result(timeout=2)
+                self.assertFalse(stalled.done())
+                self.assertEqual(len(self.h.recovery_history(8)), 1)
+            stalled.result(timeout=2)
+        self.assertEqual(len(self.h._history_locks), 0)
+
+    def test_parsing_history_does_not_block_same_file(self):
+        self.h._history(self.s, "first")
+        parsing, resume = threading.Event(), threading.Event()
+        loads = json.loads
+
+        def slow_parse(line):
+            parsing.set()
+            resume.wait(5)
+            return loads(line)
+
+        with ThreadPoolExecutor(2) as pool, mock.patch.object(hub.json, "loads", slow_parse):
+            read = pool.submit(self.h.recovery_history, 7)
+            try:
+                self.assertTrue(parsing.wait(2))
+                pool.submit(self.h._history, self.session(), "second").result(timeout=2)
+            finally:
+                resume.set()
+            self.assertEqual(len(read.result()), 1)
+        self.assertEqual(len(self.h.recovery_history(7)), 2)
+
     def test_slot_reuse_and_trim(self):
         for i in range(25):
             s = self.session()
@@ -281,7 +312,7 @@ class RecoveryTests(unittest.TestCase):
         # Hold the shared file lock until shutdown returns. Release it even if
         # shutdown regresses to waiting forever.
         with ThreadPoolExecutor(1) as pool:
-            with self.h._history_lock, mock.patch.object(hub, "HISTORY_FLUSH_SECONDS", 0.05):
+            with self.h._history_lock(7), mock.patch.object(hub, "HISTORY_FLUSH_SECONDS", 0.05):
                 for _ in range(2):
                     self.h._final_history(self.session())
                 writers = list(self.h._writers)
