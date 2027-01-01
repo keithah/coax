@@ -347,9 +347,9 @@ class Share:
 
     def joining(self):
         with self.cond:
-            return time.monotonic() < self._pictures.join_until
+            return self._pictures.fast_poll(time.monotonic())
 
-    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False):
+    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False, minimum=0):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic()
@@ -366,7 +366,7 @@ class Share:
                         if pictures:
                             if viewer in self._pictures.joiners and frames is not None:
                                 self._pictures.can_adjust[viewer] = catch_up
-                            target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
+                            target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY, minimum)
                             if target is not None:
                                 viewer.join_clock = False
                             return target

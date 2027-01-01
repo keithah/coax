@@ -8,11 +8,51 @@ class PictureTests(unittest.TestCase):
     def setUp(self):
         self.clock = bridgeclock.Pictures()
 
-    def report(self, name, position, delay=0, now=10, edge=102):
+    def report(self, name, position, delay=0, now=10, edge=102, minimum=0):
         # The same six pictures are shown at different times. The two clients
         # can have different origins even for exactly the same pictures.
         frames = {i: now - (9 - i / 10 + delay) for i in range(6)}
-        return self.clock.target(name, (position, frames), now, edge, 1000, 12)
+        return self.clock.target(name, (position, frames), now, edge, 1000, 12, minimum)
+
+    def test_minimum_step_is_bounded(self):
+        for value, expected in (("0", 0), ("45", .045), ("112", .112), ("999", .112)):
+            self.assertEqual(bridgeclock.minimum_step(value), expected)
+        for value in ("", "nan", "-1", "1.5", "1_2"):
+            with self.assertRaises(ValueError):
+                bridgeclock.minimum_step(value)
+
+    def test_handoff_and_later_stall_with_device_switch_costs(self):
+        for joining, delays, expected in (
+            (True, (.004342, 0, .048155), (.112, .116342, .068187)),
+            (False, (.01111, .07604, 0), (.17693, .112, .18804)),
+            (False, (.01, 0, .105), (.112, .122, 0)),
+            (False, (.01, 0, .023), (0, 0, 0)),
+        ):
+            clock = self.clock = bridgeclock.Pictures()
+            if joining:
+                clock.joiners["mac"] = 20
+            for now in (10, 10.25):
+                for name, delay in zip(("tv", "xr", "mac"), delays):
+                    self.report(name, 90 + now, delay, now, minimum=.112 if name != "mac" else 0)
+            for name, step in zip(("tv", "xr", "mac"), expected):
+                self.assertAlmostEqual(clock.targets.get(name, (90,))[0], 90 - step)
+            self.assertFalse(clock.advancing)
+
+    def test_group_waits_for_fast_polls_without_opening_a_join_window(self):
+        clock = self.clock
+        self.report("tv", 100, minimum=.112)
+        self.report("mac", 100, .048)
+        self.assertTrue(clock.fast_poll(10))
+        self.report("mac", 100.25, .048, 10.25)
+        self.report("tv", 102, now=12, edge=104, minimum=.112)
+        self.assertFalse(clock.targets)
+        self.assertTrue(clock.fast_poll(12))
+        self.report("mac", 102.1, .048, 12.1, edge=104)
+        self.assertEqual(set(clock.targets), {"tv", "mac"})
+        self.assertTrue(clock.fast_poll(12.35))
+        self.assertFalse(clock.fast_poll(14))
+        self.assertFalse(clock.joiners)
+        self.assertFalse(clock.advancing)
 
     def test_buffered_join_leaves_aligned_peers_at_normal_speed(self):
         for delay in (0.075, -0.075):

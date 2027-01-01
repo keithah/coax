@@ -4,6 +4,13 @@ import math
 import statistics
 
 
+def minimum_step(value):
+    """Optional slowdown cost in milliseconds. Bound a single device's influence."""
+    if not value or not value.isascii() or not value.isdecimal():
+        raise ValueError
+    return min(int(value), 112) / 1000
+
+
 def report(header):
     """Transport position and frame ages (ms) projected to receipt by the sender. No picture bytes or device clocks."""
     if header == "wait":
@@ -35,6 +42,8 @@ class Pictures:
         self.next_check = 0
         self.joiners = {}  # viewer -> end of its fast polling window
         self.can_adjust = {}
+        self.minimum = {}
+        self.fast_until = 0
         self.advancing = set()
         self.pending = None
 
@@ -42,9 +51,16 @@ class Pictures:
     def join_until(self):
         return max(self.joiners.values(), default=0)
 
+    def fast_poll(self, now):
+        # Prearm everyone before the second measurement, without extending
+        # anyone's handoff window or granting permission to accelerate.
+        return (now < max(self.join_until, self.fast_until)
+                or self.pending is not None and now < self.pending[0] + 6)
+
     def remove(self, viewer):
         self.joiners.pop(viewer, None)
         self.can_adjust.pop(viewer, None)
+        self.minimum.pop(viewer, None)
         self.advancing.discard(viewer)
         self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
@@ -68,7 +84,7 @@ class Pictures:
                 lags.append(lag)
         return (edge - max(lags)) % wrap if lags else None
 
-    def target(self, viewer, sample, now, edge, wrap, history):
+    def target(self, viewer, sample, now, edge, wrap, history, minimum=0):
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
@@ -91,6 +107,7 @@ class Pictures:
             if (edge - position) % wrap > history:
                 self.samples.pop(viewer, None)
                 return None
+            self.minimum[viewer] = minimum
             self.recent[viewer] = now
             self.samples[viewer] = now, position, {k: now - age for k, age in ages.items()}
             # One missed poll after a stall must not leave a member out of a
@@ -136,13 +153,18 @@ class Pictures:
         if any(abs(previous[v] - d) > 0.015 for v, d in lead.items()):
             self.pending = now, lead
             return
-        self.pending = None
         if spread < 0.18 and self._adjust_joiners(delays, now, edge, wrap, history):
+            self.pending = None
             return
-        # Players poll at different times. Keep the last picture's clock
-        # steady so even a player starting late can only close its own gap.
+        margin = self._margin(lead)
+        # When the last viewer must slow too, wait for peers still on
+        # two-second polls to return on the 250 ms cadence.
+        if margin and any(now - s[0] > 0.4 for s in self.samples.values()):
+            return
+        self.pending = None
         targets = {}
         for v, seconds in lead.items():
+            seconds += margin
             if seconds <= 0.030:
                 continue
             stamp, position, _ = self.samples[v]
@@ -153,6 +175,18 @@ class Pictures:
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())
+        self.fast_until = now + 1
+
+    def _margin(self, lead):
+        # Each player rules out an interval above the noise threshold.
+        # Jump to its far end and recheck peers drawn out of tolerance.
+        margin = 0
+        while True:
+            needed = max((self.minimum[v] - d for v, d in lead.items()
+                          if d + margin > 0.030), default=0)
+            if needed <= margin:
+                return margin
+            margin = needed
 
     def _adjust_joiners(self, delays, now, edge, wrap, history):
         """Keep established players and newcomers already in step at 1x."""
@@ -168,6 +202,8 @@ class Pictures:
             if not self.can_adjust.get(v) or now + 3 >= self.joiners[v]:
                 return False
             stamp, position, _ = self.samples[v]
+            if 0 < anchor - delays[v] < self.minimum[v]:
+                return False
             origin = position - stamp + delays[v] - anchor
             if (edge - (origin + now)) % wrap > history:
                 return False

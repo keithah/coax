@@ -3198,11 +3198,13 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("position must be finite")
             header = self.headers.get("X-Coax-Frames")
             try:
-                frames = lazy("app.bridgeclock").report(header) if header is not None else None
+                clock = lazy("app.bridgeclock")
+                frames = clock.report(header) if header is not None else None
+                minimum = clock.minimum_step(self.query.get("min_step_ms", "0")) if frames is not None else 0
             except ValueError:
                 raise bad_request("invalid frame timing")
             pts, joining, advance = self.app.hub.bridge_time(
-                found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1")
+                found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1", minimum)
             return {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
         play = relay.current(viewer)
         audience = relay.audience(int(uid), source)

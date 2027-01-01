@@ -800,6 +800,14 @@ paths:
           in: query
           description: During a handoff only, a buffered player can opt into a brief speed increase for a confirmed picture offset.
           schema: {type: integer, enum: [1]}
+        - name: min_step_ms
+          in: query
+          description: |
+            Minimum useful slowdown in milliseconds, capped at 112. Send only with
+            actual frame samples. Ignored on wait and without X-Coax-Frames.
+            After confirming drift above 30 ms, the server adds only enough shared
+            delay to leave each correction within 30 ms or at least its requested minimum.
+          schema: {type: integer, minimum: 0, default: 0}
         - name: X-Coax-Frames
           in: header
           description: |
@@ -848,7 +856,11 @@ paths:
                     description: Only the joining player may briefly accelerate toward pts, while buffered and joining are both true.
                   joining:
                     type: boolean
-                    description: For ten seconds after a handoff, sample the clock every 250 ms once pictures are available. Otherwise use the normal two-second interval.
+                    description: |
+                      Poll every 250 ms once pictures are available during the ten seconds
+                      after a handoff or while preparing and starting a group correction.
+                      Otherwise poll every two seconds. This flag alone never authorizes
+                      a speed increase or a new playback hold.
                   pts:
                     type: [number, "null"]
                     description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.
