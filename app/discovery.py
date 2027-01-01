@@ -100,6 +100,8 @@ class Discovery:
             if time.monotonic() < self.remove_until:
                 self.call("/remove")
                 self.remove_until = 0
+            if self.app.store.get()["access"]["remote_discovery"]:
+                return "check that an account exists and the tunnel or public HTTPS address is available"
             return
         now = time.monotonic()
         if url != self.published or now >= self.until - 180:
@@ -141,8 +143,7 @@ class Discovery:
         while not self.stopped:
             self.wake.clear()
             try:
-                self.sync()
-                failure = None
+                failure = self.sync()
             except Unavailable as exc:
                 failure = str(exc)
             except Exception as exc:  # noqa: BLE001 - never log request details or credentials

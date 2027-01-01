@@ -2160,7 +2160,7 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
-                    code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
+                    code = self.query.get("code", "")   # keep only code or away from the TV's QR code
                     if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
                         path += "?code=" + code
                     elif path == "/link.html" and re.fullmatch("[0-9]{6}", self.query.get("away", "")):

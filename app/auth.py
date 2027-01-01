@@ -1067,8 +1067,19 @@ class Links:
             self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
 
     def poll(self, device_code, prepare, registration=lambda: ("", False), none_made=lambda: True):
-        """Read remote account data outside the lock. Only the same live approval can issue a
-        token, under the lock so end_user either cancels it or finds its device."""
+        """Return pending, slow_down, expired or the result of create().
+        prepare(user, name, kind, cap, linked_by, pin, top, profile) returns a zero-argument
+        create callable or None. Local preparation holds the links lock. Remote preparation
+        and none_made() (no accounts left) run outside it. registration() returns (url, active)
+        under the lock without reading accounts. Only the same live approval can call create()
+        under the lock so end_user either cancels it or finds its device."""
+        def too_soon(link):
+            now = time.monotonic()
+            if link["polled"] is not None and now - link["polled"] < LINK_POLL:
+                return True
+            link["polled"] = now
+            return False
+
         def prepare_device(link):
             return prepare(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
                            link["pin"], link["top"], link["profile"])
@@ -1088,6 +1099,8 @@ class Links:
                 if approval["url"] != url:
                     del self.items[device_code]
                     return "expired"
+                if too_soon(approval):
+                    return "slow_down"
                 ready = approval["ready"] and active
             missing = none_made()
             create = prepare_device(approval) if ready and not missing else None
@@ -1105,13 +1118,11 @@ class Links:
                     return "expired"
                 if not active or not ready:
                     return "pending"
-            now = time.monotonic()
-            if link["polled"] is not None and now - link["polled"] < LINK_POLL:
-                return "slow_down"
-            link["polled"] = now
-            if "user" not in link:
-                return "pending"
-            if not remote:
+            else:
+                if too_soon(link):
+                    return "slow_down"
+                if "user" not in link:
+                    return "pending"
                 create = prepare_device(link)
             made = create() if create else "expired"
             del self.items[device_code]

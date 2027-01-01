@@ -115,6 +115,14 @@ setTimeout(async () => {
                         'more.push(el("awayStatus").textContent, el("rememberServer").hidden);')
         self.assertEqual(got["more"], ["", True])
 
+    def test_home_admin_without_session_gets_remember_instructions(self):
+        got = self.page("http://coax.local/link.html",
+                        {"user": "local", "local": True, "enabled": True, "active": True, "signed_role": None},
+                        [{"owner": True, "role": "admin"}],
+                        'more.push(el("awayStatus").textContent, el("rememberServer").hidden);')
+        self.assertIn("sign in as an admin", got["more"][0])
+        self.assertTrue(got["more"][1])
+
     def test_editing_away_codes_never_restores_admin(self):
         got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
             for (const value of ["654321", "65432", "ABC123", "654321"]) {

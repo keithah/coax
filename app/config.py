@@ -163,7 +163,11 @@ def default_mail():
 
 TUNNEL_MODES = ("off", "free", "account")
 TUNNEL_CONNECT = ("account_id", "zone_id", "tunnel_id", "tunnel_token", "dns_record_id")   # Connect's, by hostname
-HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+_HOST_LABELS = r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+_TLD = r"[a-z]{2,63}"
+HOSTNAME_RE = re.compile(_HOST_LABELS + _TLD)
+# A reverse proxy can also supply a punycode top-level domain.
+_REMOTE_HOSTNAME_RE = re.compile(_HOST_LABELS + r"(?:" + _TLD + r"|xn--[a-z0-9-]{0,58}[a-z0-9])")
 
 
 def default_tunnel():
@@ -613,14 +617,11 @@ def remote_origin(value):
     """Canonical HTTPS origin for the pairing directory, or empty if unsuitable."""
     if not isinstance(value, str) or not value.isascii():
         return ""
-    match = re.fullmatch(r"https://([a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59}))(?::([1-9][0-9]{0,4}))?/?",
-                         value.lower())
+    match = re.fullmatch(r"https://([^:/]+)(?::([1-9][0-9]{0,4}))?/?", value.lower())
     if not match:
         return ""
     host, port = match.groups()
-    if len(host) > 253 or host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
-        return ""
-    if any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in host.split(".")):
+    if not _REMOTE_HOSTNAME_RE.fullmatch(host) or host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
         return ""
     if port and int(port) > 65535:
         return ""

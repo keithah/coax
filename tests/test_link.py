@@ -453,6 +453,33 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_discovery=enabled))
             self.assertTrue(service.wake.is_set())
 
+    def test_discovery_withdraws_when_last_account_disappears(self):
+        service = self.discovery()
+        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        service.call.reset_mock()
+        os.remove(self.app.users.path)
+        service.sync()
+        service.call.assert_called_once_with("/remove")
+        self.assertFalse(service.active())
+        self.assertFalse(self.app.links.items)
+
+    def test_discovery_logs_missing_origin_once_until_recovery(self):
+        service = self.app.discovery
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        urls = iter(["", "https://tv.example.org", "", None])
+
+        def advance(_):
+            url = next(urls)
+            if url is None:
+                service.stopped = True
+            else:
+                self.store.update(lambda c: c["access"].update(remote_url=url))
+
+        with mock.patch.object(service, "call"), mock.patch.object(service.wake, "wait", advance), \
+                self.assertLogs("coax.discovery") as logs:
+            service.run()
+        self.assertEqual(sum("public HTTPS address" in line for line in logs.output), 2)
+
     def test_registration_renewal_and_expiry(self):
         with mock.patch.object(discovery.time, "monotonic", return_value=1000) as now:
             service = self.discovery()
@@ -471,6 +498,8 @@ class LinkApiTests(ClientApiCase):
     def test_punycode_top_level_domain(self):
         url = "https://tv.example.xn--p1ai"
         self.assertEqual(config.remote_origin(url), url)
+        self.assertFalse(config.HOSTNAME_RE.fullmatch("tv.example.xn--p1ai"))
+        self.assertFalse(config.remote_origin(url + "-"))
 
     def test_lost_registration_refunds_the_attempt_and_requests_renewal(self):
         service = self.discovery()
@@ -514,6 +543,24 @@ class LinkApiTests(ClientApiCase):
         service.call.return_value = {}
         for _ in range(auth.FAIL_LIMIT):
             self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_throttled_remote_polls_skip_account_reads(self):
+        service = self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+        with mock.patch.object(auth, "LINK_POLL", 60):
+            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            service.until = 0
+            self.assertEqual(self.poll(link)[1], {"status": "pending"})
+            for renewed in (False, True):
+                if renewed:
+                    service.sync()
+                with mock.patch.object(self.app.users, "none_made") as missing, \
+                        mock.patch.object(self.app.users, "get") as get:
+                    self.assertEqual(self.poll(link)[1], {"status": "slow_down"})
+                    missing.assert_not_called()
+                    get.assert_not_called()
+        self.assertEqual(self.poll(link)[1]["user"], "Sam")
+        self.assertEqual(self.poll(link)[1], {"status": "expired"})
 
     def test_remote_account_reads_leave_links_unlocked_and_recheck_revocation(self):
         self.discovery()
@@ -604,7 +651,9 @@ class LinkApiTests(ClientApiCase):
 
         def reply(path, **body):
             if path == "/ready":
-                self.assertEqual(self.poll(link)[1]["status"], "pending")
+                with mock.patch.object(auth, "LINK_POLL", 60):
+                    self.assertEqual(self.poll(link)[1]["status"], "pending")
+                    self.assertEqual(self.poll(link)[1]["status"], "slow_down")
                 if failure == "timeout":
                     raise discovery.Unavailable()
             if path == failure:
