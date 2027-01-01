@@ -64,6 +64,9 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence"
 Check that this extended case runs without skipping. Each track’s unwrapped DTS must stay
 nondecreasing through automatic takeover. The same HTTP response must carry decodable audio
 and video on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
+Check the failover count in `manifest.jsonl` and Status. It must rise from zero to one after
+sustained backup output. The first 400 pictures can include buffered video, so the test allows
+up to 30 more seconds for confirmation.
 
 #### Manual switches between overlapping live windows
 
@@ -83,6 +86,7 @@ Check that both cases run without skipping and decode both sources on one respon
 With the full window still available, the decoded frame counter must never go backwards or
 lose runs outside the injected gap. The primary must never reappear after backup video begins.
 Check the same 2,944-sample pulse tolerance and confirm final disconnect releases the slot.
+Manual switches must leave the failover count at zero even after sustained backup output.
 
 The feeds share a program clock so the counter can detect replay. Independent providers can
 deliver the same program at different delays and use unrelated timestamps. These tests cannot

@@ -250,6 +250,7 @@ class Tuner(unittest.TestCase):
             "process": s.proc and s.proc.pid,
             "reserve": self.h._live_reserve(s),
             "pictures": self.client.pictures,
+            "failovers": s.recovery.snapshot()["failovers"],
             "size": self.client.size,
             "nulls": self.client.nulls,
             "silence": s.no_video,
@@ -352,11 +353,17 @@ class Tuner(unittest.TestCase):
         if not full_window and not os.environ.get("COAX_TEST_OVERLAP"):
             self.feed.floor = fault["segment"]
             self.wait("backup published", lambda: int((monotonic() - self.feed.start) // 2) + 15 > self.feed.floor, 4)
+        self.assertEqual(fault["failovers"], 0)
         if preset == "off":
             self.h.switch(self.number, 0, "p2", "b")
         self.wait("backup", lambda: s.cur_key == ("p2", "b"))
         n = self.client.pictures
-        self.wait("stable", lambda: self.client.pictures >= n + 400)
+        earliest = monotonic() + hub.RETURN_SECONDS
+        self.wait("stable", lambda: self.client.pictures >= n + 400 and monotonic() >= earliest)
+        # Buffered pictures can arrive before sustained output confirms an automatic move.
+        if preset != "off":
+            self.wait("confirmed", lambda: s.recovery.snapshot()["failovers"] >= 1, 30)
+        self.assertEqual(self.h.status()[0]["recovery"]["failovers"], int(preset != "off"))
         self.finish()
 
     def test_switch_hls(self):
@@ -426,6 +433,11 @@ def check_sequence(kind, run, last_dts):
             raise AssertionError(("sequence or clock gap", kind, i, a, b, t, u))
         if i >= 25 and b == run[i - 25][0]:
             raise AssertionError(("frozen sequence", kind, b))
+
+
+def check_handoff(previous, first):
+    if first <= previous:
+        raise AssertionError(f"replayed sequence {previous} -> {first}")
 
 
 def inspect_capture(folder):
@@ -520,8 +532,7 @@ def inspect_capture(folder):
         first, last = run[0][0], run[-1][0]
         if previous is not None:
             fault, restore = next(faults), next(restores)
-            if first <= previous:
-                raise AssertionError(f"replayed sequence {previous} -> {first}")
+            check_handoff(previous, first)
             # A published segment spans 50 frames. A reconnect may consume the current segment.
             if "backup" in stages and fault["pictures"] > len(runs[0][1]) + 1:
                 raise AssertionError("primary ended before injected failure")
@@ -572,6 +583,13 @@ class PacketLog:
 
 
 class Fast(unittest.TestCase):
+    def test_takeover_regressions(self):
+        with self.assertRaisesRegex(AssertionError, "backwards clock"):
+            list(unwrapped([2951520, 2950080]))
+        for previous, first in ((676, 50), (399, 350), (399, 399)):
+            with self.subTest(previous=previous, first=first), self.assertRaisesRegex(AssertionError, "replayed sequence"):
+                check_handoff(previous, first)
+
     def test_truncated_backup(self):
         check_sequence("b", [(10, 0), (12, 7200), (14, 14400)], 0)
         check_sequence("b", [(10, 3600), (12, 10800)], 0)
