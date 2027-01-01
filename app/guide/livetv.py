@@ -4,8 +4,8 @@ generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (livetv-prog-<l
   - A <channel> shell for every listed (non-game) channel in the lineup.
   - <programme> elements from browser.programmes() for channels that have them.
   - Copy in-window programmes from today's cached XMLTV file (output.xmltv_path) for channels
-    without browser data, dropping fillers. When the browser has only history, fill just the
-    current and upcoming programmes.
+    without browser data, dropping fillers. When the browser has only history, fill from the
+    end of the last retained programme.
   - Game channel <channel> and <programme> elements from xmltv.game_entries(), verbatim.
 
 Never raises to caller: a failure returns the existing prog_path if present, else None.
@@ -37,7 +37,7 @@ from app.guide import index, match, output, xmltv
 
 log = logging.getLogger("coax.guide.livetv")
 
-RENDERER_VERSION = 2
+RENDERER_VERSION = 3
 HORIZON_SECONDS = 3 * 86400
 
 # ---------------------------------------------------------------------------
@@ -549,7 +549,7 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
             f.write('<tv generator-info-name="coax">\n')
 
-            # Each missing channel needs either the whole window or just live and upcoming listings.
+            # Each missing channel needs either the whole window or the schedule after its retained history.
             needs_fallback = {}
 
             # Game entries computed up front (a failure propagates: see step 4), their
@@ -570,8 +570,9 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
 
                 ch_int_id = ch["id"]
                 programs = found.get(ch_int_id) or []
-                if not any(p.stop and p.stop > now for p in programs):
-                    needs_fallback[coax_id] = (ch, now if programs else window_start)
+                last = max((p.stop for p in programs if p.stop), default=window_start)
+                if last <= now:
+                    needs_fallback[coax_id] = (ch, max(window_start, last))
             for elem in game_chans:
                 elem.tail = "\n"
                 f.write("  " + ET.tostring(elem, encoding="unicode"))

@@ -96,7 +96,7 @@ SYNC_MANIFEST_CAP = 16 << 20   # like the recorder, allow hours of segments with
 REWIND_FOR = 7 * 86400   # discard playback samples older than a full capture cycle
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
 HISTORY_RETRY = 3600   # a temporary failure of a variant with a master session key
-COMPANION_HISTORY_FOR = 2 * WIDEVINE_FOR   # allow one failed weekly measurement, without renewing its timestamp
+PREVIEW_HISTORY_FOR = 2 * WIDEVINE_FOR   # allow one failed weekly measurement, without renewing its timestamp
 NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
@@ -640,12 +640,19 @@ def rewind_seconds(state, provider, entry, system, *, estimate=True):
     depths = state.get("rewind_seconds", {})
     beside = system == "widevine" and entry.get("widevine")
     preview = beside or entry
+    # A Widevine HLS manifest with a FairPlay certificate can serve both systems (pvr.relay_drm).
+    # A separate FairPlay preview cannot establish a window for a new Widevine companion.
+    stored = str(preview.get("license_type") or "").strip().lower()
+    shared = system == "fairplay" and stored == "widevine" and has_fairplay(entry)
+    if stored and stored != system and not shared:
+        preview = {}
+    elif system == "widevine" and not beside and not stored and has_fairplay(entry):
+        preview = {}
     seconds = _depth(preview.get("rewind_seconds"))
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
     captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
-    lifetime = COMPANION_HISTORY_FOR if beside else REWIND_FOR
-    if _stamp(captured) and captured <= time.time() - lifetime:
+    if _stamp(captured) and captured <= time.time() - PREVIEW_HISTORY_FOR:
         seconds = None
     played = depths.get(channel)
     measured = _measurement(played)
@@ -1186,13 +1193,13 @@ def _read_manifest(provider, absolute, end, label, cookies=None, limit=DRM_PAIR_
     return body.decode("utf-8", "ignore"), final_url, None
 
 
-def _keep_history(fresh, prior, captured, tune=False, lifetime=REWIND_FOR):
+def _keep_history(fresh, prior, captured, tune=False):
     """Carry a matching preview's depth and original timestamp. A tune without a depth keeps the pending retry."""
     if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
             and fresh.get("license_type") == prior.get("license_type")):
         measured = _stamp(prior.get("rewind_at", captured))
-        if "rewind_seconds" in prior and measured > time.time() - lifetime:
+        if "rewind_seconds" in prior and measured > time.time() - PREVIEW_HISTORY_FOR:
             fresh["rewind_seconds"] = prior["rewind_seconds"]
             fresh["rewind_at"] = measured
         if tune:
@@ -1277,8 +1284,9 @@ def _manifest_paired(provider, url, deadline, fields, sync_entry=None):
                 fields["rewind_retry_at"] = time.time() + delay
                 return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
-        _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
-        types |= vtypes
+        # A session key already proved the system. Optional duration reads cannot change the handoff.
+        if not types:
+            _vkind, types, _vvariants = _inspect_manifest_text(vtext)
         media = text + "\n" + vtext
     if not text.lstrip().startswith("#EXTM3U"):
         return _UNFETCHABLE, set(), "hls", False
@@ -1487,8 +1495,7 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
             if outcome == _PAIRED:
                 _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
             if beside:
-                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"),
-                              lifetime=COMPANION_HISTORY_FOR)
+                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
         # A concurrent tune may have stored a different preview since sync chose to reuse this one.
         if outcome == _PAIRED and sync_entry and entry.get("xmltv_id") == sync_entry.get("xmltv_id"):
             _keep_history(entry, sync_entry, sync_entry.get("captured_at"))

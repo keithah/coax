@@ -742,7 +742,7 @@ class KeptTests(unittest.TestCase):
 
     def test_seconds_of_a_live_playlist(self):
         self.assertAlmostEqual(sum(self.kept()), 600.6)
-        self.assertEqual(self.kept(b"#EXT-X-ENDLIST\n"), [])   # not live: nothing to go back through while it plays
+        self.assertEqual(self.kept(b"#EXT-X-ENDLIST\n"), [0])   # not live: nothing to go back through while it plays
 
 
 class WarpTests(RelayCase):

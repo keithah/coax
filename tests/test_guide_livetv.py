@@ -419,10 +419,11 @@ class FallbackCopyTest(LivetvCase):
 
         self._write_today_file("main", "".join(
             f'<programme start="{stamp(start)}" stop="{stamp(stop)}" channel="coax-1"><title>{title}</title></programme>'
-            for start, stop, title in [(-3600, -1800, "Duplicate"), (-1800, 900, "Live"), (900, 2700, "Next")]))
-        browser = StubBrowser({1: [_prog(1, NOW-3600, NOW-1800, "Earlier")]})
+            for start, stop, title in [(-3600, -2700, "Duplicate"), (-2700, -1800, "Gap"),
+                                       (-1800, 900, "Live"), (900, 2700, "Next")]))
+        browser = StubBrowser({1: [_prog(1, NOW-3600, NOW-2700, "Earlier")]})
         root = self._parse_xml(livetv.generate("main", cfg, browser, now=NOW))
-        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier", "Live", "Next"])
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier", "Gap", "Live", "Next"])
 
     def test_fallback_drops_filler_programmes(self):
         """Fallback programmes that are filler (channel name as title) are dropped."""
@@ -740,7 +741,7 @@ class DiskGuardTest(LivetvCase):
 
 class ConstantsTest(unittest.TestCase):
     def test_renderer_version(self):
-        self.assertEqual(livetv.RENDERER_VERSION, 2)
+        self.assertEqual(livetv.RENDERER_VERSION, 3)
 
     def test_horizon_seconds(self):
         self.assertEqual(livetv.HORIZON_SECONDS, 3 * 86400)

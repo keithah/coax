@@ -1118,6 +1118,40 @@ class ResolveTests(unittest.TestCase):
             media += "#EXT-X-ENDLIST\n"
         self.fake.set("/preview/drm/v.m3u8", (status, {}, media.encode() if status == 200 else b""))
 
+    def test_companion_near_threshold_uses_only_its_own_previous_window(self):
+        for previous, want in (({}, 0), ({"license_type": "widevine", "rewind_seconds": 720}, 596)):
+            state = fastchannels.load_state("p9")
+            state["resolved"]["2709"] = dict(self.FAIRPLAY, xmltv_id="drm_src.x1", license_type="fairplay",
+                                             rewind_seconds=720, widevine=previous, widevine_at=time.time()-8*86400)
+            fastchannels.save_state("p9", state)
+            self.serve_both()
+            self.serve_history()
+            self.fake.set("/preview/drm/v.m3u8", (200, {}, b"#EXTM3U\n#EXTINF:596,\nx.ts\n"))
+            got = fastchannels.resolve(self.provider, "2709")
+            self.assertEqual(got["widevine"]["rewind_seconds"], want)
+
+    def test_optional_variant_cannot_change_the_master_key_system(self):
+        self.serve_preview(channel=self.FAIRPLAY)
+        master = self.FP_M3U8.split("#EXTINF")[0].replace("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")
+        self.serve_manifest(body=master + "#EXT-X-STREAM-INF:BANDWIDTH=800000\n/preview/drm/v.m3u8\n")
+        self.fake.set("/preview/drm/v.m3u8", (200, {}, self.history_media(self.WV_M3U8).encode()))
+        got = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(got["license_type"], "fairplay")
+        self.assertEqual(got["rewind_seconds"], 720)
+
+    def test_primary_window_survives_one_failed_weekly_capture(self):
+        self.serve_preview()
+        self.serve_history()
+        first = fastchannels.resolve(self.provider, "2709")
+        self.serve_history(503)
+        with patch.object(fastchannels, "time", wraps=time) as clock:
+            clock.time.return_value = first["captured_at"] + 8*86400
+            got = fastchannels.resolve(self.provider, "2709", sync_entry=first)
+            self.assertEqual(got["rewind_at"], first["rewind_at"])
+            self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got, "widevine"), 720)
+            clock.time.return_value = first["rewind_at"] + fastchannels.PREVIEW_HISTORY_FOR
+            self.assertIsNone(fastchannels.rewind_seconds({}, self.provider, got, "widevine"))
+
     def test_variant_failure_preserves_widevine_history_beside_fairplay(self):
         self.serve_both()
         self.serve_history()
@@ -1136,7 +1170,7 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(got["widevine"]["rewind_at"], aged)
         self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got, "widevine"), 720)
         with patch.object(fastchannels, "time", wraps=time) as clock:
-            clock.time.return_value = aged + fastchannels.COMPANION_HISTORY_FOR
+            clock.time.return_value = aged + fastchannels.PREVIEW_HISTORY_FOR
             self.assertIsNone(fastchannels.rewind_seconds({}, self.provider, got, "widevine"))
         self.assertEqual(got["rewind_seconds"], 0)
         self.assertTrue(fastchannels.widevine_known(got))
@@ -1399,7 +1433,7 @@ class ResolveTests(unittest.TestCase):
 
     def test_expired_preview_is_not_carried_across_variant_failures(self):
         fresh = {"preview_url": "/same"}
-        prior = dict(fresh, rewind_seconds=720, rewind_at=time.time()-fastchannels.REWIND_FOR)
+        prior = dict(fresh, rewind_seconds=720, rewind_at=time.time()-fastchannels.PREVIEW_HISTORY_FOR)
         fastchannels._keep_history(fresh, prior, time.time())
         self.assertNotIn("rewind_seconds", fresh)
         self.assertIsNone(fastchannels.rewind_seconds({}, self.provider, prior, "widevine"))
