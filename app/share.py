@@ -19,7 +19,7 @@ log = logging.getLogger("coax.hub")
 
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
-STARTUP = 1.0             # maximum lead for decoder startup when joining a steady peer
+STARTUP = 1.90            # maximum lead for decoder startup when joining a steady peer
 MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
 AD_TOLERANCE = 2.0        # seconds of jitter allowed when comparing break ends
 FRESH = 3.0               # a stream nobody pulled from for this long (its one viewer is paused) takes no new viewer
