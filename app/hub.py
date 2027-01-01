@@ -1710,19 +1710,31 @@ class Hub:
                 return "warming"
             if viewer in audience or playing:
                 return "direct"
-            # Simultaneous tunes can all check before the first manifest. Count each device only once.
-            recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
-                      if target == key and v != viewer and v not in audience}
-            if "start" in recent.values() or any(not s.had_video or s.reserve_empty for s in sessions):
+            empty = next((s for s in sessions if self._takes(s, handoff=True)), None)
+            if empty is None:
+                # Simultaneous tunes can all check before the first manifest. Count each device only once.
+                recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
+                          if target == key and v != viewer and v not in audience}
+                if "start" in recent.values() or any(not s.had_video or s.reserve_empty for s in sessions):
+                    return "warming"
+                choice = "direct"
+                if not sessions and len(audience) + len(recent) + 1 >= threshold \
+                        and self._bridge_room_locked(provider, ref, viewer)[0]:
+                    choice = "start"
+                if choice == "start":
+                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, False, play)
+                self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
+                return choice
+
+        # Check the local video outside the tuner lock. A direct player must
+        # instead go through bridge_handoff and match its ad break.
+        if not empty.share.handoff(viewer, None, arrival=True):
+            return "warming"
+        with self._lock:
+            if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            choice = "direct"
-            if not sessions and len(audience) + len(recent) + 1 >= threshold \
-                    and self._bridge_room_locked(provider, ref, viewer)[0]:
-                choice = "start"
-            if choice == "start":
-                self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, False, play)
-            self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
-            return choice
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), True, play)
+            return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
         """Only the device already reading this shared channel may follow its clock."""
@@ -1777,6 +1789,8 @@ class Hub:
             with self._lock:
                 session = next((s for s in self._sessions if id(s) == expected), None)
             joined = session and self._join((session, feed), channel, ip, agent, viewer if align else None)
+            if joined and not align:
+                session.share.start_join_clock(joined)
             return joined or refused("session or picture changed")
 
         def start():
@@ -2887,7 +2901,7 @@ class Hub:
         return bool(not s.closed and s.share and s.share.live and not s.share.ended and s.had_video
                     and getattr(s, "hls_last_seen", None) is None and now - s.share.pulled < share.FRESH
                     and s.no_video < share.FRESH and s.screen is None and not s.locking and not s.switch_msg
-                    # Share.handoff and align verify the video buffered after the matched ad picture.
+                    # Share.handoff and align verify the video buffered after the pinned picture.
                     and (handoff or not s.reserve_empty))
 
     def _could_play_locked(self, provider, line):

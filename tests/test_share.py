@@ -17,6 +17,19 @@ from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, f
 
 
 class ConcurrentJoinTests(unittest.TestCase):
+    def test_arrival_requires_continuous_video_and_tables_from_this_feed(self):
+        from tests.test_adbreaks import picture, tables
+
+        video = b"".join(picture(i) for i in range(4))
+        for data in (video, tables() + picture(0) + picture(3), tables() + picture(0) + picture(1)):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            stream._keep(tables() + video)
+            self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+            stream.session.cur_key = ("fc", "9")
+            stream._keep(data)
+            self.assertFalse(stream.align(share.Viewer(stream.session, {}, "xr", "app"), ("xr",)))
+            self.assertFalse(stream.handoff(("xr",), None, arrival=True))
+
     def test_group_countdown_projects_each_clock_at_its_own_poll(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]
@@ -216,6 +229,43 @@ class MessageTests(SharedCase):
 
 
 class JoinTests(SharedCase):
+    @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
+    def test_new_bridge_viewer_uses_buffered_video_and_peer_clock(self, _bridged):
+        from tests.test_adbreaks import picture, tables
+
+        p = dict(provider("fc", 3), type="fastchannels")
+        ch = channel(1, [("fc", "9")])
+        h = self.hub([p], [ch])
+        session = mock.Mock(cur_key=("fc", "9"), closed=False, had_video=True, reserve_empty=True,
+                            hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
+        stream = session.share = share.Share(session)
+        tv = share.Viewer(session, ch, "tv", "app")
+        stream.add(tv)
+
+        def choose(who, playing=False):
+            return h.bridge_choice(ch, p, ch["streams"][0], {("direct",)}, who, playing=playing)
+
+        with mock.patch.object(h, "_sessions", [session]), mock.patch.object(share, "START", 4), \
+                mock.patch.object(share.time, "monotonic", return_value=10) as now:
+            stream._keep(tables() + picture(0) + picture(1))
+            self.assertEqual(choose(("xr",)), "warming")
+            stream._keep(b"".join(picture(i) for i in range(2, 11)))
+            self.assertEqual(choose(("direct",), True), "ready")
+            self.assertFalse(h.bridge_handoff(1, session.cur_key, ("direct",), None))
+            self.assertIsNone(h.bridge_view(ch["uuid"], ("direct",), "ip", "app"))
+            stream.bridge_time(viewer=tv, pictures=True, frames=(6.5, dict.fromkeys(range(5), 0)))
+            for empty, who in ((True, ("xr",)), (False, ("mac",))):
+                session.reserve_empty = empty
+                self.assertEqual(choose(who), "ready")
+                now.return_value += .1
+                joined = h.bridge_view(ch["uuid"], who, "ip", "app")
+                self.assertIn(joined, stream._pictures.joiners)
+                self.assertAlmostEqual(stream.bridge_time(viewer=joined), 6.5 + now.return_value - 10)
+                if empty:
+                    self.assertEqual(joined.tables, tables())
+                    self.assertEqual(joined.at, len(tables()) + 6 * len(picture(0)))
+
+
     @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
     def test_bridge_joins_the_chosen_feed_even_with_a_tuner_and_recording(self, _bridged):
         p = dict(provider("fc", 3), type="fastchannels")

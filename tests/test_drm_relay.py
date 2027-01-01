@@ -17,7 +17,7 @@ from app import auth
 from app import drmrelay, rewind
 from app import egress
 from app import hub as hubmod
-from app import renditions
+from app import renditions, share
 from app import report
 from app import viewers
 from app.providers import catalog
@@ -2035,6 +2035,9 @@ class StatusTests(RelayCase):
             self.assertEqual(self.bridge_choice(self.token), "ready")
             self.app.drm._plays.clear()
             session.reserve_empty = True
+            session.share = share.Share(session)
+            session.share.add(share.Viewer(session, {}, "ip", "app"))
+            session.share.pulled = time.monotonic()
             self.assertEqual(self.bridge_choice(self.other), "warming")
             session.reserve_empty = False
             self.assertEqual(self.bridge_choice(self.other), "ready")

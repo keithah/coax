@@ -147,13 +147,13 @@ class Share:
         with self.cond:
             viewer.at = base + at
 
-    def handoff(self, who, left):
-        """Match a direct player's break countdown to a buffered random access picture, independent of PTS origin."""
+    def handoff(self, who, left, *, arrival=False):
+        """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
             feed = self.session.cur_key
             if self._feed != feed:
                 return False  # the new feed has not delivered its first chunk yet
-            if self._marked and left is None or time.monotonic() < self._pictures.next_check and left is not None:
+            if self._marked and left is None and not arrival or time.monotonic() < self._pictures.next_check and left is not None:
                 return False
             feed_start = self._feed_start
             chunks = [chunk for chunk in self.chunks if chunk[0] >= feed_start]
@@ -167,7 +167,7 @@ class Share:
         marked = timed = False
         untimed = []
         # The SEI identifier can straddle a transport packet boundary.
-        if marks.UUID[:8] in data or marks.UUID[8:] in data:
+        if arrival or marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
             latest_pts = None
             for i, packet, _, pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
@@ -178,8 +178,14 @@ class Share:
                     timed = False
                     untimed.clear()
                 latest_pts = pts
-                mark = adbreaks.Pictures._mark(head)
                 access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
+                if arrival:
+                    # A new tune has no direct picture to match. Measure video depth
+                    # from the last uninterrupted run, even when chunks came in bursts.
+                    if access and cut is not None:
+                        candidates.append((0, base + first + i, pts))
+                    continue
+                mark = adbreaks.Pictures._mark(head)
                 if not mark or mark[0].startswith("quiet-"):
                     if access or cut is not None and marks.Marks.keyframe(packet, head, through_slice=True):
                         untimed.clear()  # an unmarked keyframe ends the break
@@ -200,7 +206,10 @@ class Share:
             if untimed and not timed:
                 candidates = [(0, offset, pts) for offset, pts in untimed
                               if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
-            if candidates:
+            if arrival:
+                candidates = [(abs(depth - START), offset, pts) for _, offset, pts in candidates
+                              if 2 <= (depth := marks.elapsed(latest_pts, pts)) <= HISTORY]
+            elif candidates:
                 with self.cond:
                     now = time.monotonic()
                     edge = latest_pts / marks.TICKS
@@ -231,7 +240,7 @@ class Share:
                 offset, tables = start_point(data, first, at - base)
                 if base + offset != at or not tables:
                     at = None
-        elif left is None and not marked:
+        elif not arrival and left is None and not marked:
             # Pin an ordinary join in the same feed snapshot too. place() could pick a
             # keyframe from the previous feed while the new one is still filling.
             cutoff = time.monotonic() - START
@@ -247,7 +256,7 @@ class Share:
                 return False
             if self.session.reserve_empty and not buffered:
                 return False
-            if at is None or at < self.chunks[0][0] or (self._marked and left is None):
+            if at is None or at < self.chunks[0][0] or (self._marked and left is None and not arrival):
                 return False
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
@@ -265,9 +274,13 @@ class Share:
             if plan[1] < self.chunks[0][0]:
                 return False
             viewer.at, viewer.tables = plan[1:3]
+            self.start_join_clock(viewer)
+            return True
+
+    def start_join_clock(self, viewer):
+        with self.cond:
             viewer.join_clock = True
             self._pictures.joiners[viewer] = time.monotonic() + 10
-            return True
 
     def remove(self, viewer):
         """Under the hub's lock. True when that was the last one served: nobody can join from here on. A dropped viewer whose
