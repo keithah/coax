@@ -2692,7 +2692,7 @@ class Hub:
                 log.warning("Could not schedule final stream history")
 
     def _history(self, session, line):
-        """Serialize rotation with appends. Only log and close workers write."""
+        """Order periodic and final rows for one session. Only log and close workers write."""
         with session.history_lock:
             if line is None or not session.closed:
                 self._append_history(session, line)
@@ -2713,6 +2713,7 @@ class Hub:
             log.warning("stream history for channel %s not saved: %s", session.channel_id, exc)
 
     def _write_history(self, channel_id, row):
+        """Serialize rotation with appends across sessions sharing a channel file."""
         with self._history_lock(channel_id):
             path = self._history_path(channel_id)
             os.makedirs(os.path.dirname(path), exist_ok=True)

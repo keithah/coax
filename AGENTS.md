@@ -637,8 +637,12 @@ threads). `hlsloop.py` is the recommended path.
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
   N switches, Ns keepalive`. The hub saves it to history and uses it for credit and the Unsteady badge.
 
-- **Recovery reporting:** The hub consumes private engine stderr records (`@primed`, `@input`, `@depleted`, `@refilled`)
-  and keeps them out of the log. Session `Recovery` counts a covered stall only when stable program output
+- **Recovery reporting:** The hub consumes private engine stderr records (`@primed`, `@input`, `@depleted`,
+  `@refilled`, `@handoff`, `@output`) and keeps them out of the log. On `@handoff` the hub stops counting
+  output and the engine reports zero reserve because the shared queue may still hold the previous source.
+  Both resume when the pump successfully writes the new revision to stdout and emits the matching `@output`.
+  An encoder shared across sources keeps its first revision, so ambiguous output stays unconfirmed.
+  Session `Recovery` counts a covered stall only when stable program output
   spans a measured input gap on the same source, with reserve remaining and no depletion. Overlaps count
   once. This measures output at coax, not what a viewer saw. It never changes Smart Standby or switching.
 - The original channel keeps cumulative recovery snapshots in `cache/history/<channel>.jsonl` every ten
