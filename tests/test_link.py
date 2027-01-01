@@ -481,16 +481,46 @@ class LinkApiTests(ClientApiCase):
             call.assert_not_called()
             tunnel.status.return_value = {"state": "error", "mode": "free"}
 
+            enabled = iter([False, True, None])
+
             def advance(_):
-                if self.store.get()["access"]["remote_discovery"]:
-                    self.store.update(lambda c: c["access"].update(remote_discovery=False))
-                else:
+                value = next(enabled)
+                if value is None:
                     service.stopped = True
+                else:
+                    tunnel.status.return_value = {"state": "connected", "url": "https://tv.example.org"}
+                    self.store.update(lambda c: c["access"].update(remote_discovery=value))
 
             with mock.patch.object(service.wake, "wait", advance), self.assertLogs("coax.discovery") as logs:
                 service.run()
             self.assertEqual(len(logs.output), 1)
             self.assertIn("unavailable", logs.output[0])
+
+    def test_discovery_logs_recovery_after_tunnel_start_or_restart(self):
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        for phase in ("starting", "restarting"):
+            service = discovery.Discovery(self.app)
+            state = {"state": "connected", "mode": "free", "url": "https://tv.example.org"}
+            phases = iter([phase, "connected", "connected", None])
+
+            def advance(_):
+                state["state"] = next(phases)
+                service.stopped = state["state"] is None
+
+            with self.subTest(phase=phase), mock.patch.object(self.app, "tunnel") as tunnel, \
+                    mock.patch.object(service, "call") as call, mock.patch.object(service.wake, "wait", advance), \
+                    self.assertLogs("coax.discovery") as logs:
+                tunnel.status.return_value = state
+                if phase == "restarting":
+                    service.sync()
+                    service.until = 0
+                    call.side_effect = [discovery.Unavailable("/register HTTP 503"), {}]
+                else:
+                    state["state"] = "error"
+                service.run()
+                self.assertEqual(len(logs.output), 2)
+                self.assertIn("unavailable", logs.output[0])
+                self.assertIn("recovered", logs.output[1])
 
     def test_discovery_logs_missing_origin_once_until_recovery(self):
         service = self.app.discovery

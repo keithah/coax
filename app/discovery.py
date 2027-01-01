@@ -142,8 +142,12 @@ class Discovery:
             self.wake.clear()
             try:
                 failure = self.sync()
-                if previous and failure is None and self.active():
-                    log.info("Remote discovery sync recovered.")
+                if previous and failure is None:
+                    if self.active():
+                        log.info("Remote discovery sync recovered.")
+                    elif self.app.store.get()["access"]["remote_discovery"]:
+                        # A tunnel still starting or restarting has not registered yet.
+                        failure = previous
             except Unavailable as exc:
                 failure = str(exc)
             except Exception as exc:  # noqa: BLE001 - never log request details or credentials

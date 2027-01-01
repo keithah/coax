@@ -304,10 +304,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 with page.expect_request(f"**/api/dvr/{path}?*") as sent:
                     button.press("Enter")
                     if confirm:
-                        ok = page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]")
-                        # Let openModal's first frame focus Close before press moves focus to OK.
-                        ok.evaluate("() => new Promise(requestAnimationFrame)")
-                        ok.press("Enter")
+                        page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]").press("Enter")
                 self.assertEqual(sent.value.method, "POST")
                 return button
 
