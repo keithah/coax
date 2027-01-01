@@ -143,7 +143,7 @@ class BridgeScenarios(relay.RelayCase):
             with self.subTest(winner=winner, way=way), mock.patch.object(server.Handler, "_warp", return_value={}):
                 relay.RelayTests.self_served(self, relay.MPD)
                 location = self.drm("/3/widevine/" + way + "manifest")[2]
-                self.assertFalse(next(iter(ads._sources.values()))["marked"])
+                self.assertFalse(next(iter(ads._sources.values()))["evidence"]["marked"])
                 (who, *_), = drm.held()
                 drm.current(who)["seen"] -= relay.drmrelay.HELD_FOR
                 get = relay.RelayTests.get

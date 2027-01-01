@@ -354,9 +354,9 @@ class RelayTests(RelayCase):
         play["seen"] -= drmrelay.PLAY_FOR
         self.assertFalse(relay.audience(3, play["source"]))
         self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
-        self.app.ads._sources[viewer]["marked"] = True
+        self.app.ads._sources[viewer]["evidence"]["marked"] = True
         self.assertEqual(self.get(location)[0], 302)
-        self.assertTrue(self.app.ads._sources[viewer]["marked"])
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
         self.assertEqual(relay.audience(3, play["source"]), {viewer})
 
     def test_mpd_redirect_checks_each_new_address_and_keeps_cues(self):
@@ -443,13 +443,13 @@ class RelayTests(RelayCase):
         _, _, location = self.drm("/3/widevine/manifest")
         self.assertEqual(self.get(location)[0], 200)
         viewer, = self.app.ads._sources
-        self.assertFalse(self.app.ads._sources[viewer]["marked"])
+        self.assertFalse(self.app.ads._sources[viewer]["evidence"]["marked"])
         self.app.drm.current(viewer)["seen"] -= drmrelay.PLAY_FOR
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
         self.self_served(MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>'))
         self.assertEqual(self.get(location)[0], 200)
         self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
-        self.assertTrue(self.app.ads._sources[viewer]["marked"])
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
 
     def test_a_self_contained_dash_manifest_is_served_by_coax(self):
         self.self_served(MPD)
@@ -1207,7 +1207,7 @@ class WarpTests(RelayCase):
         with mock.patch.object(self.app.renditions, "url", copied):
             self.manifest(location)
         viewer, = self.app.ads._sources
-        self.assertTrue(self.app.ads._sources[viewer]["marked"])
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
 
     def test_previous_warp_manifest_cannot_mark_a_restarted_dash_play(self):
         old = self.dash(DASH_MPD)
@@ -1215,7 +1215,7 @@ class WarpTests(RelayCase):
         self.source[DASH] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
         self.manifest(old)
         viewer, = self.app.ads._sources
-        self.assertFalse(self.app.ads._sources[viewer]["marked"])
+        self.assertFalse(self.app.ads._sources[viewer]["evidence"]["marked"])
 
     def test_later_mpd_cues_block_handoff_after_license_resume(self):
         location = self.dash(DASH_MPD)
@@ -1224,7 +1224,7 @@ class WarpTests(RelayCase):
         self.source[DASH.replace("token=abc", "token=next")] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
         self.manifest(location)
         self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
-        self.assertTrue(self.app.ads._sources[viewer]["marked"])
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
 
     def test_a_widevine_dash_stream_goes_through_warp_too(self):
         location = self.dash(DASH_MPD)
