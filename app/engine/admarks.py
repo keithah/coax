@@ -119,7 +119,12 @@ def binary_cue(name, value):
 
 def program_out(program, kind):
     """Either kind of return closes a single OUT. Two OUT formats have separate returns."""
-    return "both" if program and program != kind else kind
+    return "both" if program and program not in (kind, "awaiting_plain_in") else kind
+
+
+def after_binary_in(program):
+    """Once the binary OUT has returned, only a plain IN can close its companion."""
+    return "awaiting_plain_in" if program in ("both", "awaiting_plain_in") else False
 
 
 def cue_progress(value):
@@ -164,7 +169,7 @@ class Marks:
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
-        self.program = False    # "binary", "plain" or "both" for non-ad OUTs
+        self.program = False    # outstanding non-ad announcements and returns
         self.starts_in_program = False
         self.in_program = {}  # segments entered in that state, for overlapping playlist reads
         self.lost = False       # that ad went on for MOST: its end was missed
@@ -315,7 +320,7 @@ class Marks:
                     self._start(said[2], binary=True)
                 elif said[4] != "cancel":
                     self.open, self.lost = None, False
-                    self.program = "plain" if self.program == "both" else False
+                    self.program = after_binary_in(self.program)
         if not self.open:
             return []
         ident, left, so_far = self.open

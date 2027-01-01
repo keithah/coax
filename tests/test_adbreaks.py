@@ -1028,6 +1028,22 @@ class AdsTests(RelayCase):
         self.assertFalse(adbreaks._playlist_cues([out, end]))
         self.assertTrue(adbreaks._playlist_cues([out, back, end]))
 
+    def test_second_binary_return_cannot_claim_the_plain_program_out(self):
+        out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
+        back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
+        other = SPLICE % base64.b64encode(splice_insert(None, None, False, ident=8)).decode()
+        plain, end = "#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-IN"
+        for starts in ([out, plain], [plain, out]):
+            self.assertTrue(adbreaks._playlist_cues(starts + [back, other]))
+            ads = adbreaks.Ads()
+            ads.sent("tv", 3, {}, CDN)
+            tags = {1: starts[0], 2: starts[1], 6: back, 9: other, 10: end}
+            for first in range(8):
+                with self.subTest(starts=starts, first=first):
+                    self.clock += 10
+                    self.media = playlist(3, tags, first)
+                    self.assertEqual(ads.handoff("tv", 3, NOON + 40), (first < 7, None))
+
     def test_sliding_program_returns_keep_the_plain_out_until_its_in(self):
         out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
         back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()

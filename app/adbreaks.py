@@ -104,7 +104,7 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             if not out:
                 if program == "plain":
                     non_ads.add((kind, ident))
-                program = "plain" if program == "both" else False
+                program = admarks.after_binary_in(program)
                 returns.add((kind, ident))
             elif length is None or 0 < length <= admarks.LONGEST:
                 return True
