@@ -2090,6 +2090,22 @@ class StatusTests(RelayCase):
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
             self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
         (who, *_), = self.app.drm.held()
+        play = self.app.drm.current(who)
+        session, join = hub._sessions[0], hub._join
+
+        def change_feed(*args, **kwargs):
+            joined = join(*args, **kwargs)
+            with hub._lock:
+                session.cur_key = ("fc1", "10")
+            return joined
+
+        with mock.patch.object(session, "cur_key", session.cur_key), mock.patch.object(hub, "_join", change_feed):
+            tune(self.token, 409)
+            self.assertEqual(session.cur_key, ("fc1", "10"))
+            self.assertIs(self.app.drm.current(who), play)
+            self.assertEqual(len(session.share.live), 1)
+        with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
+            self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
         asked = time.monotonic()
         tune(self.token)
         self.app.drm.note("Sam", {"id": who[0], "name": "TV"}, "ip", 3, "One", "fairplay", ("fc1", "9"), asked)
@@ -2145,7 +2161,8 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub, "_sessions", [session]):
             for race in ("refresh", "new check", "active backup"):
                 with self.subTest(race=race):
-                    joined = mock.Mock()
+                    joined = mock.Mock(session=session, dropped=False)
+                    stream.live = [1, joined]
 
                     def join(*args, **kwargs):
                         if race == "refresh":
@@ -2189,6 +2206,9 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
             self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv",
                                                check=hub.begin_bridge_check("tv")), "warming")
+            join.return_value.session = session
+            join.return_value.dropped = False
+            stream.live.append(join.return_value)
             self.assertIs(hub.bridge_view("u3", "tv", "ip", "app"), join.return_value)
             self.assertEqual(pins[join.call_args.args[-1]], 4)
 

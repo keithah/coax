@@ -1833,7 +1833,12 @@ class Hub:
                 return refused("session or picture changed")
             # The scan runs unlocked. A newer decision must win even if it chose direct.
             with self._lock:
-                if (current_locked()
+                if (current_locked() and joined.session is session
+                        and any(s is session for s in self._sessions) and session.cur_key == feed
+                        and not session.closed and not session.share.ended
+                        and not joined.dropped and joined in session.share.live
+                        # A new engine has no video until its first viewer starts reading.
+                        and (expected is None or self._takes(session, handoff=align is not None))
                         and (relay is None or relay.switched(viewer, play, until=until, **match))):
                     return joined
             joined.close()
