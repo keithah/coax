@@ -469,7 +469,17 @@ def review_reason(channel, primary, st, why):
 
 
 def suggest(channel, catalogs, limit=MAX_SUGGESTIONS, *, providers=None, index=None):
-    """Suggest backups in confidence order, using only the first enabled stream as feed evidence."""
+    """Suggest backups in confidence order, using only the first enabled stream as feed evidence.
+
+    channel is a config channel with streams (provider and stream_id), name and
+    optional guide and tvg_id. catalogs maps provider ids to catalogs with streams.
+    Pass the config providers to exclude disabled providers from both candidates
+    and primary selection. Without it all providers are eligible. A prebuilt
+    Candidates index replaces both catalogs and providers.
+
+    Return up to limit dictionaries with provider, stream_id, name, group, score,
+    reason and sure. Streams already on the channel are excluded.
+    """
     channel = channel or {}
     index = index or Candidates(catalogs, providers)
     primary = index.primary(channel)
