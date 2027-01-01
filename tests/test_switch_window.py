@@ -20,7 +20,7 @@ class SwitchWindow(unittest.TestCase):
         segments = [{"d": d} for d in (4, 2, 3, 1)]
         self.assertEqual(window(segments, 5.9, 4), segments[-2:])
         self.assertEqual(window(segments, 6, 4), segments[-3:])
-        self.assertEqual(window(segments, 0, 4), segments[-1:])
+        self.assertEqual(window(segments, 0, 4), [])
         self.assertEqual(window(segments, 15, 4), segments)
 
     def test_hls_stall_and_restart_replace_only_unsent_video(self):
@@ -48,6 +48,29 @@ class SwitchWindow(unittest.TestCase):
             # The replacement playlist took another period to arrive.
             depth = helpers["manual_depth"](state, 102.9, 2)
             self.assertEqual(helpers["switch_window"](segments, depth, 2), segments[-2:])
+
+    def test_held_edge_and_unrelated_media_clocks(self):
+        wrap = 2**33 / 90000
+        skip = engine_functions("hlsloop", "switch_skip", "switch_window", "dif", WR=wrap)["switch_skip"]
+        candidates = [{"d": 2}] * 3
+        # One segment was partly sent. The provider has not published another.
+        self.assertEqual(skip(candidates, 1.5, 2, 16, 10), 3)
+        self.assertEqual(skip(candidates, 1.5, 2, 16, 12), 2)
+        self.assertEqual(skip(candidates, 1.5, 2, 16, 16), 0)
+        self.assertEqual(skip(candidates, 1.5, 2, 2, wrap - 2), 2)
+        self.assertEqual(skip(candidates, 1.5, 2, 16, 777), 3)
+        self.assertEqual(skip(candidates, 4, 2, None, None), 1)
+
+    def test_chained_switch_preserves_original_clock_until_input(self):
+        helpers = engine_functions("hlsloop", "switch_origin", "manual_depth", DEADT=60)
+        origin, depth = helpers["switch_origin"], helpers["manual_depth"]
+        old = origin(dict(oend=21, unsent=6, input_age=3, t=100, written_end=40), 100.5)
+        empty = dict(oend=21, unsent=0, input_age=None, t=104, pending=old)
+        chained = origin(empty, 105)
+        self.assertEqual(chained["written_end"], 40)
+        self.assertEqual(depth(chained, 105, 2), 13.5)
+        paused = origin(dict(empty, pending=None, unsent=8, final=True), 105)
+        self.assertEqual(depth(paused, 115, 2), 8)
 
     def test_periodic_save_may_precede_last_write(self):
         depth = engine_functions("hlsloop", "manual_depth", DEADT=60)["manual_depth"]

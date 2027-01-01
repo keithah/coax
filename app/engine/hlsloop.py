@@ -1220,6 +1220,7 @@ dep = 0.0
 wlead = 0.0
 xgap = None
 switch_state = None
+written_end = None   # provider video time after the last whole or part-sent segment
 sl = threading.Lock()
 
 def manual_depth(state, edge_time, target):
@@ -1245,6 +1246,14 @@ def manual_depth(state, edge_time, target):
     # The edge advances by publications, not continuously. A fraction of
     # a publication period must not round a part-sent segment back in.
     return queued + (min(DEADT, elapsed) // target) * target
+
+def switch_origin(state, now):
+    # A replacement which never delivered has no queue of its own to measure.
+    # Keep the original snapshot (including its first load time) through it.
+    if state.get("pending"):
+        return state["pending"]
+    fields = ("oend", "res", "lead", "unsent", "final", "t", "input_age", "written_end")
+    return dict({k: state[k] for k in fields if k in state}, segs=bool(state.get("segs")), loaded=now)
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -1303,7 +1312,7 @@ try:
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         if os.environ.get("COAX_NEWSTREAM"):
-            switch_state = dict(j, loaded=time.time())
+            switch_state = switch_origin(j, time.time())
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
             resumed_ads[0] = src
@@ -1339,7 +1348,9 @@ def save(final=False):
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 accepted = INPUT.previous
-                json.dump({"unsent": Qs[0], "final": final, "input_age": None if accepted is None else mono() - accepted, "res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                # INPUT.pause also clears previous. Only carry the old queue until first input.
+                pending = switch_state if not ns else None
+                json.dump({"pending": pending, "written_end": written_end, "unsent": Qs[0], "final": final, "input_age": None if accepted is None else mono() - accepted, "res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1687,14 +1698,26 @@ qend = oend
 
 def switch_window(segs, depth, target):
     # Count whole segments backwards from this provider's edge. Its timestamps
-    # and sequence numbers are unrelated to the old provider's. Always take
-    # at least the newest segment so a drained queue can start immediately.
-    start = len(segs) - 1
-    depth -= segs[start]["d"] or target
+    # and sequence numbers may be unrelated to the old provider's.
+    start = len(segs)
     while start and (segs[start - 1]["d"] or target) <= depth:
         start -= 1
         depth -= segs[start]["d"] or target
     return segs[start:]
+
+def switch_skip(candidates, queued, target, boundary, first):
+    # Elapsed time bounds the search, but cannot prove a playlist advanced.
+    # Trust a shared video clock only if an exact segment boundary matches
+    # the end of the last segment touched by the old writer (even a prefix).
+    if boundary is not None and first is not None:
+        for i, segment in enumerate(candidates):
+            if abs(dif(first, boundary)) < 1 / 90000:
+                return i
+            first += segment["d"] or target
+        if abs(dif(first, boundary)) < 1 / 90000:
+            return len(candidates)
+    # No shared boundary. Replace only whole segments from the unsent queue.
+    return len(candidates) - len(switch_window(candidates, queued, target))
 
 def join(segs):
     global dep
@@ -2058,7 +2081,7 @@ def enq(it):
         Qs[0] += it[2] if it[0] == "seg" else 0
 
 def writer():
-    global wlast, wpart, oend, off, wlead, wb, tout
+    global wlast, wpart, oend, off, wlead, wb, tout, written_end
     takeover = False
     lead = wlead
     reserve = inputclock.HlsReserve(log)
@@ -2205,6 +2228,7 @@ def writer():
                     put(d[it[5]:e], revision)
             else:
                 put(d[it[5]:e], revision)
+            written_end = it[7] + it[2] if len(it) > 7 and it[7] is not None else None
             it[5] += k
             wpart = [it[3], it[5]]
             lead += cd * SPA
@@ -2393,10 +2417,12 @@ while not gone():
         e0 = None
         dead = 0
         w = min(max(tgt / 2, 1), 5)
+        depth = None
         if last is None:
             depth = manual_depth(switch_state, time.time(), tgt) if switch_state and pend and cur == src and gap is None else None
             if depth is not None:
-                new = switch_window(segs, depth, tgt)
+                # Probe the newest when even that segment may overlap.
+                new = switch_window(segs, depth, tgt) or segs[-1:]
             else:
                 new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
             lag = None
@@ -2469,8 +2495,13 @@ while not gone():
             # as the stall. Only video arriving well ahead of the time since the last new segment is a burst.
             log("catching up %d segments: the provider sent %.0fs of video at once after %.0fs" % (len(new), bat, since))
             inc("cu")
-        for q in new:
+        skip = 0
+        for index, q in enumerate(new):
             n = q["n"]
+            if index < skip:
+                last = n
+                seen.append(q["p"])
+                continue
             d = None
             rb = mono()
             for t in range(2):
@@ -2488,6 +2519,17 @@ while not gone():
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
                         time.sleep(2)
+            if depth is not None and not index:
+                queued = manual_depth(dict(switch_state, input_age=None), time.time(), tgt)
+                boundary = switch_state.get("written_end")
+                first = tix(d)[1] if d and boundary is not None else None
+                skip = switch_skip(new, queued, tgt, boundary, first)
+                if skip:
+                    # Record even a fully overlapping playlist. The ordinary
+                    # stale-feed timer still runs while we wait for publication.
+                    last = n
+                    seen.append(q["p"])
+                    continue
             if d is None:
                 if n in bad and sum((o["n"] > n for o in new)) >= 2:
                     log("skipped segment %d" % n)

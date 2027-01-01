@@ -624,11 +624,15 @@ threads). `hlsloop.py` is the recommended path.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
   not the old engine's last failover stream. Within one engine, `manual_depth` counts back from the new
   provider's edge by the unsent queue plus time from last accepted video to observing that edge, capped
-  at 60 s of extra depth. Without input timing it uses the queue alone. HLS saves the exact unsent
-  duration at shutdown. For a periodic snapshot it also allows for output since that snapshot.
-  Only full target durations of elapsed time count toward HLS depth. HLS takes whole segments (`switch_window`, at least the newest), including for direct
-  HLS where published segments establish playback without `oend`. TS rounds forward to a keyframe
-  (`splice_key`). A drained queue recovers available stalled time without rewinding to fill a reserve.
+  at 60 s of extra depth. Without input timing it uses the queue alone. TS rounds forward to a keyframe
+  (`splice_key`). HLS saves the exact unsent duration at shutdown and allows for output since a periodic
+  snapshot. Through a replacement that accepts no input it keeps the original snapshot (`pending`).
+  A fetch pause after accepted input never revives that snapshot. Direct HLS can use published segments
+  without `oend`. HLS searches whole segments (`switch_window`) with whole target durations of extra time.
+  Elapsed time alone cannot establish publication. If the candidate video clock and durations line up with
+  the end of the last segment written, even partly, `switch_skip` starts after that segment. Otherwise it
+  takes only whole segments that fit the unsent queue. When none fit it waits for the playlist to advance
+  under the usual stale-feed timeout.
   After a switch from the other engine, `newer()` reads that engine's
   state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the
   viewer's depth carry over. hlsloop then joins only as deep as the viewer was behind (`xgap`: the TS engine's

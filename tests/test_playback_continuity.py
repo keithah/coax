@@ -97,6 +97,7 @@ class FeedServer(http.server.ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), handler or LocalFeed)
         self.folder = folder
         self.floor = 0
+        self.held = False
         self.down = set()
         self.paused = False
         self.start = monotonic()
@@ -134,8 +135,12 @@ class LocalFeed(http.server.BaseHTTPRequestHandler):
         if source in fixture.down:
             self.send_error(500)
             return
+        if fixture.held:
+            # Both playlists initially end at segment 14. Only B advances.
+            fixture.start = monotonic()
+            fixture.held = source == "a"
         end = int((monotonic() - fixture.start) // 2) + 15
-        first = max(end - 15, fixture.floor if source == "b" else 0)
+        first = max(end - 15, fixture.floor if source == "b" else 0, 3 if fixture.held else 0)
         if name.endswith(".m3u8"):
             body = f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
             body += "".join(f"#EXTINF:2.0,\n{source}{i}.ts\n" for i in range(first, end))
@@ -277,9 +282,11 @@ class Tuner(unittest.TestCase):
         self.assertTrue(self.client.worker.is_alive())
         self.mark(stage)
 
-    def tune(self, fmt, preset="off", backup=False):
+    def tune(self, fmt, preset="off", backup=False, *, held=False):
         self.work = Path(tempfile.mkdtemp(prefix=f"continuity-{fmt}-{preset}-", dir=os.getenv("COAX_TEST_OUTPUT")))
         feed = self.feed = FeedServer(self.folder)
+        if held:
+            feed.held = True
         base = f"http://127.0.0.1:{self.listen(feed)}/"
         self.number = 9400 + (fmt == "ts") + 2 * backup + 4 * (preset != "off")
         refs = [("p1", "a"), ("p2", "b")][: 1 + backup]
@@ -374,6 +381,19 @@ class Tuner(unittest.TestCase):
 
     def test_switch_hls(self):
         self.takeover("hls", "off")
+
+    def test_switch_held_window_hls(self):
+        self.tune("hls", "off", True, held=True)
+        self.wait("drained", lambda: self.client.pictures >= 571, 20)
+        self.mark("offline")
+        self.feed.down.add("a")
+        self.h.switch(self.number, 0, "p2", "b")
+        self.wait("backup", lambda: self.session.cur_key == ("p2", "b"))
+        n = self.client.pictures
+        self.wait("stable", lambda: self.client.pictures >= n + 400)
+        self.client.close()
+        inspect_capture(self.work)
+        shutil.rmtree(self.work)
 
     def test_switch_ts(self):
         self.takeover("ts", "off")

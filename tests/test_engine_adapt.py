@@ -337,7 +337,7 @@ class InputClockTest(unittest.TestCase):
                 ns["Qs"] = [8]
                 if name == "hlsloop":
                     body = next(n.body for n in ast.walk(tree) if isinstance(n, ast.For)
-                                and ast.unparse(n.iter) == "new")
+                                and ast.unparse(n.iter) == "enumerate(new)")
                     start = body.index(guards["o is None"])
                     end = next(i for i, n in enumerate(body) if ast.unparse(n).startswith("fmtnote("))
                     branch = body[start:end]
