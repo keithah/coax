@@ -1124,10 +1124,20 @@ class ResolveTests(unittest.TestCase):
         initial = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(initial["widevine"]["rewind_seconds"], 720)
         self.age_widevine()
+        with fastchannels.state_lock("p9"):
+            state = fastchannels.load_state("p9")
+            aged = initial["widevine"]["rewind_at"] - fastchannels.WIDEVINE_FOR
+            state["resolved"]["2709"]["widevine"]["rewind_at"] = aged
+            fastchannels.save_state("p9", state)
         self.serve_both()
         self.serve_history(503)
         got = fastchannels.resolve(self.provider, "2709")
         self.assertEqual(got["widevine"]["rewind_seconds"], 720)
+        self.assertEqual(got["widevine"]["rewind_at"], aged)
+        self.assertEqual(fastchannels.rewind_seconds({}, self.provider, got, "widevine"), 720)
+        with patch.object(fastchannels, "time", wraps=time) as clock:
+            clock.time.return_value = aged + fastchannels.COMPANION_HISTORY_FOR
+            self.assertIsNone(fastchannels.rewind_seconds({}, self.provider, got, "widevine"))
         self.assertEqual(got["rewind_seconds"], 0)
         self.assertTrue(fastchannels.widevine_known(got))
         self.assertNotIn("rewind_retry_at", got["widevine"])
@@ -1424,6 +1434,34 @@ class ResolveTests(unittest.TestCase):
         stale = dict(fresh, rewind_at=time.time()-fastchannels.HISTORY_RETRY)
         fastchannels.resolve(self.provider, "2709", sync_entry=stale)
         self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
+
+    def test_recent_sync_does_not_skip_a_variant_after_an_identity_change(self):
+        self.serve_preview()
+        self.serve_history()
+        first = fastchannels.resolve(self.provider, "2709")
+        for key, value in (("xmltv_id", "other.id"), ("license_type", "fairplay"), ("preview_url", "/other")):
+            self.fake.requests.clear()
+            fastchannels.resolve(self.provider, "2709", sync_entry=dict(first, **{key: value}))
+            self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests), key)
+
+    def test_first_play_and_later_sync_share_the_threshold_with_the_same_channel_only(self):
+        self.serve_preview()
+        self.serve_history()
+        def measure(seconds):
+            media = f"#EXTM3U\n#EXTINF:{seconds},\nsegment.ts\n"
+            self.fake.set("/preview/drm/v.m3u8", (200, {}, media.encode()))
+            return fastchannels.resolve(self.provider, "2709")
+        first = measure(602)
+        self.assertEqual(first["rewind_seconds"], 602)
+        depth = fastchannels.playback_depth({}, self.provider, first, "widevine", 596, False)
+        self.assertEqual(depth, 596)
+        self.assertEqual(measure(596)["rewind_seconds"], 596)
+        fastchannels.mark_rewind(self.provider, first, 602, "widevine")
+        state = fastchannels.load_state("p9")
+        other = {"xmltv_id": first["xmltv_id"].split(".")[0] + ".other"}
+        self.assertEqual(fastchannels.playback_depth(state, self.provider, other, "widevine", 596, False), 0)
+        self.assertEqual(measure(596)["rewind_seconds"], 596)
+        self.assertEqual(measure(570)["rewind_seconds"], 0)
 
     def test_long_sync_variant_and_permanent_size_limit(self):
         self.serve_preview()

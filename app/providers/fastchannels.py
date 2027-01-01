@@ -96,6 +96,7 @@ SYNC_MANIFEST_CAP = 16 << 20   # like the recorder, allow hours of segments with
 REWIND_FOR = 7 * 86400   # discard playback samples older than a full capture cycle
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
 HISTORY_RETRY = 3600   # a temporary failure of a variant with a master session key
+COMPANION_HISTORY_FOR = 2 * WIDEVINE_FOR   # allow one failed weekly measurement, without renewing its timestamp
 NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
@@ -628,9 +629,14 @@ def _expire_rewind(depths):
             depths[source] = min(depths.get(source, depth), depth)
 
 
-def rewind_seconds(state, provider, entry, system):
-    """A channel measurement beats an estimate. None is unknown, zero is known short."""
+def _rewind_keys(provider, entry, system):
     source = system + " " + rewind_mark(provider, entry)
+    return source, _channel_prefix(source) + (entry.get("xmltv_id") or "")
+
+
+def rewind_seconds(state, provider, entry, system, *, estimate=True):
+    """A channel measurement beats an estimate. None is unknown, zero is known short."""
+    source, channel = _rewind_keys(provider, entry, system)
     depths = state.get("rewind_seconds", {})
     beside = system == "widevine" and entry.get("widevine")
     preview = beside or entry
@@ -638,23 +644,22 @@ def rewind_seconds(state, provider, entry, system):
     if system == "fairplay" and preview.get("manifest_kind") == "dash":
         seconds = None
     captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
-    if _stamp(captured) and captured <= time.time() - REWIND_FOR:
+    lifetime = COMPANION_HISTORY_FOR if beside else REWIND_FOR
+    if _stamp(captured) and captured <= time.time() - lifetime:
         seconds = None
-    played = depths.get(_channel_prefix(source) + (entry.get("xmltv_id") or ""))
+    played = depths.get(channel)
     measured = _measurement(played)
     if measured is not None and (seconds is None or played["at"] >= _stamp(captured)):
         return measured
-    return seconds if seconds is not None else _depth(depths.get(source))
+    return seconds if seconds is not None or not estimate else _depth(depths.get(source))
 
 
 def playback_depth(snapshot, provider, entry, system, seconds, early):
     """After crossing ten minutes, allow one segment of jitter before clearing that channel's window."""
     if seconds is None:
         return None
-    if snapshot and not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
-        source = system + " " + rewind_mark(provider, entry)
-        key = _channel_prefix(source) + (entry.get("xmltv_id") or "")
-        if _measurement(snapshot.get("rewind_seconds", {}).get(key)):
+    if not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
+        if rewind_seconds(snapshot or {}, provider, entry, system, estimate=False):
             return int(seconds)
     return rewind.guide_depth(seconds, early)
 
@@ -679,9 +684,8 @@ def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None)
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
     if not mark or (seconds is not None and _depth(seconds) is None):
         return
-    source = system + " " + mark
+    source, channel = _rewind_keys(provider, entry, system)
     prefix = _channel_prefix(source)
-    channel = prefix + entry["xmltv_id"]
     # Playlist and DASH polls already loaded this state for authorization. Re-read only for a possible change.
     with state_lock(pid):
         if isinstance(snapshot, _Snapshot) and snapshot.current(pid):
@@ -1182,13 +1186,13 @@ def _read_manifest(provider, absolute, end, label, cookies=None, limit=DRM_PAIR_
     return body.decode("utf-8", "ignore"), final_url, None
 
 
-def _keep_history(fresh, prior, captured, tune=False):
+def _keep_history(fresh, prior, captured, tune=False, lifetime=REWIND_FOR):
     """Carry a matching preview's depth and original timestamp. A tune without a depth keeps the pending retry."""
     if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
             and fresh.get("license_type") == prior.get("license_type")):
         measured = _stamp(prior.get("rewind_at", captured))
-        if "rewind_seconds" in prior and measured > time.time() - REWIND_FOR:
+        if "rewind_seconds" in prior and measured > time.time() - lifetime:
             fresh["rewind_seconds"] = prior["rewind_seconds"]
             fresh["rewind_at"] = measured
         if tune:
@@ -1204,6 +1208,9 @@ def _preview_history(fields, text, kind, read_at):
     if seconds is not None:
         early = kind == "hls" and rewind.hls_starts_in_past(text)
         fields["rewind_seconds"] = rewind.guide_depth(seconds, early)
+        if not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
+            # Resolve compares with the latest channel measurements under the state lock.
+            fields["_near_threshold"] = int(seconds)
         fields["rewind_at"] = read_at
 
 
@@ -1459,6 +1466,8 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
     if outcome != _TRANSIENT:
         entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
+    near = entry.pop("_near_threshold", None)
+    companion_near = (beside.get("widevine") or {}).pop("_near_threshold", None)
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
@@ -1471,10 +1480,15 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
             elif same_channel:
                 entry.update({key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
         if same_channel:
+            if near is not None and entry.get("license_type") in ("widevine", "fairplay"):
+                entry["rewind_seconds"] = playback_depth(state, provider, prior, entry["license_type"], near, False)
+            if companion_near is not None:
+                entry["widevine"]["rewind_seconds"] = playback_depth(state, provider, prior, "widevine", companion_near, False)
             if outcome == _PAIRED:
                 _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
             if beside:
-                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
+                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"),
+                              lifetime=COMPANION_HISTORY_FOR)
         # A concurrent tune may have stored a different preview since sync chose to reuse this one.
         if outcome == _PAIRED and sync_entry and entry.get("xmltv_id") == sync_entry.get("xmltv_id"):
             _keep_history(entry, sync_entry, sync_entry.get("captured_at"))

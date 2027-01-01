@@ -1359,8 +1359,9 @@ Stream ids, URLs and credentials never reach the browser.
   holds 10 minutes or more (`rewind.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
   Sync reads the first HLS variant or DASH timeShiftBufferDepth (16 MiB limit, 1 MiB during a tune). A tune skips the variant when a session key
   proves pairing. Transient variant failures allow another sync after one hour on the primary stream.
-  A Widevine companion waits for its weekly preview because asking again can open a provider session. Definite failures use the usual TTL.
-  Playback tolerates a 15-second dip below ten minutes once a window is measured.
+  A Widevine companion waits for its weekly preview because asking again can open a provider session.
+  A matching companion can keep its last depth through one failed weekly measurement, for at most 14 days. Definite failures use the usual TTL.
+  Sync and playback tolerate a 15-second dip below ten minutes once that channel and key system have a measured window.
   Newer playback measurements, including DASH manifest updates, win for that
   channel and key system. Unknown channels use a source estimate from plays in the past seven days.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
