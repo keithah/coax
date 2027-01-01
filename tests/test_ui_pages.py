@@ -115,13 +115,13 @@ setTimeout(async () => {
 
     def test_remote_confirmation_cancellation_sends_nothing(self):
         got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
-            confirmDialog = async ({title, message}) => { more.push(title, message); return false; };
+            confirmDialog = async ({title, message, focusCancel}) => { more.push(title, message, focusCancel); return false; };
             await els.linkForm.on.submit({preventDefault() {}});
             more.push(sentBodies.length, els.linkBtn.disabled);
         """, edit=False)
         self.assertIn("7K4M9P2D", got["more"][0])
         self.assertIn("Sam, profile Kids", got["more"][1])
-        self.assertEqual(got["more"][2:], [0, False])
+        self.assertEqual(got["more"][2:], [True, 0, False])
 
     def test_active_discovery_without_a_handle_never_shows_a_tunnel_error(self):
         got = self.page("https://coax.example.org/link.html",

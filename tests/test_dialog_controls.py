@@ -276,6 +276,20 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             self.assertEqual(page.locator("[data-dvrclienteditor]").count(), 0)
             self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
 
+    def test_pairing_dialog_starts_on_cancel_and_enter_does_not_approve(self):
+        with chromium() as browser:
+            page = browser.new_page()
+            page.route("**/*", fixture)
+            page.goto("http://coax.test/")
+            page.evaluate("""async () => {
+                const {confirmDialog} = await import('/ui.js');
+                window.answer = confirmDialog({title: 'Link TV?', message: 'Check code', confirm: 'Approve', focusCancel: true});
+                await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 60)));
+            }""")
+            self.assert_focused(page.get_by_role("button", name="Cancel"))
+            page.keyboard.press("Enter")
+            self.assertFalse(page.evaluate("window.answer"))
+
     def test_closed_and_covered_dialogs_do_not_reclaim_focus(self):
         with chromium() as browser:
             page, _ = self.dvr_outputs(browser)

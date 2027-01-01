@@ -71,7 +71,7 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
 
     def test_cancelling_the_away_warning_never_submits(self):
         got = self.run_js("""let warning;
-confirmDialog = async ({ message }) => { warning = message; return false; };
+confirmDialog = async ({ message, focusCancel }) => { warning = focusCancel && message; return false; };
 el("code").value = "0A23B45C"; await submit();
 console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
         self.assertIn("Never approve", got[0])

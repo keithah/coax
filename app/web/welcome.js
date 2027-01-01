@@ -69,7 +69,7 @@ $("tvCode").addEventListener("submit", async (e) => {
       const approved = await confirmDialog({
         title: `Link TV with code ${body.user_code}?`,
         message: `${awayWarning} Approving as ${pairing.expected_user}, profile ${pairing.expected_profile} at ${location.origin}.`,
-        confirm: "Approve",
+        confirm: "Approve", focusCancel: true,
       });
       if (!approved || $("code").value !== body.user_code) {
         $("code").focus();

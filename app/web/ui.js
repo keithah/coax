@@ -155,18 +155,18 @@ export function openModal({ title, body = "", foot = "", wide = false, onClose }
   return m;
 }
 
-export function confirmDialog({ title, message, confirm = "Confirm", danger = false }) {
+export function confirmDialog({ title, message, confirm = "Confirm", danger = false, focusCancel = false }) {
   return new Promise((resolve) => {
     let ok = false;
     const m = openModal({
       title,
       body: `<p class="muted">${esc(message)}</p>`,
-      foot: `<button class="btn" data-close>Cancel</button><button class="btn ${danger ? "btn-danger" : "btn-primary"}" data-ok>${esc(confirm)}</button>`,
+      foot: `<button class="btn" data-close${focusCancel ? " autofocus" : ""}>Cancel</button><button class="btn ${danger ? "btn-danger" : "btn-primary"}" data-ok>${esc(confirm)}</button>`,
       onClose: () => resolve(ok),
     });
     const b = m.el.querySelector("[data-ok]");
     b.onclick = () => { ok = true; m.close(); };
-    setTimeout(() => { if (!m.closed && modalStack[modalStack.length - 1] === m) b.focus(); }, 30);
+    if (!focusCancel) setTimeout(() => { if (!m.closed && modalStack[modalStack.length - 1] === m) b.focus(); }, 30);
   });
 }
 
