@@ -1017,6 +1017,41 @@ class LinkApiTests(ClientApiCase):
         self.assertTrue(service.active())
         self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
 
+    def test_withdrawal_outlasts_registration_while_a_ticket_may_still_be_ready(self):
+        with mock.patch.object(auth.time, "monotonic", return_value=100) as now:
+            service = self.discovery()
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+            self.store.update(lambda c: c["access"].update(remote_discovery=False))
+            service.call.reset_mock()
+            service.call.side_effect = [discovery.Unavailable(), {}, {}]
+            self.assertRaises(discovery.Unavailable, service.sync)
+            now.return_value = 406  # the registration expired, the ten-minute ticket has not
+            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+            service.sync()
+            self.assertEqual([call.args[0] for call in service.call.call_args_list], ["/remove", "/remove", "/register"])
+            self.assertTrue(service.active())
+            self.assertFalse(self.app.links.items)
+
+    def test_recovered_tunnel_retries_failed_removal_only_while_tickets_can_survive(self):
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        for elapsed, calls in ((306, ["/remove", "/register"]), (906, ["/register"])):
+            with self.subTest(elapsed=elapsed), mock.patch.object(self.app, "tunnel") as tunnel, \
+                    mock.patch.object(auth.time, "monotonic", return_value=100) as now:
+                service = discovery.Discovery(self.app)
+                service.call = mock.Mock()
+                tunnel.status.return_value = {"state": "connected", "url": "https://tv.example.org"}
+                service.sync()
+                tunnel.status.return_value["state"] = "error"
+                service.call.side_effect = discovery.Unavailable()
+                self.assertRaises(discovery.Unavailable, service.sync)
+                self.assertFalse(service.active())
+                service.call.reset_mock(side_effect=True)
+                now.return_value += elapsed
+                tunnel.status.return_value["state"] = "connected"
+                service.sync()
+                self.assertEqual([call.args[0] for call in service.call.call_args_list], calls)
+                self.assertTrue(service.active())
+
     def test_remote_disable_during_claim_never_publishes_an_old_approval(self):
         service = self.discovery()
         def toggle(path, **body):

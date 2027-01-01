@@ -97,18 +97,21 @@ setTimeout(async () => {
         self.assertEqual(got["more"], ["viewer"])
 
     def test_pending_approval_keeps_edits_and_refuses_a_second_submission(self):
-        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
-            const send = () => els.linkForm.on.submit({ preventDefault() {} });
-            const pending = send();
-            els.linkCode.value = "9P2D7K4M";
-            els.linkCode.on.input();
-            els.linkRole.on.change();
-            more.push(els.linkBtn.disabled);
-            await send();
-            await pending;
-            more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
-        """, edit=False)
-        self.assertEqual(got["more"], [True, 0, "9P2D7K4M", False])
+        # Edits during confirmation cancel the POST. Edits after the POST survive its response.
+        for wait, requests in (("", 0), ("await Promise.resolve();", 1)):
+            got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+                const send = () => els.linkForm.on.submit({ preventDefault() {} });
+                const pending = send();
+                %s
+                els.linkCode.value = "9P2D7K4M";
+                els.linkCode.on.input();
+                els.linkRole.on.change();
+                more.push(els.linkBtn.disabled);
+                await send();
+                await pending;
+                more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
+            """ % wait, edit=False)
+            self.assertEqual(got["more"], [True, requests, "9P2D7K4M", False])
 
     def test_remote_confirmation_cancellation_sends_nothing(self):
         got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """

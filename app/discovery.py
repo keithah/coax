@@ -38,6 +38,7 @@ class Discovery:
         self.tunnel_mode = None
         self.until = 0
         self.remove_until = 0
+        self.withdrawing = False
         self.wake = threading.Event()
         self.stopped = False
 
@@ -84,16 +85,23 @@ class Discovery:
             raise Unavailable(f"{path} {type(exc).__name__}") from None
         raise Unavailable(f"{path} invalid response")
 
+    def _withdraw(self):
+        # Do not let a renewed address expose an old ready ticket after a
+        # failed removal. A lease can expire well before its last ticket.
+        self.withdrawing = True
+        if time.monotonic() < self.remove_until:
+            self.call("/remove")
+        self.remove_until = 0
+        self.withdrawing = False
+
     def sync(self):
         # An off/on cycle may be invisible to the wake event, even during a
         # successful renewal. Withdraw the previous registration before reuse.
         generation = self.app.store.discovery_generation
-        if generation != self.generation:
+        if generation != self.generation or self.withdrawing:
             self.published, self.until, self.tunnel_mode = "", 0, None
             self.app.links.cancel_all_remote()
-            if time.monotonic() < self.remove_until:
-                self.call("/remove")
-            self.remove_until = 0
+            self._withdraw()
             self.generation = generation
         url, mode, restarting = self._target()
         if restarting and url:
@@ -103,16 +111,14 @@ class Discovery:
             self.published, self.until = "", 0
             self.app.links.cancel_all_remote()
         if not url:
-            if time.monotonic() < self.remove_until:
-                self.call("/remove")
-                self.remove_until = 0
+            self._withdraw()
             if not restarting and self.app.store.get()["access"]["remote_discovery"]:
                 return "check that an account exists and the tunnel or public HTTPS address is available"
             return
         now = time.monotonic()
         if url != self.published or now >= self.until - 180:
             # Even a lost response may have registered this server.
-            self.remove_until = now + 305
+            self.remove_until = now + 305 + 600  # lease and request margin, then the last possible ticket
             self.call("/register", id=self.app.identity["id"], url=url)
             if generation != self.app.store.discovery_generation:
                 self.wake.set()
