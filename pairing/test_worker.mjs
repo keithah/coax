@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {execFileSync} from "node:child_process";
+import {readFileSync} from "node:fs";
 import {createHash, webcrypto} from "node:crypto";
 import {test} from "node:test";
 import {runInNewContext} from "node:vm";
@@ -17,6 +18,9 @@ db.create_function("unixepoch", 0, lambda: int(sys.argv[2]))
 results = []
 with db:
     for statement in json.load(sys.stdin):
+        if "script" in statement:
+            db.executescript(statement["script"])
+            continue
         rows = db.execute(statement["sql"], statement["args"])
         results.append({"results": [dict(row) for row in rows]})
 print(json.dumps(results))
@@ -307,4 +311,29 @@ test("claim limits follow handles across networks and networks across handles", 
   }
   assert.equal(await claim(keys[2], "223458", "192.0.2.20"), 429);
   assert.equal(await claim(keys[2], "223458", "192.0.2.21"), 400);
+});
+
+test("claims count legacy attempts before and after the bucket upgrade", async t => {
+  const original = process.env.TEST_DB;
+  process.env.TEST_DB = original + ".legacy";
+  t.after(() => { process.env.TEST_DB = original; });
+  const script = file => execute([{script: readFileSync(new URL(file, import.meta.url), "utf8")}]);
+  DB.prepare("CREATE TABLE claim_attempts(id TEXT PRIMARY KEY, handle TEXT, bucket TEXT, expires INTEGER)").run();
+  script("schema.sql");
+  const env = {DB, LIMIT: allow};
+  const key = "a".repeat(64);
+  const registration = {key, id: "1".repeat(36), url: "https://coax.example"};
+  assert.equal((await post("/register", registration, env)).status, 200);
+  for (const id of ["a", "b", "c", "d"]) {
+    DB.prepare("INSERT INTO claim_attempts SELECT ?, handle, NULL, unixepoch()+60 FROM servers").bind(id).run();
+  }
+  const start = async proof => (await post("/start", {proof: proof.repeat(64)}, env)).json();
+  const claim = async code => (await post("/claim", {key, code}, env)).status;
+  assert.equal(await claim((await start("1")).code), 200);
+  const next = await start("2");
+  assert.equal(await claim(next.code), 429);
+  script("upgrade-claims.sql");
+  assert.equal(await claim(next.code), 429);
+  DB.prepare("DELETE FROM claim_attempts WHERE id='a'").run();
+  assert.equal(await claim(next.code), 200);
 });

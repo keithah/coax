@@ -197,6 +197,7 @@ app/
                      pages/watchpage.js (the Watch tab)
 pairing/             remote TV pairing service and phone page (worker.mjs), D1 schema.sql, wrangler.toml,
                      test_worker.mjs and the manual end-to-end test_flow.py (see pairing/README.md)
+                     For nullable claim buckets run upgrade-claims.sql after deployment, once every old Worker has stopped.
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 docs/client-api/     openapi.yaml, the contract of /client/v1; its recorded answers are tests/fixtures/clientapi
 reference/           the original matcher and backup scripts from channels-dvr-iptv-tools (ported, not used)
