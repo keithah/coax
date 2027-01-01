@@ -19,6 +19,7 @@ log = logging.getLogger("coax.hub")
 
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
+STARTUP = 1.0             # maximum lead for decoder startup when joining a steady peer
 MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
 AD_TOLERANCE = 2.0        # seconds of jitter allowed when comparing break ends
 FRESH = 3.0               # a stream nobody pulled from for this long (its one viewer is paused) takes no new viewer
@@ -224,7 +225,7 @@ class Share:
         self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
-        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered, arrival PTS, scan)
+        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered, arrival PTS, lead, scan)
         self._marked = False
         self._pictures = bridgeclock.Pictures()
         self._sync = None  # (monotonic seconds, target MPEG-TS seconds) for this feed
@@ -293,6 +294,7 @@ class Share:
         data = b"".join(c for _, _, c in chunks)
         first = -base % 188
         marks = adbreaks.admarks
+        lead = 0
         candidates = []
         marked = timed = False
         untimed = []
@@ -363,10 +365,12 @@ class Share:
                     if peer_only and playing is None:
                         return False  # Keep ordinary wall-clock placement without a steady peer.
                     if playing is not None:
-                        target = (edge - playing) % quality.WR
-                        # Decode from the preceding keyframe so the peer's picture is available.
-                        # Allow for rounding across a timestamp wrap.
+                        # Allow the decoder to open while the peer catches up to this keyframe.
+                        peer_depth = (edge - playing) % quality.WR
+                        target = peer_depth - STARTUP
                         candidates = [c for c in candidates if c[0] >= target - .5 / marks.TICKS]
+                        if candidates:
+                            lead = max(0, peer_depth - min(c[0] for c in candidates))
                 candidates = [(abs(depth - target), offset, pts) for depth, offset, pts in candidates]
             elif candidates:
                 with self.cond:
@@ -426,7 +430,7 @@ class Share:
                 # player's countdown at the pinned untimed picture.
                 ad.reference = ad.countdown = matched_pts, left
             scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad, left
-            self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
+            self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, lead, scan)
         return True
 
     def align(self, viewer, who):
@@ -435,7 +439,7 @@ class Share:
             plan = self._handoffs.pop(who, None)
         if not plan:
             return False
-        expires, at, tables, feed, buffered, start, scan = plan
+        expires, at, tables, feed, buffered, start, lead, scan = plan
         scanner, offset, previous, latest_packet, matched_pts, ad, left = scan
         unmarked = matched_pts is None  # arrivals always pin a picture
         # Resume at the first unseen packet, including data received during handoff().
@@ -462,7 +466,7 @@ class Share:
                     viewer.at, viewer.tables = at, tables
                     viewer.aligned_end = self.end
                     viewer.aligned_buffered = depth >= 2
-                    self.start_join_clock(viewer, project=True, start=start)
+                    self.start_join_clock(viewer, project=True, start=start, lead=lead)
                     return True
                 tail = []
                 for base, _, chunk in reversed(self.chunks):
@@ -492,11 +496,12 @@ class Share:
                 return False
             offset = end
 
-    def start_join_clock(self, viewer, *, project=False, start=None):
+    def start_join_clock(self, viewer, *, project=False, start=None, lead=0):
         with self.cond:
             # Ordinary wall-clock placement gives no proof the peer picture is available.
             viewer.join_clock = project
             viewer.join_start = start
+            viewer.join_lead = lead
             self._pictures.joiners[viewer] = time.monotonic() + 10
 
     def remove(self, viewer):
@@ -635,7 +640,8 @@ class Share:
                                 self._pictures.can_adjust[viewer] = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY, minimum)
                             return target
-                        # Both the peer and the fallback must be decodable from the pinned keyframe.
+                        # Only a steady peer may ask the player to hold the pinned picture.
+                        # The fallback always needs a decodable timestamp.
                         if viewer.join_clock and viewer.join_start is not None:
                             depth = (edge - viewer.join_start) % quality.WR
                             if depth > HISTORY:
@@ -646,7 +652,7 @@ class Share:
                         if viewer.join_clock and position is None:
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
-                            if playing is not None and (edge - playing) % quality.WR <= max_depth:
+                            if playing is not None and (edge - playing) % quality.WR <= max_depth + viewer.join_lead:
                                 return playing
                     # Follow the slowest playing viewer within the live window. A
                     # late join or rebuffer must not force that viewer to seek.
@@ -715,6 +721,7 @@ class Viewer:
         self.bridge_viewer = None
         self.join_clock = False
         self.join_start = None
+        self.join_lead = 0
         self.aligned_buffered = False  # at least two seconds after the matched picture
         self.aligned_end = None     # last byte boundary checked by align()
         self.channel_id = channel_cfg.get("id")

@@ -468,7 +468,7 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertFalse(xr.join_clock)
             self.assertIsNone(xr.join_start)
 
-    def test_arrival_starts_at_buffered_picture_before_fresh_peer(self):
+    def test_arrival_allows_decoder_startup_with_fresh_peer(self):
         from tests.test_adbreaks import picture, tables
 
         for start in (0, int(share.quality.WR) - 5):
@@ -478,14 +478,35 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
                 stream.add(tv)
                 stream.bridge_time(viewer=tv, pictures=True, frames=(start + 2, dict.fromkeys(range(5), 0)))
-                for age, expected in ((0, 2), (.9, 2), (1.1, 3), (3.1, 7)):
+                for age, expected in ((0, 3), (.9, 3), (1.1, 4), (3.1, 7)):
                     now.return_value = 10 + age
                     if age > share.FRESH:
                         stream._keep(picture(start + 11))
                     self.assertTrue(stream.handoff(("xr",), None, arrival=True))
                     self.assertEqual(stream._handoffs[("xr",)][1], len(tables()) + expected * len(picture(0)))
 
-    def test_arrival_needs_a_keyframe_before_the_peer_even_across_wrap(self):
+    def test_arrival_holds_only_the_selected_lead_during_xr_startup(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start in (54, int(share.quality.WR) - 5):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            tv, xr = (share.Viewer(stream.session, {}, name, "app") for name in ("tv", "xr"))
+            with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
+                stream.add(tv)
+                peer = (start + 5.13348) % share.quality.WR
+                stream.bridge_time(viewer=tv, pictures=True, frames=(peer, dict.fromkeys(range(5), 0)))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                stream.add(xr)
+                self.assertTrue(stream.align(xr, ("xr",)))
+                self.assertAlmostEqual(xr.join_start, (start + 6) % share.quality.WR)
+                self.assertAlmostEqual(stream.bridge_time(viewer=xr), peer)
+                now.return_value += .784
+                self.assertAlmostEqual(stream.bridge_time(viewer=xr), (peer + .784) % share.quality.WR)
+                with mock.patch.object(stream._pictures, "playing", return_value=peer - .1):
+                    self.assertIsNone(stream.bridge_time(viewer=xr))
+
+    def test_arrival_rejects_excessive_lead_even_across_wrap(self):
         from tests.test_adbreaks import picture, tables
 
         for start in (0, int(share.quality.WR) - 5):
@@ -758,7 +779,7 @@ class MessageTests(SharedCase):
 
 class JoinTests(SharedCase):
     @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
-    def test_ready_bridge_starts_at_keyframe_before_peer(self, _bridged):
+    def test_ready_bridge_allows_decoder_startup_with_peer(self, _bridged):
         from tests.test_adbreaks import picture, tables
 
         p = dict(provider("fc", 3), type="fastchannels")
@@ -775,8 +796,8 @@ class JoinTests(SharedCase):
             for i in range(11):
                 now.return_value = i
                 stream._keep(tables() + picture(i))
-            for who, expected in ((("mac",), 5), (("xr",), 2)):
-                if expected == 2:
+            for who, expected in ((("mac",), 5), (("xr",), 3)):
+                if expected == 3:
                     stream.bridge_time(viewer=tv, pictures=True, frames=(2, dict.fromkeys(range(5), 0)))
                 check = h.begin_bridge_check(who)
                 self.assertEqual(h.bridge_choice(ch, p, ch["streams"][0], set(), who, check=check), "ready")
@@ -846,7 +867,7 @@ class JoinTests(SharedCase):
                 self.assertAlmostEqual(stream.bridge_time(viewer=joined), 6.5 + now.return_value - 10)
                 if empty:
                     self.assertEqual(joined.tables, tables())
-                    self.assertEqual(joined.at, len(tables()) + 6 * len(picture(0)))
+                    self.assertEqual(joined.at, len(tables()) + 7 * len(picture(0)))
 
 
     @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
