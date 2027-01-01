@@ -343,6 +343,16 @@ def note(b):
         if e[3] is not None and e[4] is not None:
             return
 
+def takeover_time(end, codec):
+    from math import ceil
+
+    # end counts playlist seconds. The old encoder flushes a final padded frame
+    # and the next encoder timestamps its priming samples before its input.
+    # Allow one output frame plus the encoder delay at 48 kHz, rounded up
+    # to the millisecond used by -output_ts_offset. Move both tracks together.
+    frame, delay = (1536, 256) if codec == "ac3" else (1024, 1024)
+    return ceil(end * 1000 + (frame + delay) / 48) / 1000
+
 def eofs(vk, av):
     e = EI.get(ff.pid) if ff else None
     if not e or e[2] is None or e[3] is None:
@@ -2021,6 +2031,7 @@ def enq(it):
 
 def writer():
     global wlast, wpart, oend, off, wlead, wb, tout
+    takeover = False
     lead = wlead
     reserve = inputclock.HlsReserve(log)
     t = mono()
@@ -2076,6 +2087,7 @@ def writer():
                     if len(it) > 4:
                         AQ.update(ever=False, n=0, next=0.0)   # a new stream: the silent-audio guard judges it on its own
                         if FEED:
+                            takeover = SV[0]   # a fresh engine (hand switch) has no encoder to drain
                             FEED.reset()   # and its audio tracks and clock are read afresh
                     if it[3] is not None:
                         off = it[3]
@@ -2139,6 +2151,12 @@ def writer():
                         tout = o_ + av_ - 1.4 - cp_ * SPD
                         remux(w_, o_)
                     else:
+                        if takeover:
+                            # Anchor the earliest track here. Subtracting the new
+                            # feed's audio lead would overlap the previous feed.
+                            tout = takeover_time(tout, AOUT[0][0])
+                            takeover = False
+                            av_ = 0.0
                         ADJ[0] = av_
                         remux(w_)
                     if VIEWER and FEED.bypass:
