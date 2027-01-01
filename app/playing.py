@@ -69,7 +69,7 @@ class Plays:
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
 
-    def note(self, user, device, ip, target, name, report, recording_title=None):
+    def note(self, user, device, ip, target, name, report, recording_title=None, reported_id=None):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
         that such a report does not bring it back."""
@@ -81,9 +81,11 @@ class Plays:
             old = self._plays.get(key)
             if old and old["state"] == "ended":
                 return None
-            same = old if old and old["target"] == target else {}
+            # A game can disappear before its end report. Its public UID still identifies the play.
+            identity = (target[0], reported_id if reported_id is not None else target[1])
+            same = old if old and old["identity"] == identity else {}
             row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip,
-                       target=target, channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
+                       target=target, identity=identity, channel=name or same.get("channel", ""), seen=now, started=same.get("started", now), program=same.get("program"))
             # Anchor wall time once per continuous play. Clock changes must not add viewing time.
             row["wall_seen"] = same["wall_seen"] + (now - same["seen"]) if same else time.time()
             if "elapsed" in report:   # the app's own count: it outlives a coax restart
@@ -135,7 +137,7 @@ class Plays:
                                    ELSE plays.watched_s + min(?, max(0, excluded.anchor - plays.anchor)) END,
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
-                    (row["device_id"], ":".join((row["play"], *row["target"])), row["wall_seen"] - duration, now, row["state"] == "ended",
+                    (row["device_id"], ":".join((row["play"], *row["identity"])), row["wall_seen"] - duration, now, row["state"] == "ended",
                      row["kind"], row["channel"], recording_title or (row.get("program") or {}).get("title"), duration,
                      row["wall_seen"], corrected, corrected, PLAY_FOR))
         except sqlite3.Error as exc:
@@ -153,6 +155,8 @@ class Plays:
             self._pending_removals.update(removed)
             pending = self._pending_removals
             retry = self.history_path + ".pending"
+            log = logging.getLogger("coax.playing")
+            readable = True
             try:
                 if os.path.exists(retry):
                     with open(retry) as handle:
@@ -160,18 +164,21 @@ class Plays:
                     if not isinstance(saved, list) or not all(isinstance(v, str) for v in saved):
                         raise ValueError("invalid device removal list")
                     pending.update(saved)
+            except (OSError, ValueError) as exc:
+                readable = False
+                log.warning("Cannot read pending device removals: %s", exc)
+            try:
                 if os.path.exists(self.history_path):
                     with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                         self._setup(db)
                         db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
                         db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in pending))
-                if os.path.exists(retry):
+                if readable and os.path.exists(retry):
                     os.remove(retry)
                 pending.clear()
-            except (OSError, ValueError, sqlite3.Error) as exc:
-                log = logging.getLogger("coax.playing")
+            except (OSError, sqlite3.Error) as exc:
                 log.warning("Cannot prune device-history.db: %s", exc)
-                if pending:
+                if pending and readable:
                     from app.config import atomic_write
                     try:
                         atomic_write(retry, json.dumps(sorted(pending)).encode())
@@ -213,7 +220,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

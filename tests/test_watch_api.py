@@ -234,6 +234,21 @@ class WatchApiTest(ApiTestCase):
             time.sleep(0.02)
         return check()
 
+    def test_browser_viewer_platform_follows_the_watch_role(self):
+        from app.server import Handler
+
+        for admin, label in ((False, "Web"), (True, "Web Admin")):
+            with unittest.mock.patch.object(Handler, "is_admin", new_callable=unittest.mock.PropertyMock, return_value=admin):
+                wid = "abcdefgh-" + str(int(admin) + 1)
+                conn, response = self.open_stream("row=s:p1:9&feed=0&wid=" + wid)
+                try:
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(self.hub.sessions[-1].viewer_platform, label)
+                finally:
+                    self.app.watches.stop(wid)
+                    response.close()
+                    conn.close()
+
     def test_watch_streams_until_stop(self):
         conn, response = self.open_stream("row=s:p1:9&feed=0&wid=abcdefgh-1")
         self.assertEqual(response.status, 200)

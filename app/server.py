@@ -3270,7 +3270,7 @@ class Handler(BaseHTTPRequestHandler):
         report["home_user"] = self._home_user()
         if not self.device:
             report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
-        failed = self.app.playing.note(*me, target, name, report, recording_title)
+        failed = self.app.playing.note(*me, target, name, report, recording_title, what)
         if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
         if failed:

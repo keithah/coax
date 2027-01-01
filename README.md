@@ -2969,8 +2969,8 @@ page shows it as *direct (DRM)*.
 it is, how far it is, and how well it plays: picture size, bitrate, buffer, measured speed, stalls, dropped frames and errors.
 The names are those of CMCD, the industry's standard for player figures. The Status page shows it with the account and the
 device, for encrypted and other channels alike and for recordings. A play leaves the page when the app says it is over, or
-after 90 seconds without a report. The figures go only to your coax server, are kept only while the play is on, and never
-make coax switch a stream. A figure the player does not know is left out. An app that does not report yet shows a play
+after 90 seconds without a report. Playback diagnostics stay in memory on your server and never
+make coax switch a stream. For registered devices, session times, channel names and titles stay in device history for up to a year. A figure the player does not know is left out. An app that does not report yet shows a play
 straight from the source until 2 minutes after its last key.
 
 ## GPU transcoding

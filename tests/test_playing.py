@@ -202,6 +202,13 @@ class HistoryTests(unittest.TestCase):
                 handle.write("broken")
             devices.load()
             devices.on_removed = plays.prune
+            with open(plays.history_path + ".pending", "w") as handle:
+                handle.write("broken")
+            with self.assertLogs("coax.playing", "WARNING"):
+                plays.prune()
+            with sqlite3.connect(plays.history_path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
+            os.remove(plays.history_path + ".pending")
             ident, _ = devices.create("Sam", "TV", "tv", "viewer")
             plays.prune()
             with sqlite3.connect(plays.history_path) as db:
@@ -226,6 +233,33 @@ class HistoryTests(unittest.TestCase):
                     plays.note("Sam", {"id":"one", "name":"TV"}, "127.0.0.1", ("channel","3"), "News", playing.read(report(), str))
             self.assertEqual(len(warnings.output), 1)
             self.assertEqual(plays.rows()[0]["channel"], "News")
+
+    def test_game_removed_before_end_keeps_one_session_by_public_uid(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            for state, target, name in [("p", "game-1", "Final"), ("e", "12345", "")]:
+                plays.note("Sam", device, "127.0.0.1", ("channel", target), name,
+                           playing.read(report(state, elapsed=60), str), reported_id="12345")
+            row, = plays.history(device, time.time() + playing.PLAY_FOR, 1)
+            self.assertEqual((row["channel_name"], row["watched_s"]), ("Final", 60))
+
+    def test_eviction_and_signout_only_remove_the_affected_devices(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(auth, "DEVICE_MAX", 1):
+            devices = auth.Devices(folder)
+            plays = playing.Plays(os.path.join(folder, "history.db"), devices.registered)
+            devices.on_removed = plays.prune
+            def tune(user):
+                _, token = devices.create(user, "TV", "tv", "viewer")
+                device = devices.lookup(token)
+                plays.note(user, device, "127.0.0.1", ("channel", "3"), "News", playing.read(report("e", elapsed=60), str))
+                return device
+            first, other, second = tune("Sam"), tune("Lee"), tune("Sam")
+            self.assertEqual(plays.history(first, time.time(), 1), [])
+            self.assertEqual(len(plays.history(second, time.time(), 1)), 1)
+            devices.end_user("Sam")
+            self.assertEqual(plays.history(second, time.time(), 1), [])
+            self.assertEqual(len(plays.history(other, time.time(), 1)), 1)
 
     def test_same_play_id_on_two_channels_keeps_separate_totals(self):
         with tempfile.TemporaryDirectory() as folder:
