@@ -412,30 +412,28 @@ class Recovery:
             self.producer = self.playing = self.last = self.gap = None
             self.interrupted = False
 
-    def current(self, proc, key):
+    def current(self, proc, key, *, filler=False):
         s = self.session
-        return proc is not None and proc is s.proc and key == s.cur_key and not (s.closed or s.switch_msg)
+        return ((proc is not None or filler) and proc is s.proc and key == s.cur_key
+                and not (s.closed or s.switch_msg))
 
     def output(self, proc, key, now, video):
         with self.lock:
-            if not self.current(proc, key):
+            if not self.current(proc, key, filler=not video):
                 return
             if self.producer != (proc, key):
                 self.producer = (proc, key)
                 self.pending = self.interval = self.depleted_at = None
-                self.playing = None
-                self.last = self.gap = None
+                # Video must stabilize on one producer. Filler can continue through restart waits.
+                self.playing = self.since = None
             if not video:
                 self.pending = None
                 # Require repeated observations of filler. A slow viewer can stop
                 # pulling entirely, so a gap between two reads proves nothing.
-                if self.last is not None and now - self.last <= share.FRESH:
-                    if self.gap is None:
-                        self.gap = now
-                    if now - self.gap >= SCREEN_AFTER and self.totals["recoveries"] is not None:
-                        self.interrupted = True
-                else:
-                    self.gap = None
+                if self.gap is None or self.last is None or now - self.last > share.FRESH:
+                    self.gap = now
+                elif now - self.gap >= SCREEN_AFTER and self.totals["recoveries"] is not None:
+                    self.interrupted = True
                 self.last = now
                 self.since = None
                 return

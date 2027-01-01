@@ -241,11 +241,12 @@ class Share:
         if r and now >= self._sample_after:
             s = self.session
             proc, key = s.proc, s.cur_key
-            if s.screen is not None or (s.no_video >= FRESH and chunk.startswith(b"\x47\x1f\xff")
+            if s.screen is not None or ((proc is None or s.no_video >= FRESH)
+                                        and chunk.startswith(b"\x47\x1f\xff")
                                         and all(chunk[i:i+3] == b"\x47\x1f\xff" for i in range(188, len(chunk), 188))):
                 r.output(proc, key, now, False)
                 self._sample_after = now + 1
-            elif s.video_proc is proc and _video_start(chunk, self.end):
+            elif proc is not None and s.video_proc is proc and _video_start(chunk, self.end):
                 r.output(proc, key, now, True)
                 self._sample_after = now + 1
         self.end += len(chunk)
