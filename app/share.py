@@ -147,7 +147,7 @@ class Share:
         with self.cond:
             viewer.at = base + at
 
-    def handoff(self, who, left, *, arrival=False):
+    def handoff(self, who, left, *, arrival=False, peer_only=False):
         """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
             feed = self.session.cur_key
@@ -210,10 +210,12 @@ class Share:
                 candidates = [(depth, offset, pts) for _, offset, pts in candidates
                               if 2 <= (depth := marks.elapsed(latest_pts, pts)) <= HISTORY]
                 target = START
-                if self.session.reserve_empty:
+                if peer_only or self.session.reserve_empty:
                     with self.cond:
                         edge = latest_pts / marks.TICKS
                         playing = self._pictures.playing(self.live, time.monotonic(), edge, quality.WR, HISTORY)
+                    if peer_only and playing is None:
+                        return False  # Keep ordinary wall-clock placement without a steady peer.
                     if playing is not None:
                         target = (edge - playing) % quality.WR
                         # Decode from the preceding keyframe so the peer's picture is available.

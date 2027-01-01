@@ -245,6 +245,33 @@ class MessageTests(SharedCase):
 
 class JoinTests(SharedCase):
     @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
+    def test_ready_bridge_starts_at_keyframe_before_peer(self, _bridged):
+        from tests.test_adbreaks import picture, tables
+
+        p = dict(provider("fc", 3), type="fastchannels")
+        ch = channel(1, [("fc", "9")])
+        h = self.hub([p], [ch])
+        session = mock.Mock(cur_key=("fc", "9"), closed=False, had_video=True, reserve_empty=False,
+                            hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
+        stream = session.share = share.Share(session)
+        tv = share.Viewer(session, ch, "tv", "app")
+        stream.add(tv)
+
+        with mock.patch.object(h, "_sessions", [session]), mock.patch.object(share, "START", 4), \
+                mock.patch.object(share.time, "monotonic") as now:
+            for i in range(11):
+                now.return_value = i
+                stream._keep(tables() + picture(i))
+            for who, expected in ((("mac",), 5), (("xr",), 2)):
+                if expected == 2:
+                    stream.bridge_time(viewer=tv, pictures=True, frames=(2, dict.fromkeys(range(5), 0)))
+                check = h.begin_bridge_check(who)
+                self.assertEqual(h.bridge_choice(ch, p, ch["streams"][0], set(), who, check=check), "ready")
+                now.return_value = 10.1
+                joined = h.bridge_view(ch["uuid"], who, "ip", "app")
+                self.assertEqual(joined.at, expected * len(tables() + picture(0)) + len(tables()))
+
+    @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
     def test_new_bridge_viewer_uses_buffered_video_and_peer_clock(self, _bridged):
         from tests.test_adbreaks import picture, tables
 

@@ -2987,6 +2987,8 @@ class Hub:
             if (session not in self._sessions or session.cur_key != key or not self._takes(session, handoff=align is not None)
                     or not session.share.add(viewer)):
                 return None
+        if align is None and arrival and session.share.handoff(viewer, None, arrival=True, peer_only=True):
+            align = viewer
         if align is None:
             session.share.place(viewer)
         elif not session.share.align(viewer, align):
