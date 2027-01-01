@@ -1639,20 +1639,35 @@ class Hub:
     def _bridge_room_locked(self, provider, ref, viewer):
         """Free now, or the exact watch or hold a tune can displace. Checking never stops either."""
         from app.providers import fcsources
-        full = self._source_full_locked(provider, ref, viewer)
-        if full:
-            source = fcsources.of(provider, ref)[0]
-            playing = self._on_source_locked(provider, source)
+        source, _, limit = fcsources.of(provider, ref)
+        playing = self._on_source_locked(provider, source, viewer) if limit else []
+        used = len(playing) + len(self._outside_on(provider, source, viewer)) if limit else 0
+        if limit and used > limit:
+            return False, None
+        full = limit and used == limit
+        pid = provider["id"]
+        victim = None
         for line in self._lines(provider, ref["stream_id"]):
             if not full and self._free_locked(provider, line):
                 return True, None
-            key = provider["id"], line["id"]
-            for holder in self._slots.get(key, ()):
-                if isinstance(holder, WatchSession) and not holder.claimed and (not full or holder in playing):
-                    return True, holder
-                if isinstance(holder, LineHold) and not full:
-                    return True, key
-        return False, None
+            target = pid, line["id"]
+            cap = _int(line.get("max_streams"))
+            # One eviction must satisfy the line, provider and source limits together.
+            for key, holders in self._slots.items():
+                if key[0] != pid or (cap > 0 and len(self._slots.get(target, ())) - (key == target) >= cap):
+                    continue
+                for holder in holders:
+                    if isinstance(holder, WatchSession) and not holder.claimed:
+                        if full and holder not in playing:
+                            continue
+                    elif not (key == target and isinstance(holder, LineHold) and not full):
+                        continue
+                    if not self._provider_full_locked(provider, holder):
+                        victim = holder
+                        break
+                if victim is not None:
+                    break
+        return victim is not None, victim
 
     def bridge_retry(self, feed, viewer):
         """Bound fast polls even when a player pauses or the bridge never marks this break."""
@@ -1776,8 +1791,12 @@ class Hub:
             if victim is not None:
                 pids, owner = {feed[0]}, object()
                 evict = self._evict_watch if isinstance(victim, WatchSession) else self._evict_hold
+
+                def still_needed():
+                    return not self._bridges_locked(feed) and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim
+
                 try:
-                    if evict(pids, channel.get("name"), owner, lines={victim}):
+                    if evict(pids, channel.get("name"), owner, lines={victim}, guard=still_needed):
                         session, _ = start()
                 finally:
                     self._done_evicting(pids, owner)
@@ -3166,15 +3185,16 @@ class Hub:
                 log.warning("[%s] a stream nobody watches any more is still stopping; its line stays busy", for_name)
         return True
 
-    def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None):
+    def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None, guard=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
         released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
         is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch another tune
         is already stopping or waiting for is that tune's line, so it is skipped. A watch on the line `skip`
         ((provider id, line id)) is left alone, and with `lines` (a set of such keys, or of watches) only a watch on one
-        of those, or one of them, is stopped: a bridged stream plays on its bridge line only, so a watch on another line
-        frees nothing for it."""
+        of those, or one of them, is stopped. A bridge rechecks capacity under the lock before claiming a watch."""
         with self._lock:
+            if guard and not guard():
+                return False
             watches = [s for key, holders in self._slots.items() if key[0] in provider_ids and key != skip
                        for s in holders if isinstance(s, WatchSession) and not s.claimed
                        and (lines is None or key in lines or s in lines)]
@@ -3243,12 +3263,14 @@ class Hub:
         with self._lock:
             self._drop_locked(hold, (hold.provider_id, hold.line_id))
 
-    def _evict_hold(self, provider_ids, for_name, owner, lines=None):
+    def _evict_hold(self, provider_ids, for_name, owner, lines=None, guard=None):
         """Stop one holder of a line of these providers (of `lines` only, as in _evict_watch). True when a line was
         freed."""
         with self._lock:
+            if guard and not guard():
+                return False
             holds = [h for key, holders in self._slots.items() if key[0] in provider_ids
-                     and (lines is None or key in lines) for h in holders if isinstance(h, LineHold)]
+                     for h in holders if isinstance(h, LineHold) and (lines is None or key in lines or h in lines)]
             if holds:
                 self._start_evicting_locked(provider_ids, owner)
         for hold in holds:

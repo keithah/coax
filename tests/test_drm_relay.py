@@ -1852,6 +1852,47 @@ class StatusTests(RelayCase):
                 build.assert_called_once()
             holder.stop.assert_called_once()
 
+    def cross_line_watch(self):
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = {"id": "other"}
+        watch = hubmod.WatchSession(hub, "w1", "tv", provider, line, {"stream_id": "10"}, "", "ip", "app")
+        watch.stop = mock.Mock(side_effect=lambda reason: hub._release(watch))
+        hub._sessions.append(watch)
+        hub._hold_locked(watch, ("fc1", "other"))
+        return provider, watch
+
+    def test_bridge_can_free_source_on_another_line(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.groups["10"] = self.groups["9"]
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub = self.app.hub
+        _, watch = self.cross_line_watch()
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        watch.stop.assert_not_called()
+        who, = hub._bridge_plans
+        with mock.patch.object(hub, "_stream_url", return_value=None) as build:
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+            build.assert_called_once()
+        watch.stop.assert_called_once_with("taken")
+
+    def test_bridge_rechecks_target_before_taking_provider_slot(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider, watch = self.cross_line_watch()
+        provider["max_streams"] = 1
+        ref = {"stream_id": "9"}
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (True, watch))
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        line["max_streams"] = 1
+        hub._hold_locked(object(), ("fc1", "bridge"))
+        provider["max_streams"] = 2
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (False, None))
+        watch.stop.assert_not_called()
+
     def test_bridge_decision_expires_when_device_starts_a_new_play(self):
         self.limit_one()
         self.bridge_fc()
