@@ -356,7 +356,9 @@ function viewerHtml({ c, d }) {
   const name = client ? `<a class="dvr-device-link" href="#/dvr?device=${encodeURIComponent(client)}" title="Viewing stats for ${esc(who)}"><b>${esc(who)}</b></a>` : `<b>${esc(who)}</b>`;
   const reason = d && !d.stoppable ? "Individual stop requires a local Channels app" : "";
   const label = channels ? `<span class="badge viewer-channels" title="${reason || "Channels DVR"}">Channels</span> ` : "";
-  const platform = (d?.platform || c.platform || "").replace(/\s*\d.*$/, "").replace(/^AndroidTV$/i, "Android TV");
+  const platform = (d?.platform || c.platform || "")
+    .replace(/^(tvOS|iOS|iPadOS|macOS|Android(?: ?TV)?|Fire OS|Windows|Tizen|webOS)\s+\d.*$/i, "$1")
+    .replace(/^AndroidTV$/i, "Android TV");
   const about = channels ? esc(platform || d?.device || c.device) : coaxDevice(c.app || c);
   const conn = c.connected ? fmtDuration(c.connected > 1e9 ? Date.now() / 1000 - c.connected : c.connected) : "";
   let stop = d ? dvrStopButton(d) : "";

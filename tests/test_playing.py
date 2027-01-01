@@ -236,6 +236,19 @@ class HistoryTests(unittest.TestCase):
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
 
+    def test_failed_retry_file_write_keeps_removal_in_memory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=30), str))
+            with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("busy")), \
+                    mock.patch("app.config.atomic_write", side_effect=OSError("read-only")), \
+                    self.assertLogs("coax.playing", "WARNING") as warnings:
+                plays.prune(["one"])
+            self.assertIn("Cannot save pending device removals", " ".join(warnings.output))
+            plays.prune()
+            self.assertEqual(plays.history(device, time.time(), 1), [])
+
     def test_deferred_write_cannot_restore_history_after_revocation(self):
         with tempfile.TemporaryDirectory() as folder:
             devices = auth.Devices(folder)

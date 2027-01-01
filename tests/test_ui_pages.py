@@ -237,6 +237,11 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
         self.assertIn(" – tvOS<", named)
         self.assertNotIn("tvOS 27", named)
+        model = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
+            live, watchers=[{"name": "Room 2", "platform": "AppleTV14,1"}, {"name": "TV", "platform": "AndroidTV 14 API/34"}])))
+        self.assertIn("AppleTV14,1", model)
+        self.assertIn(" – Android TV<", model)
+        self.assertNotIn("API/34", model)
         self.assertNotIn("10.9.9.9", named)
 
     def test_card_names_the_fastchannels_source_and_never_the_default_line(self):
