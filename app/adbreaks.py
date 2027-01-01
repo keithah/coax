@@ -53,6 +53,9 @@ def _joined(spans):
 def _playlist_cues(lines, skip_return=False, programs=None):
     """An undated or unmatched cue can be the only remaining evidence of a marked channel."""
     returns, non_ads = set(), set()
+    # A binary OUT may end with a plain IN. When both OUTs are present,
+    # the binary return leaves the plain OUT waiting for its own IN.
+    binary_program = False
     for line in lines:
         if not line.startswith("#"):
             continue
@@ -64,12 +67,12 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             # Ignore only the matching return. A stray IN still signals ads.
             skip_return = True
             continue
-        if tag == "#EXT-X-CUE-IN" and skip_return:
-            skip_return = False
+        if tag == "#EXT-X-CUE-IN" and (skip_return or binary_program):
+            skip_return = binary_program = False
             continue
         if tag == "#EXT-X-CUE-OUT-CONT":
             elapsed, length = admarks.cue_progress(value)
-            if skip_return and (length is None or length <= (elapsed or 0)):
+            if (skip_return or binary_program) and (length is None or length <= (elapsed or 0)):
                 continue
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
@@ -99,12 +102,12 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             out, _, length, ident, kind = cue
             # Splice inserts and segmentation descriptors have separate ID spaces.
             if not out:
-                skip_return = False
+                binary_program = False
                 returns.add((kind, ident))
             elif length is None or 0 < length <= admarks.LONGEST:
                 return True
             else:
-                skip_return = True
+                binary_program = True
                 if ident is not None:
                     non_ads.add((kind, ident))
     if programs is not None:
