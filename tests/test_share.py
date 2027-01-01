@@ -271,6 +271,32 @@ class JoinTests(SharedCase):
                 joined = h.bridge_view(ch["uuid"], who, "ip", "app")
                 self.assertEqual(joined.at, expected * len(tables() + picture(0)) + len(tables()))
 
+    def test_ready_join_rechecks_reserve_after_picture_scan(self):
+        from tests.test_adbreaks import picture, tables
+
+        ch = channel(1, [("fc", "9")])
+        h = self.hub([provider("fc", 3)], [ch])
+        session = mock.Mock(hub=h, channel_id=ch["id"], cur_key=("fc", "9"), closed=False,
+                            had_video=True, reserve_empty=False,
+                            hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
+        stream = session.share = share.Share(session)
+        tv = share.Viewer(session, ch, "tv", "app")
+        stream.add(tv)
+        stream._keep(tables() + picture(0))
+        marks = share.adbreaks.admarks.Marks
+        pictures = marks.pictures
+
+        def drain(reader, *args, **kwargs):
+            session.reserve_empty = True
+            return pictures(reader, *args, **kwargs)
+
+        with mock.patch.object(h, "_sessions", [session]), mock.patch.object(marks, "pictures", drain), \
+                mock.patch.object(stream, "place") as place:
+            self.assertIsNone(h._join((session, session.cur_key), ch, "ip", "app", arrival=True))
+            self.assertTrue(session.reserve_empty)
+            place.assert_not_called()
+            self.assertEqual(stream.viewers, [tv])
+
     @mock.patch("app.providers.fastchannels.bridged", return_value={"9": "https://bridge.example/9.m3u8"})
     def test_new_bridge_viewer_uses_buffered_video_and_peer_clock(self, _bridged):
         from tests.test_adbreaks import picture, tables

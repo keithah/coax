@@ -2997,15 +2997,31 @@ class Hub:
         session, key = playing
         viewer = share.Viewer(session, channel_cfg, client_ip, user_agent)
         viewer.joined = True
+
+        def eligible_locked():
+            return (session in self._sessions and session.cur_key == key and not viewer.dropped
+                    and self._takes(session, handoff=align is not None))
+
         with self._lock:
-            if (session not in self._sessions or session.cur_key != key or not self._takes(session, handoff=align is not None)
-                    or not session.share.add(viewer)):
+            if not eligible_locked() or not session.share.add(viewer):
                 return None
         if align is None and arrival and session.share.handoff(viewer, None, arrival=True, peer_only=True):
             align = viewer
         if align is None:
-            session.share.place(viewer)
-        elif not session.share.align(viewer, align):
+            # Both scans run outside the hub lock. A failed peer match permits ordinary
+            # placement only while the original stream still has its reserve.
+            accepted = True
+            if arrival:
+                with self._lock:
+                    accepted = eligible_locked()
+            if accepted:
+                session.share.place(viewer)
+        else:
+            accepted = session.share.align(viewer, align)
+        if accepted and (arrival or align is not None):
+            with self._lock:
+                accepted = eligible_locked()
+        if not accepted:
             viewer.close()
             return None
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
