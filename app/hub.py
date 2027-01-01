@@ -397,6 +397,7 @@ class Recovery:
         self.sequence = self.seconds = 0
         self.depleted_at = self.primed = None
         self.totals = dict.fromkeys(self.fields)
+        self.sampled_reserve = False
         self.confirmed = session.cur_key
         self.producer = self.playing = None
         self.last = self.since = self.gap = None
@@ -492,6 +493,7 @@ class Recovery:
                 if (self.current(proc, key) and self.clock == (proc, key, revision)
                         and self.playing == (proc, key) and self.since is not None
                         and self.since <= measured <= self.last + share.FRESH):
+                    self.sampled_reserve = True
                     self._minimum(value)
             return
         boundary = re.fullmatch(r"@(handoff|output) (\d{1,10})", line)
@@ -542,7 +544,8 @@ class Recovery:
                     or end <= start or queued <= 0 or self.empty
                     or (self.depleted_at is not None and self.depleted_at >= start)):
                 return
-            self._minimum(queued)
+            if not self.sampled_reserve:
+                self._minimum(queued)
             # Require a video sample on both sides. A delayed stderr reader
             # may already have the second sample available.
             if self.last >= end and self.last - self.since >= RETURN_SECONDS:
@@ -577,7 +580,10 @@ class Recovery:
                 self.pending = None
             elif value and (match[2] in ("refilled to ", "back to ") or "status:" in line):
                 self.empty = False
-            self._minimum(value)
+            # Older reports round seconds or omit client lead. Only a confirmed
+            # exhaustion can override the writer's more precise observations.
+            if not self.sampled_reserve or match[1] == "empty":
+                self._minimum(value)
 
 
 class Session:

@@ -140,7 +140,9 @@ class RecoveryTests(unittest.TestCase):
                     self.keep(t)
                 self.pump(engine, ["@reserve 0 1.500000 0.000", "@reserve 0 5.200000 7.500",
                                    "@reserve 0 6.500000 5.125", "@reserve 0 7.100000 9.000",
-                                   "@reserve 0 8.000000 nan", "@reserve 0 80.000000 0.000"])
+                                   "@reserve 0 8.000000 nan", "@reserve 0 80.000000 0.000",
+                                   "status: main stream, reserve 0s, client lead 6s",
+                                   "playlist stale 21s before new video arrived; reserve down to 5s"])
                 expected = dict(covered_stalls=0, covered_seconds=0.0, reserve_exhaustions=0,
                                 recoveries=0, failovers=0, minimum_reserve_seconds=5.125)
                 self.assertEqual(self.s.recovery.snapshot(), expected)
