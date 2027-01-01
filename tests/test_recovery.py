@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from app import hub, server
+from app import hub, server, share
 from app.engine.inputclock import HlsReserve, InputClock
 from tests.web_node import source
 
@@ -34,6 +34,23 @@ class RecoveryTests(unittest.TestCase):
     def keep(self, at, data=VIDEO):
         with mock.patch("app.share.time.monotonic", return_value=at):
             self.s.share._keep(data)
+
+    def test_video_pes_with_adaptation_and_shifted_chunk(self):
+        # Seven adaptation bytes carry the PCR flag and a six-byte clock.
+        packet = VIDEO[:3] + b"\x30\x07\x10" + bytes(6) + VIDEO[4:-8]
+        self.assertEqual(len(packet), 188)
+        self.assertTrue(share._video_start(packet, 0))
+        chunk = hub.NUL_PKT[53:] + packet
+        self.assertTrue(share._video_start(chunk, 53))
+        self.assertFalse(share._video_start(chunk, 52))
+        self.assertFalse(share._video_start(packet[3:], 3))
+
+    def test_video_pes_requires_payload_start(self):
+        embedded = VIDEO[:4] + b"\xff" + VIDEO[4:-1]
+        self.assertFalse(share._video_start(embedded, 0))
+        self.assertFalse(share._video_start(VIDEO.replace(b"\x41", b"\x01"), 0))
+        self.assertFalse(share._video_start(VIDEO[:3] + b"\x20\x00" + VIDEO[4:-1], 0))
+        self.assertTrue(share._video_start(embedded + VIDEO, 0))
 
     def test_output(self):
         self.keep(0, VIDEO.replace(b"\xe0", b"\xc0"))
