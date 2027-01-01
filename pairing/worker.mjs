@@ -119,7 +119,7 @@ export default {
     // Keep the /64 limit and cap allocations across rotating subnets too.
     if ((u.pathname === "/start" || u.pathname === "/register") && ip?.includes(":")) {
       const prefix = u.pathname + ":" + clientNetwork(ip, 48);
-      if (!(await limiter.limit({key: prefix})).success) return reply({}, 429);
+      if (!(await env.PREFIX_LIMIT.limit({key: prefix})).success) return reply({}, 429);
     }
     const b = await req.json().catch(() => null);
     return b && typeof b === "object" ? api(u.pathname, b, env.DB, ip) : invalid();

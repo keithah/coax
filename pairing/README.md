@@ -102,8 +102,10 @@ the handle limit for their remaining lifetime of at most one minute.
 
 At each Cloudflare location, /start and /register each allow ten requests
 per minute per IPv4 address or IPv6 /64. Each endpoint also limits the
-entire IPv6 /48 to ten per minute so changing subnets gives no extra
-allocations at that location. Requests over either limit receive HTTP 429.
+entire IPv6 /48 to 60 per minute. One busy /64 can use only ten of those
+requests. Deploy the separate PREFIX_LIMIT binding (namespace 1026)
+alongside LIMIT (1024) and POLL_LIMIT (1025) as shown in wrangler.toml.
+Requests over either limit receive HTTP 429.
 
 D1 checks two rolling limits before consuming a code. Each registered
 handle gets five attempts per minute across networks and renewals. Each

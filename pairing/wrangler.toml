@@ -19,3 +19,8 @@ type = "ratelimit"
 name = "POLL_LIMIT"
 namespace_id = "1025"
 simple = { limit = 120, period = 60 }
+[[unsafe.bindings]]
+type = "ratelimit"
+name = "PREFIX_LIMIT"
+namespace_id = "1026"
+simple = { limit = 60, period = 60 }

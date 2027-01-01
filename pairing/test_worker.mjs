@@ -74,17 +74,22 @@ test("reject invalid requests before rate accounting and separate poll limits", 
 
 test("starts and registrations each share an edge limit across IPv6 subnets", async () => {
   const counts = new Map();
-  const env = {LIMIT: {limit({key}) {
+  const budget = max => ({limit({key}) {
     const n = (counts.get(key) ?? 0) + 1;
     counts.set(key, n);
-    return {success: n <= 10};
-  }}};
+    return {success: n <= max};
+  }});
+  const env = {LIMIT: budget(10), PREFIX_LIMIT: budget(60)};
   for (const path of ["/start", "/register"]) {
     // Empty bodies reach validation (400) only when the edge admits them.
     const status = async ip => (await post(path, {}, env, ip)).status;
     for (let i = 0; i < 10; i++) {
-      assert.equal(await status(`2001:db8:0:${i}::1`), 400);
+      assert.equal(await status("2001:db8::1"), 400);
       assert.equal(await status("192.0.2.1"), 400);
+    }
+    assert.equal(await status("2001:db8::2"), 429);
+    for (let i = 1; i <= 50; i++) {
+      assert.equal(await status(`2001:db8:0:${i}::1`), 400);
     }
     assert.equal(counts.get(path + ":2001:db8:0:1::/64"), 1);
     assert.equal(await status("2001:0db8:0:a::1"), 429);
