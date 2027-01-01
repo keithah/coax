@@ -3212,10 +3212,10 @@ Some guest networks prevent devices from finding each other.
   **Link a TV**, choose **Remember this server for Away from home** and
   confirm the address. This replaces the previous server in that browser.
 
-Automatic access at your home address skips account sign-in. To approve a
-six-digit code or remember a server there, first turn on **Settings > Access >
-Require sign-in at home** and sign in. You can also use the public HTTPS
-address without changing home access.
+If you're already signed in, you can approve a six-digit code at home.
+Only an admin can remember a server. If automatic access at home skips
+sign-in, open the public HTTPS address to sign in. You can leave
+**Require sign-in at home** off.
 
 **If pairing stalls**
 
@@ -3233,8 +3233,8 @@ While enabled, coax registers its server ID and remote address with the
 remembers a private lookup link. Anyone with that link can look up the address.
 Passwords, device tokens and video stay out of the pairing service.
 
-If registration lapses, the TV can keep waiting for the same address to
-register again while the approval is valid. Changing or removing the address
+If registration lapses or the tunnel restarts, the approval stays pending
+until the same address registers again or the approval expires. Changing or removing the address
 cancels uncollected approvals. Get a new code to approve a new address.
 Turning discovery off also cancels uncollected approvals and requests removal.
 If removal fails, coax retries. The registration expires within five minutes
