@@ -538,6 +538,18 @@ class App:
             # A provider refresh still revisits every affected held choice.
             ids = {cid for cid, _, _ in requested}
             pending = {cid: pending[cid] for cid in ids if cid in pending}
+            # Review against the submitted main and guide before inserting backups.
+            # Keep the stored snapshot intact for the concurrent edit check.
+            for cid, guide, streams, _add in changes:
+                key = str(cid)
+                if key not in pending or key not in channels:
+                    continue
+                channel = channels[key] = channels[key].copy()
+                if streams is not None:
+                    channel["streams"] = streams
+                if guide is not None:
+                    channel["guide"] = channel["guide"] | guide
+                    configmod.one_guide(channel["guide"])
         pending = copy.deepcopy(pending)
         entries = {}
         stamps = {}

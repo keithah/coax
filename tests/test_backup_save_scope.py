@@ -3,7 +3,7 @@
 from unittest.mock import patch
 
 from app import backups
-from tests.test_server_api import ApiTestCase
+from tests.test_server_api import ApiTestCase, CATALOG
 
 
 class BackupSaveScope(ApiTestCase):
@@ -33,6 +33,29 @@ class BackupSaveScope(ApiTestCase):
             review.reset_mock()
             self.app.recheck_backups(refreshed="p1")
             self.assertCountEqual([call.args[2] for call in review.call_args_list], ["1", "2", "3"])
+
+    def test_replace_missing_main_and_add_backup(self):
+        self.store.update(lambda cfg: cfg["channels"][0]["streams"][0].update(stream_id="gone"))
+        replacement = {"provider": "p1", "stream_id": "2"}
+        change = dict(self.add, streams=[replacement], guide={"station_id": "12345"})
+        with patch.object(backups, "review_reason", wraps=backups.review_reason) as reason:
+            status, _, _ = self.request("POST", "/api/channels/apply", {"rev": 1, "channels": [change]})
+        self.assertEqual(status, 200)
+        self.assertEqual(reason.call_args.args[0]["guide"]["station_id"], "12345")
+        self.assertEqual(self.store.get()["channels"][0]["streams"], [replacement, self.ref])
+
+    def test_replacement_main_conflicts_with_backup(self):
+        one, two, three = CATALOG["streams"]
+        self.stubs["app.providers.catalog"].next_catalog = dict(
+            CATALOG, streams=[one, dict(two, feed={"language": "en"}), dict(three, feed={"language": "es"})])
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        before = self.store.get()["channels"][0].copy()
+        change = dict(self.add, streams=[{"provider": "p1", "stream_id": "2"}], guide={"station_id": "12345"})
+        status, _, _ = self.request("POST", "/api/channels/apply", {"rev": 1, "channels": [change]})
+        self.assertEqual(status, 409)
+        self.assertEqual(self.store.get()["channels"][0], before)
+        held = self.request("GET", "/api/suggestions")[1]["pending"]["1"]["backups"][1]
+        self.assertEqual((held["reason"], held["checked"]), ("Different language", False))
 
     def apply_after(self, edit, **fields):
         review = self.app.recheck_backups
