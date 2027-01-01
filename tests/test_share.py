@@ -76,6 +76,36 @@ class ConcurrentJoinTests(unittest.TestCase):
                 if accepted:
                     self.assertIsNotNone(stream.bridge_time(viewer=xr))
 
+    def test_arrival_needs_fresh_video_at_selection_and_alignment(self):
+        from tests.test_adbreaks import picture, tables
+
+        for complete in (False, True):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            xr = share.Viewer(stream.session, {}, "xr", "app")
+            with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream._keep(tables() + b"".join(picture(i) for i in range(5)))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                if complete:
+                    stream._keep(picture(5)[:30])
+                now.return_value += share.FRESH + .1
+                if complete:
+                    stream._keep(picture(5)[30:])
+                stream._keep(tables())
+                self.assertEqual(stream.handoff(("tv",), None, arrival=True), complete)
+                self.assertEqual(stream.align(xr, ("xr",)), complete)
+
+    def test_arrival_tail_burst_can_age_out_pinned_picture_across_wrap(self):
+        from tests.test_adbreaks import picture, tables
+
+        for extra in (0, 1):
+            start = int(share.quality.WR) - 6
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            xr = share.Viewer(stream.session, {}, "xr", "app")
+            stream._keep(tables() + b"".join(picture(start + i) for i in range(5)))
+            self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+            stream._keep(b"".join(picture(start + i) for i in range(5, int(share.HISTORY) + extra + 1)))
+            self.assertEqual(stream.align(xr, ("xr",)), extra == 0)
+
     def test_arrival_clock_rejects_a_reset_or_expired_video_after_alignment(self):
         from tests.test_adbreaks import picture, tables
 
@@ -100,8 +130,10 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
                 stream.add(tv)
                 stream.bridge_time(viewer=tv, pictures=True, frames=(start + 2, dict.fromkeys(range(5), 0)))
-                for age, expected in ((0, 2), (.9, 2), (1.1, 3), (3.1, 6)):
+                for age, expected in ((0, 2), (.9, 2), (1.1, 3), (3.1, 7)):
                     now.return_value = 10 + age
+                    if age > share.FRESH:
+                        stream._keep(picture(start + 11))
                     self.assertTrue(stream.handoff(("xr",), None, arrival=True))
                     self.assertEqual(stream._handoffs[("xr",)][1], len(tables()) + expected * len(picture(0)))
 

@@ -152,6 +152,11 @@ class Share:
         with self.cond:
             viewer.at = base + at
 
+    def _fresh_video(self, packet, now):
+        # A split picture packet becomes available when its final byte arrives.
+        return any(base <= packet + 187 < base + len(chunk) and now - stamp <= FRESH
+                   for base, stamp, chunk in reversed(self.chunks))
+
     def handoff(self, who, left, *, arrival=False, peer_only=False):
         """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
@@ -184,6 +189,7 @@ class Share:
                     timed = False
                     untimed.clear()
                 latest_pts = pts
+                latest_packet = base + first + i
                 access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
                 if arrival:
                     # A new tune has no direct picture to match. Measure video depth
@@ -280,9 +286,11 @@ class Share:
             if at is None or at < self.chunks[0][0] or (self._marked and left is None and not arrival):
                 return False
             now = time.monotonic()
+            if arrival and not self._fresh_video(latest_packet, now):
+                return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
-            scan = (scanner, base + first + len(whole), latest_pts) if buffered else None
+            scan = (scanner, base + first + len(whole), latest_pts, latest_packet) if buffered else None
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
@@ -294,7 +302,7 @@ class Share:
             return False
         expires, at, tables, feed, buffered, start, scan = plan
         if scan:
-            scanner, offset, previous = scan
+            scanner, offset, previous, latest_packet = scan
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
         while True:
@@ -304,6 +312,11 @@ class Share:
                         or self.session.reserve_empty and not buffered):
                     return False
                 if not scan or self.end - offset < 188:
+                    if start is not None:
+                        marks = adbreaks.admarks
+                        depth = marks.elapsed(previous, round(start * marks.TICKS))
+                        if not 2 <= depth <= HISTORY or not self._fresh_video(latest_packet, time.monotonic()):
+                            return False
                     viewer.at, viewer.tables = at, tables
                     self.start_join_clock(viewer, project=True, start=start)
                     return True
@@ -315,10 +328,11 @@ class Share:
                 end = self.end - self.end % 188
             data = b"".join(reversed(tail))[offset - base:end - base]
             run = scanner.video_run
-            for _, _, _, pts, _, _ in scanner.pictures(data, outgoing=True):
+            for i, _, _, pts, _, _ in scanner.pictures(data, outgoing=True):
                 if _gap(pts, previous):
                     return False
                 previous = pts
+                latest_packet = offset + i
             if run != scanner.video_run:
                 return False
             offset = end
