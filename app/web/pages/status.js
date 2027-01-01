@@ -116,9 +116,6 @@ async function poll() {
   ].join("");
   shown = { sessions, direct, lines };
   drawSessions(sessions, direct, lines);
-  for (const details of root.querySelectorAll("#sessions details.recovery[open]")) {
-    if (!details.querySelector("section")?.request) loadRecovery.call(details);
-  }
   drawLines(lines);
   drawRefresh(s.refresh || {});
   } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
@@ -199,13 +196,17 @@ function drawSessions(sessions, direct = [], lines = []) {
       card.dataset.key = key;
       el.appendChild(card);
     }
+    const previous = card.querySelector("details.recovery");
+    if (previous?.open) {
+      const list = previous.querySelector("section");
+      if (list && !list.request && list.refreshAt <= Date.now()) loadRecovery.call(previous);
+    }
     if (card._html === inner || (fdrag && fdrag.card === card)) continue;
     const det = card.querySelector("details.events");
     if (det) openEvents.set(key, det.open);
     const ol = card.querySelector("details.events ol");
     const top = ol ? ol.scrollTop : 0;
     const focused = focusOf(card);
-    const previous = card.querySelector("details.recovery");
     const pic = card.querySelector(".dvr-art img");
     card.innerHTML = inner;
     card._html = inner;
@@ -413,7 +414,10 @@ async function loadRecovery() {
   } catch {
     if (current()) list.textContent = "Could not load channel history.";
   } finally {
-    if (list.request === request) list.request = null;
+    if (list.request === request) {
+      list.request = null;
+      list.refreshAt = Date.now() + 60_000;  // Live totals update every poll. Saved sessions change less often.
+    }
   }
 }
 function tcBadge(x) {

@@ -110,23 +110,26 @@ class StatusRecoveryTests(unittest.TestCase):
             browser = pw.chromium.launch(executable_path=os.environ["COAX_TEST_CHROME"])
             for width, theme in ((320, "dark"), (1200, "light")):
                 page = browser.new_page(viewport={"width": width, "height": 720})
-                page.set_content(f'<main data-theme="{theme}"><div id="kpis"></div><div id="sessions"></div></main>')
+                page.set_content(f'<main data-theme="{theme}"><div id="kpis"></div><div id="sessions"></div><div id="lines"></div></main>')
                 page.add_style_tag(content=source("../app.css"))
                 page.add_script_tag(content=ui_esc() + """
                     const root = document.body, $ = s => document.querySelector(s);
                     const dvrPlays = [], fdrag = null, requests = [];
                     const history = new Map(), lastBytes = new Map();
                     let pollBusy = false, pollGen = 1, failed, shown;
-                    const pollDvr = () => {}, drawLines = pollDvr, drawRefresh = pollDvr;
+                    const pollDvr = () => {}, drawRefresh = pollDvr;
+                    let now = 1000; Date.now = () => now;
                     const fmtInt = String, fmtRate = String, fmtDuration = String, icon = String;
                     const cardInner = recoveryHtml, SPARK_N = 40, viewerRows = () => [];
                     const totals = {covered_stalls:0, covered_seconds:0, minimum_reserve_seconds:0,
                                     reserve_exhaustions:0, failovers:0, recoveries:0};
-                    const api = {status: () => ({sessions:[{channel_id:7, recovery:totals}]}),
+                    const lines = [{provider:"FC", line:"Bridge", bridge_activity:{clients:{Plex:1}}}];
+                    const api = {status: () => ({lines, sessions:[{channel_id:7, recovery:totals}]}),
                         recovery: () => new Promise(ok => requests.push(ok))};
                     function answer(i) { requests[i]([{t:1, complete:true, recovery:totals}]); }
                 """ + js[js.index("async function poll()"):js.index("function drmCardInner")]
-                    + js[js.index("function recoveryText"):js.index("function tcBadge")])
+                    + js[js.index("function recoveryText"):js.index("function tcBadge")]
+                    + js[js.index("function bridgeActivity"):js.index("function drawRefresh")])
                 page.evaluate("poll()")
                 summary = page.locator("summary")
                 summary.press("Enter")
@@ -137,7 +140,13 @@ class StatusRecoveryTests(unittest.TestCase):
                     for text in ("0 stalls covered", "0 s covered", "Lowest observed reserve 0 s",
                                  "0 reserve exhaustions", "0 failovers", "0 recoveries"):
                         self.assertIn(text, area.inner_text())
-                page.evaluate("poll()")  # History changes even when the card does not.
+                page.evaluate("totals.failovers = 1; lines[0].bridge_activity.clients.Plex = 2; poll()")
+                self.assertIn("1 failover", live.inner_text())
+                self.assertIn("0 failovers", saved.inner_text())
+                self.assertIn("2 direct", page.locator("#lines").inner_text())
+                self.assertEqual(page.evaluate("requests.length"), 1)
+                page.evaluate("now += 60000; poll()")  # Refresh even when the card does not change.
+                page.evaluate("poll()")  # A pending read must not start another.
                 self.assertEqual(page.evaluate("requests.length"), 2)
                 self.assertIn("Complete", saved.inner_text())
                 summary.press("Enter")

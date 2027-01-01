@@ -11,8 +11,10 @@ Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hu
 ### Continuity at the tuner
 
 Run the fast packet, clock and shared reader tests on the host. Run the HTTP checks with Jellyfin FFmpeg
-8.1.3 and ffprobe in the coax image. The default image run covers a short pause and four compatible manual
-switches. Each input runs with a backup starting at the fault and again with the full 30-second window. The extended run adds two successive outages per input, a recording and automatic
+8.1.3 and ffprobe in the coax image. The default image run covers a short pause and five compatible manual
+switches. Each input runs with a backup starting at the fault and again with the full 30-second window.
+The fifth switch holds both HLS playlists at the same live edge until the backup first responds.
+The extended run adds two successive outages per input, a recording and automatic
 failover with software transcoding. Allow several minutes for real reserve depletion and recovery.
 A skipped case leaves that check open. Run from the repository root as a non-root user.
 
@@ -87,10 +89,13 @@ out=$(mktemp -d)
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
   -e COAX_TEST_OUTPUT=/evidence --entrypoint python3 \
   ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
-  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_full_window_hls tests.test_playback_continuity.Tuner.test_switch_full_window_ts
+  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_full_window_hls tests.test_playback_continuity.Tuner.test_switch_full_window_ts \
+  tests.test_playback_continuity.Tuner.test_switch_held_window_hls
 ```
 
-Check that both cases run without skipping and decode both sources on one response per tune.
+Check that all three cases run without skipping and decode both sources on one response per tune.
+When both HLS playlists pause, the newest segment has already played in part. The backup
+must not replay the frames already shown.
 With the full window still available, the decoded frame counter must never go backwards or
 lose runs outside the injected gap. The primary must never reappear after backup video begins.
 Check the same 2,944-sample pulse tolerance and confirm final disconnect releases the slot.
@@ -99,28 +104,6 @@ Manual switches must leave the failover count at zero even after sustained backu
 The feeds share a program clock so the counter can detect replay. Independent providers can
 deliver the same program at different delays and use unrelated timestamps. These tests cannot
 guarantee a frame-accurate handoff between such feeds.
-
-### Failure screen benchmark
-
-Before changing how coax renders failure messages, run this smoke check from the repository root
-on Linux. It uses synthetic names and reasons alongside a healthy stream.
-
-```sh
-IMAGE_ID=$(docker image inspect ghcr.io/keithah/coax:latest --format '{{.Id}}')
-docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint python3 "$IMAGE_ID" \
-  scripts/benchmark-screens.py --trials 1 --format h264-aac --failures 1 > smoke.json
-```
-
-**Smoke only.** One cold and warm pair on an x86_64 Core i5-11320H with Jellyfin FFmpeg 8.1.3
-(image cb6821fb31c2) took 93.0 ms and 59.3 ms respectively to the first decodable message.
-CPU time was 1.32 s and 1.30 s over the ten-second runs. Neither had a healthy stream gap over 100 ms.
-
-Keep on-demand rendering pending comparative data. One pair cannot establish a p95 improvement.
-For a comparison, run the current code and the proposed change on the same quiet host with the
-same image ID. Replace all script arguments with `--trials 30` and save separate JSON files.
-This covers one and three failures for H.264/AAC, H.264/AC-3 and HD HEVC/AAC.
-Compare cold and warm results separately for median and p95 delay, CPU time, peak memory,
-temporary storage and healthy stream gaps. Include any preparation costs.
 
 ## DVR sync and XMLTV
 

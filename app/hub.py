@@ -28,7 +28,8 @@ gives up while the DVR is connected:
 Owning the whole pipeline also lets the hub share what one engine learned: streams that
 failed recently are tried last (tune order and backup order), a failover onto another
 provider's line holds that line's slot, a just-released line is used last, and each
-channel's 10-minute engine status lines are kept in cache/history/<channel id>.jsonl.
+channel's periodic engine status lines are kept in cache/history/<channel id>.jsonl.
+Periodic and final recovery totals stay with the channel that started the session.
 """
 
 import collections
@@ -2715,7 +2716,7 @@ class Hub:
                 log.warning("Could not schedule final stream history")
 
     def _history(self, session, line):
-        """Order periodic and final rows for one session. Only log and close workers write."""
+        """Order periodic and final rows for one session. Log and final history workers write."""
         with session.history_lock:
             if line is None or not session.closed:
                 self._append_history(session, line)
