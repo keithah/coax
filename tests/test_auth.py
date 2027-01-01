@@ -32,7 +32,11 @@ class StoreTests(unittest.TestCase):
                                    ("Coax/1 CFNetwork/12 Darwin/24", "tv", "tvOS"),
                                    ("Mozilla/5.0 (Tizen 8.0)", "tv", "Samsung"),
                                    ("Mozilla/5.0 (Web0S)", "tv", "LG"),
-                                   ("Mozilla/5.0 Chrome/133", "tv", "Web TV"), ("", "app", "")):
+                                   ("Mozilla/5.0 Chrome/133", "tv", "Web TV"),
+                                   ("Mozilla/5.0 Android 11 AFTMM", "tv", "Fire TV"),
+                                   ("Mozilla/5.0 Android 13", "app", "Android"),
+                                   ("Mozilla/5.0 Windows NT", "app", "Windows"),
+                                   ("Craft/1", "tv", ""), ("", "app", "")):
             self.assertEqual(auth.device_platform(agent, kind), label)
 
     def setUp(self):
@@ -120,6 +124,21 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(sessions.user_for(token), "Keith")   # as it is on disk
             end(sessions, token)
             self.assertIsNone(auth.Sessions(self.dir).user_for(token))
+
+    def test_platform_hint_is_stable_until_an_explicit_report(self):
+        devices = auth.Devices(self.dir)
+        _, token = devices.create("Keith", "Phone", "app", "viewer")
+        with mock.patch.object(auth, "_save", wraps=auth._save) as save:
+            devices.lookup(token, "okhttp/5")
+            devices.lookup(token, "Mozilla/5.0")
+            devices.lookup(token, "CFNetwork/12", "unknown")
+            self.assertEqual(save.call_count, 1)
+            self.assertEqual(auth.Devices(self.dir).list()[0]["platform"], "Android")
+            devices.lookup(token, reported="iOS")
+            devices.lookup(token, "okhttp/5")
+            devices.lookup(token, reported="iOS")
+            self.assertEqual(save.call_count, 2)
+            self.assertEqual(auth.Devices(self.dir).list()[0]["platform"], "iOS")
 
     def test_a_last_used_time_that_could_not_be_saved_fails_no_request(self):
         sessions, devices = auth.Sessions(self.dir), auth.Devices(self.dir)

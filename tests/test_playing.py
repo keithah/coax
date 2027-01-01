@@ -1,5 +1,6 @@
 """What coax's apps report as playing (POST /client/v1/playing), and how Status shows it."""
 import os
+import sqlite3
 import tempfile
 import time
 import types
@@ -26,6 +27,12 @@ class ReportTests(RelayCase):
 
     def send(self, body, token=True):
         return self.ask("POST", "/playing", self.token if token is True else token, body)
+
+    def test_unreadable_history_returns_a_service_error(self):
+        ident = self.login(device_name="TV")[1]["device_id"]
+        with open(self.app.playing.history_path, "wb") as db:
+            db.write(b"damaged history database")
+        self.assertEqual(self.request("GET", "/api/dvr/history?coax=" + ident)[0], 503)
 
     def test_apple_platform_survives_generic_player_requests(self):
         for platform in ("iOS", "iPadOS", "tvOS", "macOS"):
@@ -166,6 +173,33 @@ class ReportTests(RelayCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_daily_retention_and_revoked_devices(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            now = time.time()
+            with sqlite3.connect(plays.history_path) as db:
+                plays._setup(db)
+                db.executemany("INSERT INTO plays(device, play, seen) VALUES (?, ?, ?)",
+                               [("one", "old", now - 366 * 86400), ("one", "new", now), ("gone", "new", now)])
+            plays.prune(types.SimpleNamespace(list=lambda: [{"id": "one"}]))
+            with sqlite3.connect(plays.history_path) as db:
+                self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
+
+    def test_short_tunes_and_multiple_titles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            args = ("Sam", device, "127.0.0.1", ("channel", "3"))
+            plays.note(*args, "News", playing.read(report("e", play="shortplay", elapsed=5), str))
+            plays.note(*args, "News", playing.read(report(), str))
+            for title in ("Morning", "Noon"):
+                plays.set_program(*args[:3], PLAY, args[3], {"title": title, "end": 100})
+                plays.note(*args, "News", playing.read(report(elapsed=20), str))
+            plays.note(*args, "News", playing.read(report("e", elapsed=30), str))
+            row, = plays.history(device, time.time(), 1)
+            self.assertFalse(row["title"])
+            self.assertEqual(row["watched_s"], 30)
+
     def test_clock_adjustment_does_not_inflate_a_continuous_play(self):
         device = {"id": "one", "name": "TV"}
         with tempfile.TemporaryDirectory() as folder:
@@ -198,7 +232,7 @@ class HistoryTests(unittest.TestCase):
                 plays = playing.Plays(path)
                 with mock.patch.object(time, "time", return_value=now), mock.patch.object(time, "monotonic", return_value=5):
                     plays.note("Sam", device, "127.0.0.1", ("channel", "3"), "News", playing.read(report(state, **fields), str))
-                return plays.history(device, now + playing.PLAY_FOR, 1)[0]
+                return next(iter(plays.history(device, now + playing.PLAY_FOR, 1)), None)
 
             send(5000, "p")
             resumed = send(5060, "p")
@@ -207,6 +241,7 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual((corrected["started"], corrected["watched_s"]), (1260, 3840))
             ended = send(5110, "e")
             self.assertEqual((ended["started"], ended["watched_s"]), (1260, 3850))
+            self.assertEqual(send(9100, "p")["watched_s"], 3850 + playing.PLAY_FOR)
 
 
 class ReadTests(unittest.TestCase):

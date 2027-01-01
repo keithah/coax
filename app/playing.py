@@ -1,11 +1,12 @@
 """What coax's own apps say they are playing (POST /client/v1/playing), for the Status page: a protected channel's video
 never passes through coax, so only the player knows that it still plays, how far it is and how well.
 
-Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Kept in memory only.
+Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Diagnostics stay in memory. Registered devices keep session totals and titles on disk for up to a year.
 """
 from contextlib import closing
 import ipaddress
 import logging
+import os
 import sqlite3
 import re
 import threading
@@ -48,6 +49,10 @@ def read(body, text):
     return {"play": play, "kind": kind, "stream": stream, "state": STATES[sta],
             **{k: v for k, v in found.items() if v is not None},
             "quality": {k: v for k, v in quality.items() if v is not None}}
+
+
+class HistoryUnavailable(Exception):
+    pass
 
 
 class Plays:
@@ -94,7 +99,7 @@ class Plays:
     def _setup(db):
         db.execute("""CREATE TABLE IF NOT EXISTS plays (
             device TEXT, play TEXT, started REAL, seen REAL, finished INTEGER,
-            kind TEXT, channel_name TEXT, title TEXT, watched_s INTEGER,
+            kind TEXT, channel_name TEXT, title TEXT, watched_s REAL, anchor REAL,
             PRIMARY KEY(device, play))""")
         db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
 
@@ -113,27 +118,42 @@ class Plays:
                 with self._lock:
                     if self._plays.get(key) is not row:
                         return
-                db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen,
+                db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
                     started=CASE WHEN ? THEN excluded.started ELSE plays.started END,
                     finished=excluded.finished,
                     watched_s=CASE WHEN ? THEN excluded.watched_s
-                                   ELSE max(plays.watched_s, round(? - plays.started)) END,
-                    title=coalesce(excluded.title, plays.title)""",
+                                   ELSE plays.watched_s + min(?, max(0, excluded.anchor - plays.anchor)) END,
+                    title=CASE WHEN excluded.title != plays.title THEN ''
+                               ELSE coalesce(excluded.title, plays.title) END""",
                     (row["device_id"], row["play"], row["wall_seen"] - duration, now, row["state"] == "ended",
-                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), round(duration),
-                     corrected, corrected, row["wall_seen"]))
+                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), duration,
+                     row["wall_seen"], corrected, corrected, PLAY_FOR))
         except sqlite3.Error as exc:
             logging.getLogger("coax.playing").warning("Cannot save device history: %s", exc)
 
-    def history(self, device, now, days):
-        with closing(sqlite3.connect(self.history_path)) as db:
+    def prune(self, devices):
+        if not self.history_path or not os.path.exists(self.history_path):
+            return
+        with closing(sqlite3.connect(self.history_path)) as db, db:
             self._setup(db)
-            db.row_factory = sqlite3.Row
-            return [dict(r, client=device["name"]) for r in db.execute(
-                """SELECT started, kind, channel_name, title, watched_s FROM plays
-                   WHERE device=? AND started>=? AND (finished OR seen<=?)""",
-                (device["id"], now - days * 86400, now - PLAY_FOR))]
+            db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
+            active = {d["id"] for d in devices.list()}
+            stale = [row for row in db.execute("SELECT DISTINCT device FROM plays") if row[0] not in active]
+            db.executemany("DELETE FROM plays WHERE device=?", stale)
+
+    def history(self, device, now, days):
+        if not os.path.exists(self.history_path):
+            return []
+        try:
+            with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db:
+                db.row_factory = sqlite3.Row
+                return [dict(r, client=device["name"]) for r in db.execute(
+                    """SELECT started, kind, channel_name, title, cast(round(watched_s) as integer) AS watched_s FROM plays
+                       WHERE device=? AND started>=? AND watched_s>=10 AND (finished OR seen<=?)""",
+                    (device["id"], now - days * 86400, now - PLAY_FOR))]
+        except sqlite3.Error as exc:
+            raise HistoryUnavailable from exc
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""

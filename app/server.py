@@ -4277,7 +4277,9 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
         # The DVR's one response can carry many viewers and recordings. Its app controls each viewer.
-        individual = self.device or self.account or not lazy("app.hdhr")._from_dvr(self.app.store.get(), self.client_address[0])
+        # An unsigned tune may be the DVR even at another address (Docker or a second interface).
+        cfg = self.app.store.get()
+        individual = self.device or self.account or not (cfg.get("channels_dvr") or {}).get("url")
         self._drm_ended()   # the device's protected play is over: its place can be this tune's
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
         session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
@@ -6802,7 +6804,10 @@ class Handler(BaseHTTPRequestHandler):
         if not account:
             raise not_found("This device is no longer registered.")
         now, days = time.time(), max(1, min(days, 365))
-        rows = self.app.playing.history(device, now, days)
+        try:
+            rows = self.app.playing.history(device, now, days)
+        except playing.HistoryUnavailable as exc:
+            raise ApiError(503, "Device history is unavailable.") from exc
         page = lazy("app.dvrmon").history_page(rows, now, days, "", self.query.get("q") or "", offset, limit, shown)
         page["coax"] = dict(name=device["name"], user="home-user" if account.get("default") else account["name"],
                             platform=device.get("platform") or device["kind"], used=device["used"],

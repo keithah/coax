@@ -131,6 +131,16 @@ class ParseTests(unittest.TestCase):
 
 
 class PollTests(Base):
+    def test_rename_during_a_client_read_wins(self):
+        stale = [{"id": "a", "hostname": "TV", "alias": "Before"}]
+        self.mon._cache["clients"] = (0, stale)
+        def read(method, path):
+            self.mon.renamed("a", "After")
+            return stale
+        self.mon.dvr = read
+        self.assertEqual(self.mon._read("clients", 1)[0]["alias"], "After")
+        self.assertEqual(self.mon._cached("clients")[0]["alias"], "After")
+
     def test_snapshot_while_watched(self):
         self.mon.touch()
         self.mon.poll()

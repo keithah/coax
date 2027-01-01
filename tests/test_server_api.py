@@ -1395,10 +1395,11 @@ class InternalAndStream(ApiTestCase):
         self._wait(lambda: len(self.hub.closed) == 1)
 
     def test_home_stream_has_a_unique_stop_id_but_the_dvr_transport_has_none(self):
-        with unittest.mock.patch("app.hdhr._from_dvr", side_effect=[False, False, True]):
-            for i in range(3):
-                self.assertEqual(self.request("GET", "/stream/%s.ts" % self.channel["uuid"])[0], 200)
-                self._wait(lambda: len(self.hub.closed) == i + 1)
+        for i in range(3):
+            if i == 2:
+                self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://192.0.2.12:8089"))
+            self.assertEqual(self.request("GET", "/stream/%s.ts" % self.channel["uuid"])[0], 200)
+            self._wait(lambda: len(self.hub.closed) == i + 1)
         a, b, dvr = self.hub.closed
         self.assertEqual(a.viewer_user, "home-user")
         self.assertNotEqual(a.viewer_id, b.viewer_id)

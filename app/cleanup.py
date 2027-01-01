@@ -188,11 +188,13 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, prune_recordings=None):
     return removed
 
 
-def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None):
+def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None, prune_history=None):
     def loop():
         while not _STOP.is_set():
             try:
                 n = run(store.get(), data_dir, prune_recordings=prune_recordings)
+                if prune_history is not None:
+                    prune_history()
                 if n:
                     log.info("cleanup: removed %d old file%s", n, "" if n == 1 else "s")
             except Exception:  # noqa: BLE001 - cleanup never takes coax down
