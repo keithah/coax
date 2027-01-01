@@ -5525,6 +5525,44 @@ const api = {applyChannels: async items => {
                                 "Failed: Channel 2 (Invalid guide.). Remaining: Channel 3, Channel 4."],
                                "reload", "draft"])
 
+    def test_offline_restore_waits_for_unchecked_server_copy(self):
+        setup = (plain(read("autosave.js")) + grab("const jsonOf") + grab("const pendingJson")
+                 + grab("const draftKey") + grab("const refKey") + grab("saveDraft")
+                 + grab("loadDraft") + grab("offerUnsaved") + """
+const ref = {provider:"p", stream_id:"1"};
+const original = JSON.stringify({entries:[{id:1, add_streams:[ref]}]});
+let stored = original, draft = newDraft(), S = {channelsLoaded:true};
+const localStorage = {getItem:()=>stored, setItem:(_,v)=>stored=v, removeItem:()=>stored=null};
+const confirmDialog = async () => true, toast = () => {}, toastError = () => {}, setTimeout = () => {};
+const reload = async () => true, settleHeld = () => {}, chById = id => ({id});
+const showReview = () => {}, renderFrame = () => saveDraft(), watchAutoMatch = () => {};
+let finish;
+const writes = [];
+const api = {
+  applyChannels: async () => { throw {status:409}; },
+  suggestions: async () => ({rev:3, pending:{1:{backups:[{...ref, checked:true}]}}}),
+  saveSuggestions: ({rev, pending}) => new Promise((resolve, reject) => {
+    writes.push([rev, pending[1].backups[0].checked]);
+    finish = status => status ? reject({status}) : resolve({rev:4});
+  })
+};
+""")
+        got = self.run_js_async(setup, """
+const results = [];
+for (const mode of [500, 409, "leave", "replace", 0]) {
+  stored = original;
+  const restoring = offerUnsaved();
+  await new Promise(resolve => setImmediate(resolve));
+  const waiting = stored === original;
+  if (mode === "leave") S = {...S};
+  if (mode === "replace") draft = newDraft();
+  finish(typeof mode === "number" ? mode : 0);
+  await restoring;
+  results.push([waiting, stored === original, stored === null]);
+}
+return [writes, results];""")
+        self.assertEqual(got, [[[3, False]] * 5, [[True, True, False]] * 4 + [[True, False, True]]])
+
     def test_offline_conflict_needs_manual_selection_at_current_revision(self):
         setup = """
 const ref = {provider:"p", stream_id:"1"};

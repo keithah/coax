@@ -2004,8 +2004,12 @@ async function discardPending() {
 }
 
 async function offerUnsaved() {
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem("coax.unsaved") || "null"); } catch { saved = null; }
+  const st = S;
+  let saved, original;
+  try {
+    original = localStorage.getItem("coax.unsaved");
+    saved = JSON.parse(original);
+  } catch { saved = null; }
   if (!saved?.entries?.length) return;
   const ok = await confirmDialog({
     title: "Unsaved changes found",
@@ -2014,7 +2018,7 @@ async function offerUnsaved() {
   });
   if (!ok) { try { localStorage.removeItem("coax.unsaved"); } catch {} return; }
   let n = 0, dropped = 0, review = 0;
-  const st = S, left = [], conflicts = [];
+  const left = [], conflicts = [];
   for (const x of saved.entries) {
     try {
       if (x.add_streams || x.guide) await api.applyChannels([x]);
@@ -2032,9 +2036,10 @@ async function offerUnsaved() {
   // checkboxes, never replay them as though the current draft had been reviewed.
   if (conflicts.length) {
     const before = draft;
-    if (st && S === st && await reload()) await loadDraft();
+    if (st && S === st && await reload() && S === st) await loadDraft();
+    const restored = draft, remainingEntries = [];
     for (const x of conflicts) {
-      const held = S === st && draft !== before ? S.pending.get(Number(x.id))?.backups : null;
+      const held = st && S === st && restored !== before ? S.pending.get(Number(x.id))?.backups : null;
       const remaining = x.add_streams.filter((ref) => {
         const item = held?.find((b) => refKey(b) === refKey(ref));
         if (!item) return true;
@@ -2042,11 +2047,31 @@ async function offerUnsaved() {
         review++;
         return false;
       });
-      if (remaining.length || x.guide) left.push({ ...x, add_streams: remaining });
+      if (remaining.length || x.guide) remainingEntries.push({ ...x, add_streams: remaining });
     }
-    if (review) { showReview(); renderFrame(); }
+    if (review) {
+      // Keep the offline copy until the server has this unchecked revision.
+      // A failed write also clears busy, and a conflict can replace the draft.
+      const key = draftKey(pendingJson(), restored.job);
+      saveDraft();
+      while (restored.busy) await restored.writing;
+      if (S !== st || draft !== restored || restored.sent !== key) {
+        review = 0;
+        left.push(...conflicts);
+      } else {
+        left.push(...remainingEntries);
+        showReview();
+        renderFrame();
+      }
+    } else left.push(...conflicts);
   }
-  try { left.length ? localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left })) : localStorage.removeItem("coax.unsaved"); } catch {}
+  try {
+    if (localStorage.getItem("coax.unsaved") === original) {
+      if (left.length) localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left }));
+      else localStorage.removeItem("coax.unsaved");
+    }
+  } catch {}
+  if (S !== st) return;
   const counts = [n ? `${n} saved` : null, dropped ? `${dropped} discarded` : null,
                   left.length ? `${left.length} still not saved` : null].filter(Boolean).join(", ");
   if (review) {
