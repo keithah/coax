@@ -45,3 +45,70 @@ class SwitchAge(unittest.TestCase):
         start = self.start(paused, 50, 140)
         dead = dict(self.fields(start, 52, None, 257, paused), t=142, res=0)
         self.assertEqual(self.depth(dead, 143), 7)
+
+
+class ManualSplice(unittest.TestCase):
+    def setUp(self):
+        import collections
+        from types import SimpleNamespace
+
+        self.now = 10
+        self.queue = []
+        self.engine = engine_functions(
+            "tsloop", "conn", "handoff", "dif", "splice_key", "manual_depth",
+            collections=collections, mono=lambda: self.now, time=SimpleNamespace(time=lambda: self.now),
+            WR=2**33 / 90000, FAILT=60, STALL=8, Qs=[0], RLOW=3, QMAX=60, rto=8,
+            ADAPT=False, NO_AV1=False, SHARED=False, RES=30, wlead=0, CL=1,
+            run=True, gone=lambda: False, log=lambda msg: None, enq=self.queue.append,
+            admark=lambda d: (d, b""), pests=lambda p: (224, p[4]), iskey=lambda p: bool(p[5]),
+            fmtnote=lambda *args: None, INPUT=SimpleNamespace(switch=lambda: None, accepted=lambda *args: None),
+            pend=True, resumed=True, stalled=False, gap=None, dlv=False, src="chosen", cur="chosen",
+            switch_state=dict(input_age=None, res=0, t=10), got=10, replay=None, prim=None,
+            qend=100, moff=0, pd=0.04, last={}, le={}, cc={}, hc={"s": 1}, avok=None,
+            feeds=lambda: ["chosen", "backup"], probe=lambda u: object(), fbad={}, BZN={}, AV1=set(),
+            refused=lambda code: "", mark=lambda u: 10, ref=str, PXE=[-100])
+
+    @staticmethod
+    def packets(*times):
+        # Negative times mark keyframes in the fake video PID.
+        return b"".join(bytes([71, 65, 0, 16, abs(t), int(t < 0)]) + bytes(182) for t in times)
+
+    def connect(self, chunks):
+        from types import SimpleNamespace
+        self.engine["conn"](SimpleNamespace(it=iter(chunks)))
+
+    def test_dead_chosen_feed_hands_manual_depth_to_backup(self):
+        self.engine["switch_state"]["res"] = 3
+        self.engine["handoff"]("no input")
+        self.connect([self.packets(-10, -15, -18, 19, 20)])
+        self.assertEqual(self.queue[0][4], "backup")
+        self.assertEqual(self.queue[1][1][4], 18)
+
+    def check_wait(self, burst):
+        def chunks():
+            yield burst
+            self.now += 1
+            yield self.packets(20)
+            self.assertEqual(self.queue, [])
+            yield self.packets(21, -22, 23, 24)
+
+        self.connect(chunks())
+        self.assertEqual(self.queue[1][1][4], 22)
+
+    def test_drained_queue_waits_past_only_key(self):
+        self.check_wait(self.packets(-18, 19))
+
+    def test_drained_queue_waits_past_last_key(self):
+        self.check_wait(self.packets(-10, -18, 19))
+
+    def test_missing_next_key_times_out_without_replay(self):
+        def chunks():
+            yield self.packets(-18, 19)
+            self.now += 1
+            yield self.packets(20)
+            self.now += 10
+            yield self.packets(21)
+
+        with self.assertRaisesRegex(ValueError, "keyframe"):
+            self.connect(chunks())
+        self.assertEqual(self.queue, [])

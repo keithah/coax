@@ -1513,14 +1513,16 @@ def budget():
     qs = Qs[0]
     return max(qs + min(max(wlead, 0.0), SIL - (now - wput if qs <= 0 else 0)) - 1.0, 3.0)
 
-def splice_key(keys, packets, target, forward):
+def splice_key(keys, packets, target, forward, strict=False):
     if forward:
-        return next((i for i in keys if dif(pests(packets[i])[1], target) >= 0), keys[-1])
+        return next((i for i in keys if dif(pests(packets[i])[1], target) >= 0), None if strict else keys[-1])
     return next((i for i in reversed(keys) if dif(pests(packets[i])[1], target) <= 0), keys[0])
 
 def conn(r):
     global replay, last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
-    manual = switch_state if pend and cur == src and resumed and gap is None else None
+    # A backup inherits the hand switch until emit accepts advancing video.
+    manual = switch_state if pend else None
+    wait_target = None
     rem = b""
     pv = True
     rest = []
@@ -1737,6 +1739,14 @@ def conn(r):
         k = len(d)
         pk = [bytearray(d[i:i + 188]) for i in range(0, k, 188)]
         if mode is None:
+            if wait_target is not None:
+                # Hold the burst target still while live video arrives. Keep
+                # the original tables, without buffering another whole GOP.
+                if fin or mono() - t0 > STALL + 2:
+                    raise ValueError("no new keyframe after the switch")
+                if not any((p[1] & 31) << 8 | p[2] == prim and (x := pests(p)) and
+                           iskey(p) and dif(x[1], wait_target) >= 0 for p in pk):
+                    continue
             pre += pk
             dec = None
             for p in pre:
@@ -1793,7 +1803,7 @@ def conn(r):
                     tw = mono()
                 hs.append((mono(), hw))
                 hs = [x for x in hs if x[0] > mono() - 0.5]
-                if not fin and mono() - tw < 2.0 and (mono() - tw < 0.4 or dif(hw, hs[0][1]) > 0.8 * (mono() - hs[0][0]) + 0.3):
+                if wait_target is None and not fin and mono() - tw < 2.0 and (mono() - tw < 0.4 or dif(hw, hs[0][1]) > 0.8 * (mono() - hs[0][0]) + 0.3):
                     continue
             if ref is not None and (not pend) and (not nowait) and (-120 <= dif(ts, ref) <= 1.0):
                 mode = "dedupe"
@@ -1819,11 +1829,17 @@ def conn(r):
                 elif pend and manual is not None and hw is not None:
                     # Use the replacement burst's own clock. Round forward to a
                     # keyframe so a partially played GOP does not play again.
-                    tt = hw - manual_depth(manual, edge_time)
+                    tt = wait_target if wait_target is not None else hw - manual_depth(manual, edge_time)
                 elif pend and gap is not None and (hw is not None):
                     tt = hw - gap - (mono() - got) - 0.5
-                if tt is not None and len(ks) > 1:
-                    ki = splice_key(ks, pre, tt, forward=not pend or manual is not None)
+                if tt is not None and (len(ks) > 1 or (manual is not None and ks)):
+                    ki = splice_key(ks, pre, tt, forward=not pend or manual is not None, strict=manual is not None)
+                    if ki is None:
+                        if fin or mono() - t0 > STALL + 2:
+                            raise ValueError("no new keyframe after the switch")
+                        wait_target = tt
+                        continue
+                    wait_target = None
                     pp = {(p[1] & 31) << 8 | p[2] for p in pre if pests(p)}
                     pre = [p for p in pre[:ki] if (p[1] & 31) << 8 | p[2] not in pp] + pre[ki:]
                     ki = next((i for i, p in enumerate(pre) if (p[1] & 31) << 8 | p[2] == prim and pests(p)))
@@ -1845,6 +1861,7 @@ def conn(r):
                     last = {}
                     le = {}
             pend = False
+            manual = None
             resumed = False
             pk = pre
             pre = []
