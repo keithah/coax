@@ -807,8 +807,8 @@ paths:
             actual frame samples. Ignored on wait and without X-Coax-Frames.
             After confirming drift above 30 ms, the server adds only enough shared
             delay for every moving player to exceed 30 ms and meet its minimum.
-            Use 40 for Mac and 145 for iOS and tvOS. Older clients default to 145.
-          schema: {type: integer, minimum: 0, default: 145}
+            Use 40 for Mac and 145 for iOS and tvOS. Omitting the parameter uses 165 ms.
+          schema: {type: integer, minimum: 0}
         - name: X-Coax-Frames
           in: header
           description: |
@@ -819,6 +819,8 @@ paths:
             Keep even checksums. Age is milliseconds before the current item time (0–4000).
             Retry a lost initial clock read without this header until a target arrives.
             Send wait during rate adjustment. Omit position when using this header.
+            A report with at least five unique pictures within 25 ms of the projected
+            target releases that target early. A wait keeps its original deadline.
             The live share compares recent samples in memory. It can return a different
             pts for each device when their player timelines disagree after an ad splice.
           schema: {type: string, maxLength: 1500}

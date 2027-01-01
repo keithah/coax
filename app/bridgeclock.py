@@ -7,7 +7,7 @@ import statistics
 def minimum_step(value):
     """Optional slowdown cost in milliseconds. Bound a single device's influence."""
     if value is None:
-        return 0.145  # Older players do not report their rate transition cost.
+        return 0.165  # Older players do not report their rate transition cost.
     if not value or not value.isascii() or not value.isdecimal():
         raise ValueError
     return min(int(value), 145) / 1000
@@ -63,13 +63,16 @@ class Pictures:
         self.joiners.pop(viewer, None)
         self.can_adjust.pop(viewer, None)
         self.minimum.pop(viewer, None)
-        self.advancing.discard(viewer)
         self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
-        if self.targets.pop(viewer, None) and not self.targets:
-            self.next_check = 0
+        self._retire(viewer)
         if self.pending and viewer in self.pending[1]:
             self.pending = None
+
+    def _retire(self, viewer):
+        if self.targets.pop(viewer, None):
+            self.advancing.discard(viewer)
+            self.next_check = max((end for _, end in self.targets.values()), default=0)
 
     def playing(self, viewers, now, edge, wrap, history):
         """Project steady peers to now before a joining player can match pictures."""
@@ -91,13 +94,15 @@ class Pictures:
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
         self.advancing.intersection_update(self.targets)
-        # A wait can mean the player is still adjusting. Only a new
-        # measurement can tell us it no longer has room to speed up.
-        if sample is not None and viewer in self.advancing and not self.can_adjust.get(viewer):
-            self.advancing.remove(viewer)
-            del self.targets[viewer]
-            if not self.targets:
-                self.next_check = 0
+        # A wait can mean the player is still adjusting. A fresh report
+        # near its target can serve as a steady peer for the next arrival.
+        if sample is not None and viewer in self.targets:
+            position, frames = sample
+            origin, _ = self.targets[viewer]
+            error = math.remainder(position - (origin + now), wrap)
+            settled = len(frames) >= 5 and abs(error) <= 0.025 and (edge - position) % wrap <= history
+            if settled or (viewer in self.advancing and not self.can_adjust.get(viewer)):
+                self._retire(viewer)
         # A burst of new packets can put one member outside the rolling
         # history while the group is slowing. Finish the accepted correction
         # on every player instead of cancelling only one side of it.

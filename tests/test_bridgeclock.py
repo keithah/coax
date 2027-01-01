@@ -15,7 +15,7 @@ class PictureTests(unittest.TestCase):
         return self.clock.target(name, (position, frames), now, edge, 1000, 12, minimum)
 
     def test_minimum_step_is_bounded(self):
-        for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .145), ("999", .145)):
+        for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .165), ("999", .145)):
             self.assertEqual(bridgeclock.minimum_step(value), expected)
         for value in ("", "nan", "-1", "1.5", "1_2"):
             with self.assertRaises(ValueError):
@@ -59,8 +59,32 @@ class PictureTests(unittest.TestCase):
         for tick in (10, 12, 14):
             self.report("xr", 90 + tick, now=tick, edge=92 + tick, minimum=bridgeclock.minimum_step(None))
             self.report("mac", 91 + tick, .086, tick + 1, edge=93 + tick, minimum=.040)
-        self.assertAlmostEqual(self.clock.targets["xr"][0], 90 - .145)
-        self.assertAlmostEqual(self.clock.targets["mac"][0], 90 - .059)
+        self.assertAlmostEqual(self.clock.targets["xr"][0], 90 - .165)
+        self.assertAlmostEqual(self.clock.targets["mac"][0], 90 - .079)
+
+    def test_third_viewer_gets_peer_clock_four_seconds_after_correction(self):
+        clock = self.clock
+        for tick in (10, 10.25):
+            self.report("tv", 90 + tick, now=tick, minimum=.145)
+            self.report("mac", 90 + tick, .048, tick, minimum=.040)
+        mac_target = clock.targets["mac"]
+        self.report("tv", 103.855, now=14, edge=106)
+        self.assertEqual(clock.targets, {"mac": mac_target})
+        self.assertEqual(clock.next_check, mac_target[1])
+        for sample in (None, (103.903, {1: .1}), (103.95, dict.fromkeys(range(5), .1))):
+            clock.target("mac", sample, 14, 106, 1000, 12)
+            self.assertEqual(clock.targets, {"mac": mac_target})
+            self.assertIsNone(clock.playing(["tv", "mac"], 14, 106, 1000, 12))
+        self.report("mac", 103.923, now=14, edge=106)
+        self.assertFalse(clock.targets)
+        self.assertAlmostEqual(clock.playing(["tv", "mac"], 14.25, 106, 1000, 12), 104.105)
+
+    def test_settled_position_can_cross_wrap(self):
+        self.clock.targets["tv"] = (989.99, 20)
+        self.clock.next_check = 20
+        self.report("tv", .01, edge=2)
+        self.assertFalse(self.clock.targets)
+        self.assertAlmostEqual(self.clock.playing(["tv"], 10, 2, 1000, 12), .01)
 
     def test_group_margin_cannot_land_in_last_players_dead_band(self):
         for tick in (10, 10.25):

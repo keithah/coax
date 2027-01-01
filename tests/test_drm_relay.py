@@ -1960,6 +1960,8 @@ class StatusTests(RelayCase):
             self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
             self.assertEqual(self.ask("GET", clock, self.other, **header)[1]["pts"], 123.25)
             self.assertEqual(sample.call_args.kwargs["frames"][1][10], 0.120)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .165)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=165", self.other, **header)[0], 200)
             self.assertEqual(sample.call_args.kwargs["minimum"], .145)
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=40", self.other, **header)[0], 200)
             self.assertEqual(sample.call_args.kwargs["minimum"], .040)
