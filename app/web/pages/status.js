@@ -177,9 +177,16 @@ function drawSessions(sessions, direct = []) {
     const ol = card.querySelector("details.events ol");
     const top = ol ? ol.scrollTop : 0;
     const focused = focusOf(card);
+    const previous = card.querySelector("details.recovery");
     const pic = card.querySelector(".dvr-art img");
     card.innerHTML = inner;
     card._html = inner;
+    const recovery = card.querySelector("details.recovery");
+    if (recovery && previous && recovery.dataset.channel === previous.dataset.channel) {
+      previous.querySelector("summary").textContent = recovery.querySelector("summary").textContent;
+      previous.querySelector("div").textContent = recovery.querySelector("div").textContent;
+      recovery.replaceWith(previous);
+    } else if (recovery) recovery.ontoggle = loadRecovery;
     const fresh = card.querySelector(".dvr-art img");   // keep the loaded picture: a new element blinks each poll
     if (pic && fresh && pic.getAttribute("src") === fresh.getAttribute("src")) fresh.replaceWith(pic);
     showFeeds(card);
@@ -206,6 +213,7 @@ const FOCUS_ROLES = ["data-feed-drag", "data-feed-switch", "data-feed-off", "dat
 function focusOf(card) {
   const a = document.activeElement;
   if (!a || !card.contains(a)) return null;
+  if (a.matches("details.recovery summary")) return { recovery: true };
   if (a.matches("details.events ol, details.events summary")) return { eventTag: a.localName };
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   if (a.hasAttribute("data-dvr-stop")) return { dvr: a.dataset.dvrStop };
@@ -217,6 +225,7 @@ function focusOf(card) {
 }
 function refocus(card, f) {
   if (!f) return;
+  if (f.recovery) return card.querySelector("details.recovery summary")?.focus({ preventScroll: true });
   if (f.eventTag) return card.querySelector(`details.events ${f.eventTag}`)?.focus({ preventScroll: true });
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   if (f.dvr) return card.querySelector(`[data-dvr-stop="${CSS.escape(f.dvr)}"]`)?.focus({ preventScroll: true });
@@ -323,8 +332,47 @@ function cardInner(x, key, plays = []) {
       ${gameHtml(x)}
       ${fmtHtml(x)}
       ${feedsHtml(x)}
+      ${x.recovery ? recoveryHtml(x) : ""}
       ${eventsHtml(x)}
       <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x)}</span></div>`;
+  }
+}
+function recoveryText(r, more) {
+  const parts = [];
+  const count = (n, word, plural = word + "s") => n + " " + (n === 1 ? word : plural);
+  if (more) {
+    if (r.reserve_exhaustions != null) parts.push(count(r.reserve_exhaustions, "reserve exhaustion"));
+    if (r.recoveries != null) parts.push(count(r.recoveries, "recovery", "recoveries"));
+  } else {
+    if (r.covered_stalls != null) parts.push(count(r.covered_stalls, "stall") + " covered" +
+      (r.covered_seconds == null ? "" : ` (${r.covered_seconds} s)`));
+    if (r.failovers != null) parts.push(count(r.failovers, "failover"));
+    if (r.minimum_reserve_seconds != null) parts.push(`Lowest observed reserve ${r.minimum_reserve_seconds} s`);
+  }
+  return parts.join(" · ");
+}
+function recoveryHtml(x) {
+  return `<details class="small recovery" data-channel="${esc(x.channel_id)}" style="overflow-wrap:anywhere">
+    <summary style="cursor:pointer">${esc(recoveryText(x.recovery, false) || "Stream recovery")}</summary>
+    <div>${esc(recoveryText(x.recovery, true))}</div>
+    ${x.game ? "" : '<strong>Channel recovery history</strong><section aria-live="polite"></section>'}
+  </details>`;
+}
+async function loadRecovery() {
+  const list = this.querySelector("section");
+  if (!this.open || !list) return;
+  const request = list.request = {};
+  list.textContent = "Loading…";
+  try {
+    const rows = await api.recovery(this.dataset.channel);
+    if (list.request !== request) return;
+    list.innerHTML = rows.map(({ t, complete, recovery }) => {
+      const text = [new Date(t * 1000).toLocaleString(), complete ? "Complete" : "Incomplete",
+        recoveryText(recovery, false), recoveryText(recovery, true)].filter(Boolean).join(" · ");
+      return `<p>${esc(text)}</p>`;
+    }).join("") || "No saved sessions yet.";
+  } catch {
+    if (list.request === request) list.textContent = "Could not load channel history.";
   }
 }
 function tcBadge(x) {

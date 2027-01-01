@@ -1890,6 +1890,21 @@ switches or 30 seconds or more of keepalive. Each channel's 10-minute summaries 
 `data/cache/history/`.
 
 
+On **Status**, expand a stream’s recovery summary to see **Channel recovery history** for up to 20 recent
+sessions on a configured channel. A covered stall is a gap between usable inputs longer than the engine’s
+stall threshold. coax counts it only when video keeps reaching the shared buffer on the same stream and
+engine with reserve left. The seconds cover the whole gap, with overlapping retries counted once.
+If a shared session changes channels, recovery totals stay with the channel that started it. These figures
+describe the shared stream. Each player buffers separately, so they cannot tell you how long a viewer waited.
+Missing figures mean coax lacked evidence. An *Incomplete* session may still be running or may have lost
+its last update in a crash. History is saved every ten minutes and when a session closes normally.
+At shutdown, coax waits up to two seconds for all final updates together. If storage is slow, coax logs
+how many updates are still pending. Those updates may be lost when coax exits. Check `docker logs coax`
+for the warning. The **Logs** page starts fresh on restart. With the default logging settings, Docker keeps
+the local log when you restart the same container. Other logging settings can change how long logs are kept.
+Save any logs you need before removing or recreating the container. This can happen during an update,
+when you apply changes to `.env` or the Compose file, or when you run `docker compose down`.
+
 ### Smart Standby
 
 Pick the streams for a channel; Smart Standby decides which one plays. It watches every stream of every channel,

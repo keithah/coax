@@ -404,6 +404,7 @@ export const api = {
   startLineupMatch: (id) => post(routes.lineupMatch(id), {}, { timeout: 15000 }),
   setCollectionMode: (body) => post(routes.collectionMode(), body, { timeout: 30000 }),
 
+  recovery: (id) => get(`/api/status/recovery?channel_id=${enc(id)}`),
   status: () => get(routes.status(), { timeout: 8000 }),
   getEgress: () => get(routes.egress()),
   // A measurement walks every provider against every endpoint, one at a time: give it room.

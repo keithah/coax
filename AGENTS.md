@@ -116,6 +116,8 @@ app/
   engine/
     hlsloop.py       stream engine for HLS input (one process per Session)
     tsloop.py        stream engine for MPEG-TS input
+    inputclock.py    InputClock times gaps between usable HLS segments or advances in MPEG-TS program time.
+                     Backpressure pauses measurement. Retries do not reset the clock.
     provider_error.py  both engines omit source addresses from request errors while keeping the HTTP status
     admarks.py       ads a channel announces (HLS cue tags, EXT-X-DATERANGE, the SCTE 35 track of MPEG-TS) as an SEI message on
                      each keyframe of the ad, `{"ad": id, "left": seconds to the break's end}`, for coax's players. The DRM bridge writes the
@@ -634,6 +636,17 @@ threads). `hlsloop.py` is the recommended path.
   `cache/*-jobs-<channel>.json`, read by both engines (one extension per job across an engine switch).
 - **10-minute status line:** `status: ... reserve Ns ...; last 10 min: N playlist retries, N catch-ups,
   N switches, Ns keepalive`. The hub saves it to history and uses it for credit and the Unsteady badge.
+
+- **Recovery reporting:** The hub consumes private engine stderr records (`@primed`, `@input`, `@depleted`, `@refilled`)
+  and keeps them out of the log. Session `Recovery` counts a covered stall only when stable program output
+  spans a measured input gap on the same source, with reserve remaining and no depletion. Overlaps count
+  once. This measures output at coax, not what a viewer saw. It never changes Smart Standby or switching.
+- The original channel keeps cumulative recovery snapshots in `cache/history/<channel>.jsonl` every ten
+  minutes and on ordinary close, even after a viewer handoff. At shutdown, all final history writers
+  share a two-second deadline (`HISTORY_FLUSH_SECONDS`). The hub logs the pending count once on timeout.
+  These daemon threads may lose their final rows at process exit. Status reads the manager-only
+  `GET /api/status/recovery?channel_id=…` for a configured channel. It returns the latest valid snapshot
+  per session, newest first (up to 20), with time, completion flag and totals. Never sum snapshots.
 
 ### Sound off its picture: not detected
 

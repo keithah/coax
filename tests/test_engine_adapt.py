@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app.engine import provider_error
+from app.engine.inputclock import InputClock
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 ENGINES = ("hlsloop", "tsloop")
@@ -247,6 +248,55 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", ""))', engine_source(name))
 
 
+class InputClockTest(unittest.TestCase):
+    def test_input_clock_at_queue_cap_and_video_acceptance(self):
+        # Run the fetch loop branches in a one-iteration loop so skipped
+        # segments and a disconnect during backpressure can use continue.
+        def run(nodes, ns):
+            tree = ast.parse("for _ in (0,): pass")
+            tree.body[0].body = nodes
+            exec(compile(tree, name + ".py", "exec"), ns)
+
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                tree = ast.parse(engine_source(name))
+                guards = {ast.unparse(n.test): n for n in ast.walk(tree) if isinstance(n, ast.If)}
+                records = []
+                clock = InputClock(records.append)
+                clock.accepted(1, 4, 10)
+                records.clear()
+                ns = dict(INPUT=clock, Qs=[60], QMAX=60, warned={60}, run=True,
+                          gone=lambda: True, mono=lambda: 20, log=mock.Mock())
+                cap = guards["Qs[0] > QMAX"]
+                run([cap], ns)
+                self.assertEqual(clock.previous, 1)
+                ns["Qs"] = [61]
+                run([cap], ns)
+                self.assertIsNone(clock.previous)
+                ns["Qs"] = [8]
+                if name == "hlsloop":
+                    body = next(n.body for n in ast.walk(tree) if isinstance(n, ast.For)
+                                and ast.unparse(n.iter) == "new")
+                    start = body.index(guards["o is None"])
+                    end = next(i for i, n in enumerate(body) if ast.unparse(n).startswith("fmtnote("))
+                    branch = body[start:end]
+                    ns.update(o=None, n=1, bad=set(), seen=[], q={"p": "part", "d": 4, "x": False},
+                              adapt=mock.Mock(), store_fetched=mock.Mock(), store_hold=mock.Mock(),
+                              cur="a", d=b"video", cushlim=lambda: 4, enq=mock.Mock(), p0=0)
+                else:
+                    branch = [guards["adv > 0"]]
+                    ns.update(adv=0, STALL=4, media=0, stalled=False, cur="a", fbad={})
+                run(branch, ns)
+                self.assertIsNone(clock.previous)
+                ns.update(o=0, adv=1)
+                run(branch, ns)
+                self.assertEqual(clock.previous, 20)
+                self.assertEqual(records, [])
+                ns["mono"] = lambda: 26
+                run(branch, ns)
+                self.assertEqual(records, ["@input 0 2 20.000000 26.000000 8.000"])
+
+
 class DrmKeyTest(unittest.TestCase):
     def test_only_clear_aes128_is_playable(self):
         drm = extract("hlsloop", {"drm"}, base_namespace())["drm"]
@@ -341,6 +391,8 @@ class DrmKeyTest(unittest.TestCase):
             "drms": lambda: set(), "probe": probe, "s": type("S", (), {"proxies": {}})(),
             "probes": probes,
         })
+        ns["INPUT"] = InputClock(ns["log"])
+        ns["INPUT"].accepted(clock[0], threshold=1, queued=0)
         extract("hlsloop", {"ref", "not_drm", "mark", "handoff"}, ns)
         return ns, probes
 
@@ -368,6 +420,9 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("preferred stream recovered", fl=["preferred", "backup"],
                       failback=True, take="preferred")
         self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(ns["INPUT"].revision, 1)
+        self.assertEqual(ns["INPUT"].sequence, 0)
+        self.assertIsNone(ns["INPUT"].previous)
         self.assertEqual(probes, [])                       # take: no second probe here
         self.assertNotIn("backup", ns["fbad"])               # the backup was not marked
         # The main-loop gate reads feeds() first and only fails back to a feed coax still lists.
@@ -397,6 +452,9 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("feed unreachable", fl=["backup", "preferred"])
         self.assertIsNone(ns["rpart"])     # the old stream's: a segment 7 of this one is whole
         self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(ns["INPUT"].revision, 1)
+        self.assertEqual(ns["INPUT"].sequence, 0)
+        self.assertIsNone(ns["INPUT"].previous)
         self.assertEqual(probes, ["preferred"])
         self.assertIn("backup", ns["fbad"])                  # a real failure is still charged
 
@@ -408,6 +466,8 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("preferred stream recovered", fl=["preferred", "backup", "third"],
                       failback=True, take="preferred")
         self.assertEqual(ns["cur"], "backup")
+        self.assertEqual(ns["INPUT"].revision, 0)
+        self.assertEqual(ns["INPUT"].previous, ns["mono"]())
         self.assertEqual(probes, [])
         self.assertNotIn("backup", ns["fbad"])
 

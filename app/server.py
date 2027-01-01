@@ -1845,6 +1845,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/match", "h_lineup_match_start", "manager"),
         ("POST", r"/api/lineups/([A-Za-z0-9_-]+)/collections", "h_lineup_collection_set", "manager"),
         ("POST", r"/api/collections/mode", "h_collection_mode", "manager"),
+        ("GET", r"/api/status/recovery", "h_status_recovery", "manager"),
         ("GET", r"/api/status", "h_status", "manager"),
         ("GET", r"/api/network", "h_network", "manager"),
         ("GET", r"/api/version", "h_version", "viewer"),
@@ -9522,6 +9523,10 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     # ------------------------------------------------------------ status and log
+    def h_status_recovery(self):
+        channel = find_channel(self.app.store.get(), parse_int(self.query.get("channel_id"), "channel_id"))
+        return self.app.hub.recovery_history(channel["id"]) if self.app.hub else []
+
     def h_status(self):
         cfg = self.app.store.get()
         sessions = []

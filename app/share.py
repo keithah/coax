@@ -32,6 +32,20 @@ def _payload(pkt):
     return pkt[5 + pkt[4]:] if pkt[3] & 0x20 else pkt[4:]
 
 
+def _video_start(chunk, offset):
+    """An aligned video PES header. Audio, tables and null packets do not qualify."""
+    at = chunk.find(b"\x00\x00\x01")
+    while 0 <= at < len(chunk) - 3:
+        if 0xe0 <= chunk[at + 3] <= 0xef:
+            i = at - (offset + at) % 188
+            if i >= 0 and chunk[i] == 0x47 and chunk[i + 1] & 0x40 and at >= i + 4:
+                start = i + (5 + chunk[i + 4] if chunk[i + 3] & 0x20 else 4)
+                if at == start and chunk[i + 3] & 0x10:
+                    return True
+        at = chunk.find(b"\x00\x00\x01", at + 3)
+    return False
+
+
 def _section(pkts):
     """The table in these packets of one PID, from its table id, or b"" while its end is missing."""
     data = b"".join(map(_payload, pkts))
@@ -99,6 +113,7 @@ class Share:
 
     def __init__(self, session):
         self.session = session
+        self._sample_after = 0.0
         self.ads = adbreaks.Clear()
         self.store_id, self.store_at = None, 0.0    # the direct HLS engine state this timeline follows
         self.store_mono = None
@@ -222,6 +237,17 @@ class Share:
     def _keep(self, chunk):
         now = self.pulled = time.monotonic()
         self.chunks.append((self.end, now, chunk))
+        r = getattr(self.session, "recovery", None)
+        if r and now >= self._sample_after:
+            s = self.session
+            proc, key = s.proc, s.cur_key
+            if s.screen is not None or (s.no_video >= FRESH and chunk.startswith(b"\x47\x1f\xff")
+                                        and all(chunk[i:i+3] == b"\x47\x1f\xff" for i in range(188, len(chunk), 188))):
+                r.output(proc, key, now, False)
+                self._sample_after = now + 1
+            elif s.video_proc is proc and _video_start(chunk, self.end):
+                r.output(proc, key, now, True)
+                self._sample_after = now + 1
         self.end += len(chunk)
         old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)

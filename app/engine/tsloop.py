@@ -96,6 +96,7 @@ try:
 except ImportError:
     print("[tsloop stream] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import inputclock  # noqa: E402
 import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -209,6 +210,7 @@ def log(m):
 
 def dif(a, b):
     return (a - b + WR / 2) % WR - WR / 2
+INPUT = inputclock.InputClock(log)
 ff = None
 off = 0.0
 tout = 0.0
@@ -962,6 +964,7 @@ def handoff(why, charge=True, code=0):
         return
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     gap = mono() - ost if stalled else (gap or 0.0) + mono() - got if gap is not None or dlv else None
+    INPUT.switch()
     cur = nxt
     prr = [nxt, pr]
     pend = True
@@ -1620,6 +1623,7 @@ def conn(r):
             hc["e"] = 0
         if adv > 0:
             got = mono()
+            INPUT.accepted(got, STALL, Qs[0])
             lv = got
             media += adv
             if stalled:
@@ -1820,6 +1824,7 @@ def conn(r):
                 pre = []
             continue
         if Qs[0] > QMAX:
+            INPUT.pause()
             if QMAX not in warned:
                 warned.add(QMAX)
                 log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)

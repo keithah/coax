@@ -97,6 +97,7 @@ try:
 except ImportError:
     print("[hlsloop] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import inputclock  # noqa: E402
 import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -205,6 +206,7 @@ def log(m):
             sys.stderr.flush()
     except Exception:
         pass
+INPUT = inputclock.InputClock(log)
 ff = None
 sig = None
 cmap = None
@@ -1553,6 +1555,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
         s.proxies = via(socks)
         RT[0] = socks
         log("switching route to %s for this stream" % (socks or "direct"))
+    INPUT.switch()
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
     media = None
@@ -2004,6 +2007,7 @@ def enq(it):
 def writer():
     global wlast, wpart, oend, off, wlead, wb, tout
     lead = wlead
+    reserve = inputclock.HlsReserve(log)
     t = mono()
     cpr = None
     cpt = mono()
@@ -2028,6 +2032,9 @@ def writer():
                     RQ.append((now, qs))
                 if it is None:
                     Qs[0] = 0.0
+            # A short depletion and refill can both fall between stat() polls.
+            if ns:
+                reserve.observe(qs if it is not None else 0.0, lead, dep or 3 * tgt)
             if it is None:
                 time.sleep(0.05)
                 continue
@@ -2370,6 +2377,7 @@ while not gone():
             w = min(w, max(tgt / 10, 0.5))
         bat = sum((q["d"] or tgt) for q in new)
         if Qs[0] > QMAX:
+            INPUT.pause()
             # The writer is not keeping up (a wedged encoder or a stalled DVR socket): stop fetching more segments
             # instead of growing the queue without bound at stream bitrate. Playback speed resumes as the queue drains.
             if QMAX not in warned:
@@ -2476,6 +2484,7 @@ while not gone():
             adapt(d)
             store_fetched(q, cur)
             store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
+            INPUT.accepted(mono(), cushlim(), Qs[0])
             enq(["seg", d, q["d"] or tgt, n, p0, o])
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))

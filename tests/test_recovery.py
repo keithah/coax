@@ -1,0 +1,363 @@
+"""Replay shared output separately from engine and Status activity."""
+import io
+import json
+import os
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from app import hub, server
+from app.engine.inputclock import HlsReserve, InputClock
+from tests.web_node import source
+
+VIDEO = b"\x47\x41\x00\x10\x00\x00\x01\xe0" + bytes(180)
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.h = hub.Hub(lambda: {"channels": [{"id": 7}], "providers": []})
+        self.h.history_dir = folder.name
+        self.s = self.session()
+        self.r = self.s.recovery
+
+    def session(self):
+        s = hub.Session(self.h, {"id": 7}, {"id": "a"}, {}, {"stream_id": "1"}, "", "", "")
+        s.proc = s.video_proc = object()
+        return s
+
+    def keep(self, at, data=VIDEO):
+        with mock.patch("app.share.time.monotonic", return_value=at):
+            self.s.share._keep(data)
+
+    def test_output(self):
+        self.keep(0, VIDEO.replace(b"\xe0", b"\xc0"))
+        self.assertIsNone(self.r.snapshot()["recoveries"])
+        self.keep(1)
+        self.s.no_video = 10
+        for t in range(2, 9):
+            self.keep(t, hub.NUL_PKT)
+        self.s.screen = object()
+        for t in range(9, 14):
+            self.keep(t)
+        self.s.screen = None
+        self.s.no_video = 0
+        old = self.s.proc
+        self.s.cur_key = ("b", "2")
+        self.keep(14)
+        self.s.proc = self.s.video_proc = object()
+        self.s.cur_key = ("c", "3")
+        self.keep(15)
+        self.r.output(old, self.s.cur_key, 19, True)
+        self.assertEqual(self.r.snapshot()["failovers"], 0)
+        for t in range(16, 22):
+            self.keep(t)
+        self.assertEqual(self.r.snapshot()["failovers"], 1)
+        self.assertEqual(self.r.snapshot()["recoveries"], 1)
+        self.s.cur_key = ("d", "4")
+        self.r.manual(self.s.cur_key)
+        for t in range(22, 30):
+            self.keep(t)
+        self.assertEqual(self.r.snapshot()["failovers"], 1)
+
+    def test_switch_counts_only_automatic_failover(self):
+        refs = [{"provider": "a", "stream_id": str(i)} for i in range(1, 4)]
+        self.s.line_id = "main"
+        self.h._config = lambda: {"channels": [{"id": 7, "streams": refs}],
+                                  "providers": [{"id": "a", "lines": [{"id": "main"}]}]}
+        self.h._stream_url = lambda provider, line, sid: "http://example.invalid/" + sid
+        self.h._sessions.append(self.s)
+        self.keep(1)
+
+        def confirm(start, sid, total):
+            self.assertEqual(self.s.cur_key, ("a", sid))
+            self.s.switch_msg = None  # the copy loop consumed the message before restarting
+            self.s.proc = self.s.video_proc = object()
+            for t in range(start, start + 8):
+                self.keep(t)
+            self.assertEqual(self.r.snapshot()["failovers"], total)
+
+        with mock.patch.object(self.s, "_kill"):
+            self.h.switch(7, 0, "a", "2")
+            confirm(2, "2", 0)
+            refs[1]["disabled"] = True
+            self.h.feed_disabled(7, "a", "2")
+            confirm(10, "1", 0)
+            self.h.switch(7, 0, "a", "3", why="Lost video")
+            confirm(18, "3", 1)
+
+    def pump(self, engine, records):
+        self.s.proc.stderr = io.BytesIO("".join(
+            f"[{engine} stream] {line}\n" for line in records).encode())
+        self.s._pump_stderr(self.s.proc)
+
+    def test_writer_depletion_and_refill_between_status_polls(self):
+        self.s.proc = self.s.video_proc = SimpleNamespace()
+        self.keep(1)
+        self.pump("hlsloop", ["reserve: empty, video now arrives only as fast as the provider publishes it"])
+        records = []
+        reserve = HlsReserve(records.append)
+        reserve.observe(0, 1, 30)
+        self.assertFalse(records)
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 0)
+        for queued in (0, 0, 3, 0, 15, 16, 0):
+            reserve.observe(queued, 0, 30)
+        self.assertEqual(records, ["@depleted", "@refilled", "@depleted"])
+        self.pump("hlsloop", [line for line in records for _ in range(2)])
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
+        self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 0)
+
+    def test_engine_records_through_stderr(self):
+        for engine in ("hlsloop", "tsloop"):
+            with self.subTest(engine=engine):
+                self.s = self.session()
+                self.s.proc = self.s.video_proc = SimpleNamespace()
+                records = []
+                clock = InputClock(records.append)
+                clock.accepted(1, 4, 12)
+                self.pump(engine, records)
+                for t in range(1, 14):
+                    self.keep(t)
+                records.clear()
+                clock.accepted(7, 4, 4)
+                clock.accepted(13, 4, 0)
+                self.pump(engine, records + ["viewer buffer: more (lead now 10s, reserve 0s)"])
+                totals = self.s.recovery.snapshot()
+                self.assertEqual(totals["covered_stalls"], 1)
+                self.assertEqual(totals["covered_seconds"], 6)
+                self.assertEqual(totals["minimum_reserve_seconds"], 4)
+
+    def test_ts_refill_rearms_exhaustion(self):
+        self.s.proc = self.s.video_proc = SimpleNamespace()
+        self.keep(1)
+        empty = "reserve empty: nothing queued and the client lead is used up, playback will pause until video arrives"
+        self.pump("tsloop", ["viewer buffer: more (lead now 10s, reserve 0s)"])
+        self.assertIsNone(self.r.snapshot()["minimum_reserve_seconds"])
+        self.pump("tsloop", [empty, empty])
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 1)
+        self.pump("tsloop", ["reserve refilled to 10s", empty])
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
+
+    def test_reserve(self):
+        def report(line):
+            self.r.reserve(self.s.proc, self.s.cur_key, line)
+        report("reserve empty")
+        self.keep(1)
+        report("playlist stale 6s before new video arrived; reserve down to 1s")
+        report("playlist stale 5s before new video arrived; reserve down to 1s")
+        self.assertIsNone(self.r.snapshot()["covered_seconds"])
+        self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 1)
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 0)
+        report("reserve: empty")
+        report("reserve empty")
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 1)
+        report("reserve: refilled to 10s")
+        report("reserve empty")
+        self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 0)
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
+
+    def test_concurrent_history_and_final_after_handoff(self):
+        path = Path(self.h._history_path(7))
+        path.write_bytes(b'{"status": "legacy"}\n{\xff\n')
+        self.keep(1)
+        self.s.channel_id, self.s.name = 8, "Eight"
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(lambda _: self.h._history(self.s, "private"), range(10)))
+        self.assertEqual(len(self.h.recovery_history(7)), 1)
+        self.assertFalse(self.h.recovery_history(7)[0]["complete"])
+        self.assertFalse(self.h.recovery_history(8))
+        self.assertNotIn("private", path.read_text(errors="replace"))
+        current = Path(self.h._history_path(8)).read_text().splitlines()
+        self.assertEqual(len(current), 10)
+        self.assertEqual(json.loads(current[0])["channel"], "Eight")
+        self.assertEqual(json.loads(current[0])["status"], "private")
+        self.s.proc = None
+        self.h._sessions.append(self.s)
+        self.assertNotIn("recovery", self.h.status()[0])
+        done = threading.Event()
+        write = self.h._history
+
+        def close(*args):
+            write(*args)
+            done.set()
+        with mock.patch.object(self.h, "_history", close):
+            self.s.close()
+            self.s.close()
+            self.assertTrue(done.wait(3))
+        rows = self.h.recovery_history(7)
+        self.assertTrue(rows[0]["complete"])
+        self.assertEqual(set(rows[0]), {"t", "complete", "recovery"})
+        self.assertNotIn("private", json.dumps(rows))
+        self.assertEqual(path.read_text(errors="replace").count('"complete": true'), 1)
+
+    def test_slot_reuse_and_trim(self):
+        for i in range(25):
+            s = self.session()
+            with mock.patch("app.hub.time.time", return_value=i):
+                self.h._history(s, "status")
+        self.assertEqual([row["t"] for row in self.h.recovery_history(7)], list(range(24, 4, -1)))
+        with mock.patch.object(hub, "HISTORY_MAX", 1):
+            self.h._history(s, "status")
+        self.assertLess(len(self.h.recovery_history(7)), 20)
+
+    def test_manager_and_channel_guards(self):
+        route = next(row for row in server.Handler.ROUTES if row[1] == "/api/status/recovery")
+        req = SimpleNamespace(role="viewer", query={"channel_id": "999"},
+                              app=SimpleNamespace(store=SimpleNamespace(get=self.h._config), hub=self.h))
+        with self.assertRaises(server.ApiError) as err:
+            server.Handler._check_role(req, *route[2:])
+        self.assertEqual(err.exception.status, 403)
+        with mock.patch.object(self.h, "recovery_history") as read:
+            with self.assertRaises(server.ApiError):
+                server.Handler.h_status_recovery(req)
+            read.assert_not_called()
+
+    def test_engine_clock_and_overlap(self):
+        records = []
+        clock = InputClock(records.append)
+        clock.accepted(1, 4, 12)
+        clock.accepted(3, 4, 10)
+        clock.accepted(9, 4, 4)
+        clock.pause()
+        clock.accepted(20, 4, 8)
+        self.assertEqual(records.pop(0), "@primed")
+        self.assertEqual(len(records), 2)
+        proc, key = self.s.proc, self.s.cur_key
+        self.r.input_event(proc, key, records[0])
+        for t in range(1, 9):
+            self.keep(t)
+        self.r.input_event(proc, key, records[1])
+        self.assertEqual(self.r.snapshot()["covered_stalls"], 0)
+        for t in range(9, 13):
+            self.keep(t)
+        self.r.input_event(proc, key, records[1])
+        self.r.input_event(proc, key, "@input 0 3 7.000000 12.000000 2.000")
+        self.assertEqual(self.r.snapshot()["covered_stalls"], 1)
+        self.assertEqual(self.r.snapshot()["covered_seconds"], 9)
+        clock.switch()
+        clock.accepted(30, 4, 4)
+        self.assertTrue(records[-1].startswith("@input 1 1 "))
+
+    def test_no_coverage_for_missing_video_empty_or_restart(self):
+        proc, key = self.s.proc, self.s.cur_key
+        clock = InputClock(lambda line: self.r.input_event(proc, key, line))
+        clock.accepted(1, 4, 20)
+        for t in range(1, 10):
+            self.keep(t)
+        clock.accepted(9, 4, 0)
+        for t in range(15, 20):
+            self.keep(t)
+        clock.accepted(19, 4, 4)
+        for t in range(20, 26):
+            self.keep(t)
+        clock.accepted(26, 4, 4)
+        self.s.proc = self.s.video_proc = object()
+        for t in range(26, 31):
+            self.keep(t)
+        clock.accepted(31, 4, 5)
+        self.assertEqual(self.r.snapshot()["covered_seconds"], 0)
+
+    def test_replacement_rearms_on_positive_reserve(self):
+        for start in (1, 5, 9):
+            self.s.proc = self.s.video_proc = object()
+            for t in range(start, start + 4):
+                self.keep(t)
+            if start == 9:
+                self.r.input_event(self.s.proc, self.s.cur_key, "@primed")
+            else:
+                self.r.reserve(self.s.proc, self.s.cur_key, "status: stream 1 of 2, reserve 25s")
+            self.r.reserve(self.s.proc, self.s.cur_key, "[hlsloop stream] reserve: empty")
+            self.assertEqual(self.r.snapshot()["reserve_exhaustions"], start // 4)
+            for line in ("reserve empty", "reserve empty"):
+                self.r.reserve(self.s.proc, self.s.cur_key, line)
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 3)
+
+    def test_shutdown_bounds_stalled_final_writes(self):
+        # Hold the shared file lock until shutdown returns. Release it even if
+        # shutdown regresses to waiting forever.
+        with ThreadPoolExecutor(1) as pool:
+            with self.h._history_lock, mock.patch.object(hub, "HISTORY_FLUSH_SECONDS", 0.05):
+                for _ in range(2):
+                    self.h._final_history(self.session())
+                writers = list(self.h._writers)
+                pool.submit(self.h.shutdown).result(timeout=1)
+                self.assertEqual(len(writers), 2)
+                self.assertTrue(all(t.daemon and t.is_alive() for t in writers))
+        for worker in writers:
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+
+    def test_shutdown_shares_one_deadline_and_warns_once(self):
+        writers = [mock.Mock() for _ in range(3)]
+        self.h._writers = writers
+        for i, worker in enumerate(writers):
+            worker.is_alive.return_value = i > 0
+        with mock.patch.object(hub, "time") as clock, self.assertLogs(hub.log, "WARNING") as logs:
+            clock.monotonic.side_effect = [10, 10, 10.5, 12]
+            self.h.shutdown()
+        writers[0].join.assert_called_once_with(2)
+        writers[1].join.assert_called_once_with(1.5)
+        writers[2].join.assert_not_called()
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn("Pending writes: 2", logs.records[0].getMessage())
+
+    def test_shutdown_flushes_final(self):
+        self.keep(1)
+        self.s.proc = None
+        self.h._sessions.append(self.s)
+        with self.assertNoLogs(hub.log, "WARNING"):
+            self.h.shutdown()
+        self.assertTrue(self.h.recovery_history(7)[0]["complete"])
+        self.assertFalse(any(t.is_alive() for t in self.h._writers))
+
+
+@unittest.skipUnless(os.environ.get("COAX_TEST_CHROME"), "set COAX_TEST_CHROME for browser checks")
+class RecoveryPageTests(unittest.TestCase):
+    def test_poll_and_history(self):
+        from playwright.sync_api import sync_playwright
+
+        js = source("status.js")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["COAX_TEST_CHROME"])
+            for width, scheme in ((320, "dark"), (1200, "light")):
+                page = browser.new_page(viewport={"width": width, "height": 700}, color_scheme=scheme)
+                page.set_content('<main id="sessions"></main>')
+                page.add_style_tag(content=source("../app.css"))
+                page.add_script_tag(content="""
+                    const root = document, $ = s => document.querySelector(s), esc = String;
+                    const dvrPlays = [], fdrag = null, requests = [];
+                    const api = {recovery: () => new Promise((ok, fail) => requests.push({ok, fail}))};
+                    const cardInner = recoveryHtml;
+                    function draw(n) {
+                      drawSessions([{channel_id: 7, recovery: {covered_stalls: n, covered_seconds: 9,
+                        recoveries: n, failovers: null}}]);
+                    }
+                """ + js[js.index("function tunerKey"):js.index("function drmCardInner")]
+                    + js[js.index("function recoveryText"):js.index("function tcBadge")])
+                self.assertNotIn("section", page.evaluate("recoveryHtml({game:true, recovery:{}})"))
+                page.evaluate("draw(1)")
+                summary = page.locator("summary")
+                self.assertEqual(summary.inner_text(), "1 stall covered (9 s)")
+                summary.press("Enter")
+                page.wait_for_function("requests.length === 1")
+                page.evaluate("draw(2)")
+                self.assertTrue(summary.evaluate("s => s === document.activeElement && s.parentElement.open"))
+                self.assertEqual(summary.inner_text(), "2 stalls covered (9 s)")
+                self.assertIn("2 recoveries", page.locator("details").inner_text())
+                page.evaluate("void loadRecovery.call(document.querySelector('details'))")
+                page.evaluate("requests[1].fail()")
+                history = page.locator("section")
+                self.assertIn("Could not load", history.inner_text())
+                page.evaluate("requests[0].ok([])")
+                self.assertIn("Could not load", history.inner_text())
+                page.evaluate("void loadRecovery.call(document.querySelector('details'))")
+                page.evaluate("requests[2].ok([{t:1, complete:false, recovery:{recoveries:1}}])")
+                self.assertIn("Incomplete · 1 recovery", history.inner_text())
+                self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                page.close()
+            browser.close()
