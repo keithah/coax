@@ -79,6 +79,45 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(tables() + picture(0))
                 self.assertTrue(stream.handoff(("direct",), None))
 
+    def test_split_sei_at_handoff_and_during_alignment(self):
+        from tests.test_adbreaks import picture, tables
+
+        marks = share.adbreaks.admarks
+
+        def split(name):
+            packet = picture(1, key=False, more=marks._sei(name, 19))
+            cut = packet.index(marks.UUID) + 7
+            rest = packet[cut:]
+            first = packet[:4] + bytes([packet[4] + len(rest)]) + packet[5:6] + b"\xff" * len(rest) + packet[6:cut]
+            second = b"\x47\x01\x00\x31" + bytes([183 - len(rest), 0]) + b"\xff" * (182 - len(rest)) + rest
+            return first, second
+
+        for left, name, valid in ((None, "one", False), (20, "two", False), (20, "one", True)):
+            for stage in ("handoff", "align", "unfinished"):
+                with self.subTest(left=left, name=name, stage=stage):
+                    stream = share.Share(mock.Mock(reserve_empty=False))
+                    first, second = split(name)
+                    stream._keep(tables() + picture(0, more=marks._sei("one", left) if left else b""))
+                    if stage != "align":
+                        stream._keep(first)
+                    self.assertTrue(stream.handoff(("direct",), left))
+                    if stage == "align":
+                        stream._keep(first)
+                    scan = share._JoinScan.scan
+
+                    def append(reader, data, arrival):
+                        yield from scan(reader, data, arrival)
+                        if stage == "align" and data == first:
+                            stream._keep(second)
+
+                    if stage == "handoff":
+                        stream._keep(second)
+                    with mock.patch.object(share._JoinScan, "scan", append):
+                        accepted = stream.align(mock.Mock(dropped=False), ("direct",))
+                    self.assertEqual(accepted, valid and stage != "unfinished")
+                    if left is None and stage != "unfinished":
+                        self.assertTrue(stream._marked)
+
     def test_unmarked_direct_join_does_not_require_h264_pictures(self):
         from tests.test_adbreaks import picture, tables
 

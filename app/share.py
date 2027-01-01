@@ -31,6 +31,35 @@ def _gap(pts, previous):
     return previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1
 
 
+class _JoinScan(adbreaks.admarks.Marks):
+    """Resume an unfinished H.264 header without replaying table changes or discontinuities."""
+
+    pending = None
+
+    def scan(self, data, arrival):
+        limit = adbreaks.admarks.AHEAD * 188
+        if self.pending:
+            tail, packet, o, pts = self.pending
+            joined = tail + data[:limit - len(tail)]
+            head, cut = self._head(joined, 0, o + 9 + packet[o + 8], outgoing=True)
+            if self._ready(joined, 0, packet, o, pts, head, cut):
+                yield -len(tail), packet, o, pts, head, cut
+        for picture in self.pictures(data, outgoing=True):
+            if arrival or self._ready(data, *picture):
+                yield picture
+
+    def _ready(self, data, i, packet, o, pts, head, cut):
+        self.pending = None
+        if cut is not None or len(data) - i >= adbreaks.admarks.AHEAD * 188 or adbreaks.Pictures._mark(head):
+            return True
+        # A new video PES closes the previous header even if it had no slice.
+        for j in range(i + 188, len(data), 188):
+            if data[j + 1] & 0x40 and ((data[j + 1] & 31) << 8 | data[j + 2]) == self.video:
+                return True
+        self.pending = data[i:], packet, o, pts
+        return False
+
+
 class _AdRun:
     """Keep a match only while the same announced break continues."""
 
@@ -207,10 +236,10 @@ class Share:
         if left is None or arrival or marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
             latest_pts = latest_packet = None
-            scanner = marks.Marks()
+            scanner = _JoinScan()
             ad = _AdRun()
             run = scanner.video_run
-            for i, packet, _, pts, head, cut in scanner.pictures(whole, outgoing=True):
+            for i, packet, _, pts, head, cut in scanner.scan(whole, arrival):
                 if run != scanner.video_run or _gap(pts, latest_pts):
                     run = scanner.video_run
                     ad = _AdRun()
@@ -343,6 +372,8 @@ class Share:
                         or unmarked and self._marked or self.session.reserve_empty and not buffered):
                     return False
                 if self.end - offset < 188:
+                    if scanner.pending:
+                        return False  # a first mark or a change of break may still follow
                     if not unmarked:
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
                         # HISTORY limits arrival clock projection. A countdown match
@@ -361,7 +392,7 @@ class Share:
                 end = self.end - self.end % 188
             data = b"".join(reversed(tail))[offset - base:end - base]
             run = scanner.video_run
-            for i, packet, _, pts, head, cut in scanner.pictures(data, outgoing=True):
+            for i, packet, _, pts, head, cut in scanner.scan(data, start is not None):
                 if not unmarked and _gap(pts, previous):
                     return False
                 if start is None:
