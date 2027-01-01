@@ -117,6 +117,15 @@ def binary_cue(name, value):
         return None
 
 
+def cue_progress(value):
+    """Elapsed and total seconds for either form of CUE-OUT-CONT."""
+    so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
+    short = re.match(r"([\d.]+)/([\d.]+)", value)
+    so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
+    whole = _number(whole)
+    return _number(so_far), whole
+
+
 def cue_duration(value):
     """Seconds, None for an open cue, zero for an explicit non-break."""
     found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
@@ -267,11 +276,10 @@ class Marks:
                 if name[-4:] == "CONT":
                     if self.open:
                         continue
-                    so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
-                    short = re.match(r"([\d.]+)/([\d.]+)", value)
-                    so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
-                    whole = _number(whole)
-                    left = whole and whole - (_number(so_far) or 0.0)
+                    elapsed, whole = cue_progress(value)
+                    if whole is not None and whole > LONGEST:
+                        continue
+                    left = whole and whole - (elapsed or 0.0)
                     if self.lost and not left:
                         continue
                 else:

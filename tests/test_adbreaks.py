@@ -838,6 +838,14 @@ class AdsTests(RelayCase):
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-IN", "#EXT-X-CUE-IN"]))
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-OUT:30"]))
 
+    def test_continuation_near_the_end_of_a_program_is_not_an_ad(self):
+        self.media = playlist(12, {1: "#EXT-X-CUE-OUT-CONT:2500/3600",
+                                   2: "#EXT-X-CUE-OUT-CONT:ElapsedTime=2506,Duration=3600",
+                                   3: '#EXT-X-DATERANGE:ID="p",START-DATE="2026-12-29T12:00:18Z",PLANNED-DURATION=3600,SCTE35-OUT=0x01',
+                                   4: '#EXT-X-DATERANGE:ID="q",START-DATE="2026-12-29T12:00:24Z",END-DATE="2026-12-29T13:00:24Z",SCTE35-OUT=0x01'})
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "ready")
+
     def test_unmarked_channel_keeps_the_normal_join(self):
         self.media = playlist(12)
         self.playing_bridge(tables() + picture(50))

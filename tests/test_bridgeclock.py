@@ -29,6 +29,7 @@ class PictureTests(unittest.TestCase):
             clock.remove(clock.joiner)
             self.assertIsNone(clock.advancing)
             self.assertFalse(clock.targets)
+            self.assertEqual(clock.next_check, 0)
 
     def test_no_speedup_without_buffer_or_when_peers_disagree(self):
         for buffered, peer, until in ((False, 0, 20), (True, 0.045, 20), (True, 0, 11)):

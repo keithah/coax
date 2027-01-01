@@ -69,8 +69,7 @@ def _playlist_cues(lines):
             skip_return = False
             continue
         if tag == "#EXT-X-CUE-OUT-CONT":
-            whole = re.search(r"(?i)(?:^\s*[\d.]+/|\bduration=)([\d.]+)", value)
-            length = admarks._number(whole[1]) if whole else None
+            _, length = admarks.cue_progress(value)
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
             skip_return = True
@@ -82,6 +81,13 @@ def _playlist_cues(lines):
             ident = attrs.get("ID")
             if "SCTE35-OUT" in attrs:
                 length = admarks._number(attrs.get("DURATION"))
+                if length is None and "END-DATE" in attrs and "START-DATE" in attrs:
+                    try:
+                        length = admarks._date(attrs["END-DATE"]) - admarks._date(attrs["START-DATE"])
+                    except ValueError:
+                        pass
+                if length is None:
+                    length = admarks._number(attrs.get("PLANNED-DURATION"))
                 if (length is None or 0 < length <= admarks.LONGEST) and admarks._is_ad(attrs["SCTE35-OUT"]):
                     return True
                 if ident:

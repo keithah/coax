@@ -46,7 +46,8 @@ class Pictures:
             self.advancing = None
         self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
-        self.targets.pop(viewer, None)
+        if self.targets.pop(viewer, None) and not self.targets:
+            self.next_check = 0
         if self.pending and viewer in self.pending[1]:
             self.pending = None
 
