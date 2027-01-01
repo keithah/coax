@@ -1065,7 +1065,7 @@ class Links:
         with self.lock:
             self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
 
-    def poll(self, device_code, create, active_url=lambda: ""):
+    def poll(self, device_code, create, registration=lambda: ("", False)):
         """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
         profile).
         create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
@@ -1079,10 +1079,11 @@ class Links:
             if not link:
                 return "expired"
             if "url" in link:
-                if link["url"] != active_url():
+                url, active = registration()
+                if link["url"] != url:
                     del self.items[device_code]
                     return "expired"
-                if not link["ready"]:
+                if not active or not link["ready"]:
                     return "pending"
             if link["polled"] is not None and now - link["polled"] < LINK_POLL:
                 return "slow_down"

@@ -3103,7 +3103,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"token": token, "device_id": device_id, "user": account["name"],
                     "role": self._device_role(account, opened, made)}
         device_code = self._body_object(limit=4096).get("device_code")
-        answer = self.app.links.poll(device_code, create, self.app.discovery.active_url)
+        answer = self.app.links.poll(device_code, create, self.app.discovery.registration)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
@@ -4002,6 +4002,8 @@ class Handler(BaseHTTPRequestHandler):
             except lazy("app.discovery").Unavailable as exc:
                 log.warning("Remote TV approval unavailable (%s).", exc)
                 fails.refund(address)
+                if isinstance(exc, lazy("app.discovery").ClaimLimited):
+                    raise ApiError(429, "Too many remote pairing attempts. Wait a minute and try the same code again.") from None
                 if isinstance(exc, lazy("app.discovery").LostRegistration):
                     raise ApiError(503, "Renewing remote discovery. Try the same code again in a few seconds.") from None
                 raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None

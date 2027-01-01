@@ -24,6 +24,10 @@ class LostRegistration(Unavailable):
     """The service has not consumed the code."""
 
 
+class ClaimLimited(Unavailable):
+    """The directory rejected the request before reading the code."""
+
+
 class Discovery:
     def __init__(self, app):
         self.app = app
@@ -56,6 +60,8 @@ class Discovery:
                 self.until = 0
                 self.wake.set()
                 raise LostRegistration("/claim HTTP 410")
+            if path == "/claim" and r.status_code == 429:
+                raise ClaimLimited("/claim HTTP 429")
             if r.status_code != 200:
                 raise Unavailable(f"{path} HTTP {r.status_code}")
             data = r.json()
@@ -82,9 +88,16 @@ class Discovery:
             self.call("/register", id=self.app.identity["id"], url=url)
             self.published, self.until = url, now + 295
 
-    def active_url(self):
+    def registration(self):
+        """Keep the eligible address during a renewal lapse, but suspend redemption."""
         url = self.published
-        return url if url and url == self.address() and time.monotonic() < self.until else ""
+        if not url or url != self.address():
+            return "", False
+        return url, time.monotonic() < self.until
+
+    def active_url(self):
+        url, active = self.registration()
+        return url if active else ""
 
     def active(self):
         return bool(self.active_url())

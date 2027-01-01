@@ -432,6 +432,27 @@ class LinkApiTests(ClientApiCase):
                 self.assertTrue(answer["active"])
                 self.assertEqual(answer["remember"], discovery.SERVICE + "/#" + service.handle if role == "admin" else "")
 
+    def test_admin_device_cannot_get_the_lookup_handle(self):
+        self.discovery()
+        token = self.app.devices.create(self.app.users.id_of("Keith"), "Phone", "app", "admin")[1]
+        headers = {"Authorization": "Bearer " + token, "X-Forwarded-For": "203.0.113.9"}
+        status, answer = self.request("GET", "/api/discovery", headers=headers)[:2]
+        self.assertEqual(status, 200)
+        self.assertTrue(answer["active"])
+        self.assertIsNone(answer["signed_role"])
+        self.assertEqual(answer["remember"], "")
+
+    def test_start_wakes_discovery_on_config_changes(self):
+        service = self.app.discovery
+        with mock.patch.object(discovery.threading, "Thread") as thread:
+            service.start()
+            self.assertEqual(thread.call_args.kwargs["target"], service.run)
+            thread.return_value.start.assert_called_once_with()
+        for enabled in (True, False):
+            service.wake.clear()
+            self.store.update(lambda c: c["access"].update(remote_discovery=enabled))
+            self.assertTrue(service.wake.is_set())
+
     def test_registration_renewal_and_expiry(self):
         with mock.patch.object(discovery.time, "monotonic", return_value=1000) as now:
             service = self.discovery()
@@ -472,6 +493,48 @@ class LinkApiTests(ClientApiCase):
         self.assertNotIn("123456", str(logs.output))
         for _ in range(auth.FAIL_LIMIT):
             self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_only_a_rate_limit_before_claim_allows_retrying_the_same_code(self):
+        service = self.discovery()
+        service.call.side_effect = discovery.Discovery.call.__get__(service)
+        with mock.patch.object(discovery.requests, "post") as post:
+            limited = mock.Mock(status_code=429)
+            claimed = mock.Mock(status_code=200)
+            claimed.json.return_value = service.call.return_value
+            post.side_effect = [limited, claimed, limited]
+            status, result = self.approve("123456", "Sam")
+            self.assertEqual(status, 429)
+            self.assertIn("same code", result["error"])
+            self.assertTrue(service.active())
+            status, result = self.approve("123456", "Sam")
+            self.assertEqual(status, 503)
+            self.assertIn("new code", result["error"])
+            self.assertFalse(self.app.links.items)
+        service.call.side_effect = None
+        service.call.return_value = {}
+        for _ in range(auth.FAIL_LIMIT):
+            self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_approved_link_waits_for_renewal_without_extending_its_lifetime(self):
+        service = self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+        for reason in ("renew", "expire", "revoke", "ineligible"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.approve("123456", "Sam")[0], 200)
+                service.until = 0
+                self.assertEqual(self.poll(link)[1], {"status": "pending"})
+                if reason == "expire":
+                    for item in self.app.links.items.values():
+                        item["started"] -= auth.LINK_SECONDS
+                elif reason == "revoke":
+                    self.app.links.end_user(self.app.users.id_of("Sam"))
+                elif reason == "ineligible":
+                    with mock.patch.object(self.app.users, "none_made", return_value=True):
+                        self.assertEqual(self.poll(link)[1], {"status": "expired"})
+                service.sync()
+                if reason == "renew":
+                    self.assertEqual(self.poll(link)[1]["user"], "Sam")
+                self.assertEqual(self.poll(link)[1], {"status": "expired"})
 
     def test_default_user_device_cannot_approve_away(self):
         service = self.discovery()
