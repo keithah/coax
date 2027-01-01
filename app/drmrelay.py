@@ -511,7 +511,7 @@ class Relay:
         self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
-    def source(self, play, sources, starts):
+    def source(self, play, sources, starts, *, viewer, expected=None):
         """Which of the streams in `sources` a play gets: the first when it starts, then always the same. None when that
         one is gone: the app starts again."""
         now = time.monotonic()
@@ -519,6 +519,14 @@ class Relay:
             self._sources = {k: v for k, v in self._sources.items() if v[0] > now}
             kept = None if starts else self._sources.get(play)
             source = kept[1] if kept else next(iter(sources), None)
+            current = self._plays.get(viewer)
+            if starts:
+                if current is None or current is not expected or current["source"] != source:
+                    return None
+            elif (current and current["seen"] + HELD_FOR > now
+                  and (current["user"], current["uid"], current["system"]) == (play[0], *play[2:])):
+                # A license can arrive between the claim and the manifest pin.
+                source = current["source"] or source
             if source not in sources:
                 return None
             self._sources[play] = (now + SOURCE_FOR, source)

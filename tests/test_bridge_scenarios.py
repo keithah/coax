@@ -77,6 +77,45 @@ class BridgeScenarios(relay.RelayCase):
                 self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
                 self.assertIsNot(drm.current(who), source["play"])
 
+    def test_delayed_fallback_cannot_pin_a_new_play_to_its_license(self):
+        drm, fc = self.app.drm, relay.fastchannels
+        with fc.state_lock("fc1"):
+            state = fc.load_state("fc1")
+            state["resolved"]["10"] = {k: v.replace(relay.FP, "/play/other/fairplay") if isinstance(v, str) else v
+                                       for k, v in state["resolved"]["9"].items()}
+            fc.save_state("fc1", state)
+        self.fake.set("/play/other/fairplay/license", (200, {}, b"OTHER"))
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
+            {"provider": "fc1", "stream_id": "10"}))
+        for path in ("manifest", "warp/manifest"):
+            with self.subTest(path=path):
+                pending, release = threading.Event(), threading.Event()
+                source, claim = drm.source, server.Handler._claim
+
+                def busy(handler, row, *args):
+                    if not pending.is_set() and row[1][1] == "9":
+                        return False
+                    return claim(handler, row, *args)
+
+                def delayed(play, sources, starts, **kwargs):
+                    if starts and sources == [("fc1", "10")]:
+                        pending.set()
+                        self.assertTrue(release.wait(5))
+                    return source(play, sources, starts, **kwargs)
+
+                with mock.patch.object(server.Handler, "_claim", busy), mock.patch.object(drm, "source", delayed), \
+                        ThreadPoolExecutor(1) as pool:
+                    first = pool.submit(self.drm, "/3/fairplay/" + path)
+                    try:
+                        self.assertTrue(pending.wait(5))
+                        self.assertEqual(self.drm("/3/fairplay/manifest")[2], relay.CDN)
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result()[0], 409)
+                self.assertEqual(next(iter(drm._sources.values()))[1], ("fc1", "9"))
+                self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
+                self.assertEqual(drm.held()[0][-1], "9")
+
     def test_three_concurrent_checks_choose_one_starter(self):
         tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]
         barrier = threading.Barrier(3, timeout=5)

@@ -3364,13 +3364,13 @@ class Handler(BaseHTTPRequestHandler):
         self._need_channel(uid)
         sources = [row for row in pvr.drm_sources(cfg, found[0], fc_states) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
+        me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         if starts and sources:
             def fields(row):
                 # Not req_data: a FairPlay player sends its raw key request to coax's own address (54 of 54 channels on
                 # several services differ in it, and in nothing else).
                 return [pvr.relay_drm(*row[3:])[system][1].get(key) for key in pvr._RELAY_KEYS
                         if not (system == "fairplay" and key == "req_data")]
-            me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
 
             def take(row):
                 self._drm_stream = row[1]
@@ -3387,8 +3387,11 @@ class Handler(BaseHTTPRequestHandler):
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
                 raise ApiError(409, recorder.SOURCE_FULL)
-        source = self.app.drm.source(play, [row[1] for row in sources], starts)
+        source = self.app.drm.source(play, [row[1] for row in sources], starts, viewer=me,
+                                     expected=self._drm_noted if starts and sources else None)
         if source is None:
+            if starts and sources:
+                raise ApiError(409, "the device started another play")
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
         self._drm_stream = source   # what _drm_play counts

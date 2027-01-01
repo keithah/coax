@@ -1010,11 +1010,9 @@ class WarpTests(RelayCase):
 
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
-        started, real = [], self.app.drm.source
-        with mock.patch.object(self.app.drm, "source", lambda play, sources, starts: started.append(starts)
-                               or real(play, sources, starts)):
+        with mock.patch.object(self.app.drm, "source", wraps=self.app.drm.source) as source:
             self.open()
-        self.assertEqual(started, [True])
+        self.assertEqual([call.args[2] for call in source.call_args_list], [True])
 
     def test_warp_remembers_an_early_start_only_in_the_master(self):
         self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
