@@ -619,6 +619,44 @@ class LinkApiTests(ClientApiCase):
         service.sync()
         self.assertEqual(service.call.call_args_list[-2:], [mock.call("/remove")] * 2)
 
+    def test_tunnel_restart_suspends_approvals_until_same_address_registers(self):
+        service = self.app.discovery
+        link = {"device_code": "remote:" + "a" * 64}
+        proof = hashlib.sha256(("a" * 64).encode()).hexdigest()
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with mock.patch.object(self.app, "tunnel") as tunnel, \
+                mock.patch.object(service, "call", return_value={"proof": proof}) as call:
+            for mode, outcome in (("account", "resume"), ("free", "changed"),
+                                  ("account", "error"), ("account", "off")):
+                with self.subTest(outcome=outcome):
+                    url = "https://tv.example.org"
+                    state = {"mode": mode, "hostname": "tv.example.org" if mode == "account" else "",
+                             "state": "connected", "url": url}
+                    tunnel.status.return_value = state
+                    service.sync()
+                    self.assertEqual(self.approve("123456", "Sam")[0], 200)
+                    call.reset_mock()
+                    for phase in ("restarting", "starting"):
+                        state.update(state=phase, url="")
+                        self.assertEqual(self.poll(link)[1], {"status": "pending"})
+                        service.sync()
+                        self.assertFalse(service.active())
+                        self.assertEqual(self.poll(link)[1], {"status": "pending"})
+                        call.assert_not_called()
+                    if outcome in ("error", "off"):
+                        state.update(state=outcome)
+                        service.sync()
+                        call.assert_called_once_with("/remove")
+                    else:
+                        if outcome == "changed":
+                            url = "https://other.example.org"
+                        state.update(state="connected", url=url)
+                        service.sync()
+                        call.assert_called_once_with("/register", id=self.app.identity["id"], url=url)
+                    if outcome == "resume":
+                        self.assertEqual(self.poll(link)[1]["user"], "Sam")
+                    self.assertEqual(self.poll(link)[1], {"status": "expired"})
+
     def test_tunnel_claim_failures_leave_no_usable_grant(self):
         from app.discovery import Unavailable
         service = self.app.discovery

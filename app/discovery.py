@@ -34,19 +34,36 @@ class Discovery:
         self.key = hmac.digest(app.identity["key"].encode(), b"coax remote registration v1", "sha256").hex()
         self.handle = hashlib.sha256(self.key.encode()).hexdigest()
         self.published = ""
+        self.tunnel_mode = None
         self.until = 0
         self.remove_until = 0
         self.wake = threading.Event()
         self.stopped = False
 
-    def address(self):
+    def _target(self):
+        """Return the eligible origin, tunnel mode and whether cloudflared is restarting."""
         access = self.app.store.get()["access"]
         if not access["remote_discovery"] or self.app.users.none_made():
-            return ""
+            return "", None, False
         if access["remote_url"]:
-            return remote_origin(access["remote_url"])
+            return remote_origin(access["remote_url"]), None, False
         state = self.app.tunnel.status() if self.app.tunnel else {}
-        return remote_origin(state.get("url")) if state.get("state") == "connected" else ""
+        mode = state.get("mode", "free")
+        if state.get("state") == "connected" and mode != "off":
+            return remote_origin(state.get("url")), mode, False
+        if state.get("state") in ("starting", "restarting") and mode == self.tunnel_mode:
+            # A quick tunnel has no address until cloudflared reports one.
+            # An account tunnel already knows its configured hostname.
+            url = state.get("url")
+            if mode == "account":
+                url = "https://" + state.get("hostname", "")
+            if self.published and (not url or remote_origin(url) == self.published):
+                return self.published, mode, True
+        return "", None, False
+
+    def address(self):
+        url, _, restarting = self._target()
+        return "" if restarting else url
 
     def call(self, path, **body):
         if not SERVICE.startswith("https://"):
@@ -72,7 +89,10 @@ class Discovery:
         raise Unavailable(f"{path} invalid response")
 
     def sync(self):
-        url = self.address()
+        url, mode, restarting = self._target()
+        if restarting:
+            self.until = 0
+            return
         if self.published and url != self.published:
             self.published, self.until = "", 0
             self.app.links.cancel_all_remote()
@@ -87,13 +107,15 @@ class Discovery:
             self.remove_until = now + 305
             self.call("/register", id=self.app.identity["id"], url=url)
             self.published, self.until = url, now + 295
+        self.tunnel_mode = mode
 
     def registration(self):
         """Keep the eligible address during a renewal lapse, but suspend redemption."""
         url = self.published
-        if not url or url != self.address():
+        target, _, restarting = self._target()
+        if not url or url != target:
             return "", False
-        return url, time.monotonic() < self.until
+        return url, not restarting and time.monotonic() < self.until
 
     def active_url(self):
         url, active = self.registration()
