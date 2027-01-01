@@ -32,10 +32,9 @@ def _gap(pts, previous):
     return previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1
 
 
-class _JoinScan(adbreaks.admarks.Marks):
-    """Resume an unfinished H.264 header without replaying table changes or discontinuities."""
+class _SourceScan(adbreaks.admarks.Marks):
+    """Check for source announcements even before the first identified picture."""
 
-    pending = None
     prefix = b""
     announced = False
 
@@ -65,6 +64,20 @@ class _JoinScan(adbreaks.admarks.Marks):
                 self.prefix = None
                 return
 
+    def pictures(self, data, *, outgoing):
+        for picture in super().pictures(data, outgoing=outgoing):
+            if self.prefix is not None:
+                self._prefix(data, picture[0])
+            yield picture
+        if self.prefix is not None:
+            self._prefix(data, None)
+
+
+class _JoinScan(_SourceScan):
+    """Resume an unfinished H.264 header without replaying table changes or discontinuities."""
+
+    pending = None
+
     def scan(self, data, arrival):
         limit = adbreaks.admarks.AHEAD * 188
         if self.pending:
@@ -74,12 +87,8 @@ class _JoinScan(adbreaks.admarks.Marks):
             if self._ready(joined, 0, packet, o, pts, head, cut):
                 yield -len(tail), packet, o, pts, head, cut
         for picture in self.pictures(data, outgoing=True):
-            if self.prefix is not None:
-                self._prefix(data, picture[0])
             if self._ready(data, *picture) or arrival:
                 yield picture
-        if self.prefix is not None:
-            self._prefix(data, None)
 
     def _ready(self, data, i, packet, o, pts, head, cut):
         self.pending = None
@@ -562,8 +571,14 @@ class Share:
                     skip = min(self._ad_skip, len(data))
                     self._ad_skip -= skip
                     data = data[skip:]
-                if data and self.ads.pictures.feed(data) and offset >= feed_start:
-                    announced = True
+                if data:
+                    # Pictures replaces its reader on every gap, including a parse failure.
+                    pictures = self.ads.pictures
+                    if not isinstance(pictures.reader, _SourceScan):
+                        pictures.reader = _SourceScan()
+                    reader = pictures.reader
+                    if (pictures.feed(data) or reader.announced) and offset >= feed_start:
+                        announced = True
             if announced:
                 self._remember_mark(feed, feed_start)
             return self.ads.during(at)

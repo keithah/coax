@@ -153,6 +153,32 @@ class ConcurrentJoinTests(unittest.TestCase):
         second = b"\x47\x01\x00\x31" + bytes([183 - len(rest), 0]) + b"\xff" * (182 - len(rest)) + rest
         return first, second
 
+    def test_break_poll_remembers_source_before_retained_tables(self):
+        from tests.test_adbreaks import picture, tables
+
+        for name in ("one", "quiet-1"):
+            for stage in ("first", "gap", "switch"):
+                with self.subTest(name=name, stage=stage):
+                    stream = share.Share(mock.Mock(cur_key=("fc", "8"), reserve_empty=False))
+                    now = time.monotonic()
+                    with mock.patch.object(share.time, "monotonic", return_value=now - share.HISTORY - 1):
+                        stream._keep(tables() + picture(0))
+                        if stage == "gap":
+                            stream.breaks(0)
+                        stream._keep(tables())
+                    first, second = self.split_mark(name)
+                    stream._keep(first + second[:30])
+                    self.assertFalse(stream.breaks(1))
+                    self.assertFalse(stream._marked)
+                    if stage == "switch":
+                        stream.session.cur_key = ("fc", "9")
+                    stream._keep(second[30:] + tables() + picture(2))
+                    self.assertFalse(stream.breaks(1))  # veto only, no dated event
+                    with mock.patch.object(share.time, "monotonic", return_value=now + share.HISTORY + 6):
+                        stream._keep(tables() + picture(3))
+                        self.assertEqual(len(stream.chunks), 1)
+                        self.assertEqual(stream.handoff(("direct",), None), name == "quiet-1" or stage == "switch")
+
     def test_mark_before_first_retained_tables_only_rules_out_unmarked_switch(self):
         from tests.test_adbreaks import picture, tables
 
