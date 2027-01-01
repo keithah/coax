@@ -51,8 +51,6 @@ class Discovery:
         mode = state.get("mode", "free")
         if state.get("state") == "connected" and mode != "off":
             return remote_origin(state.get("url")), mode, False
-        if state.get("state") == "starting" and mode != "off" and not self.published:
-            return "", mode, True
         if state.get("state") in ("starting", "restarting") and mode == self.tunnel_mode:
             # A quick tunnel has no address until cloudflared reports one.
             # An account tunnel already knows its configured hostname.
@@ -61,6 +59,9 @@ class Discovery:
                 url = "https://" + state.get("hostname", "")
             if self.published and (not url or remote_origin(url) == self.published):
                 return self.published, mode, True
+        if state.get("state") == "starting" and mode != "off":
+            # Withdraw any previous address while the new tunnel comes up.
+            return "", mode, True
         return "", None, False
 
     def call(self, path, **body):
