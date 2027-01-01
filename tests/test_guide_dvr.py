@@ -248,7 +248,8 @@ class ReadTest(GuideCase):
         for device in (MAIN, TUNER):
             windows = [{k: int(v[0]) for k, v in urllib.parse.parse_qs(p.split("?")[1]).items()}
                        for p in self.dvr.guide_paths(device)]
-            self.assertEqual(windows[0]["time"], NOW - 3 * HOUR)
+            self.assertEqual(len(windows), 15)
+            self.assertEqual(windows[0]["time"], NOW - DAY)
             self.assertEqual(windows[-1]["time"] + windows[-1]["duration"], NOW + 14 * DAY)
             self.assertLessEqual(max(w["duration"] for w in windows), DAY)
             for a, b in zip(windows, windows[1:]):
@@ -265,10 +266,10 @@ class ReadTest(GuideCase):
         self.assertEqual(self.channels()["odd/id ?/1"]["source"], "odd/id ?")     # no FriendlyName
 
     def test_airing_in_two_answers_is_stored_once(self):
+        self.dvr.add(TUNER, "7.2", NOW - HOUR // 2, "Across the boundary")
         self.read()
-        boundary = NOW - 3 * HOUR + DAY
-        crossing = [p for p in self.programs(MAIN + "/coax-1") if p.start < boundary < p.stop]
-        self.assertEqual([p.title for p in crossing], ["Raccoon Midnight"])
+        crossing = [p for p in self.programs(TUNER + "/7.2") if p.start < NOW < p.stop]
+        self.assertEqual([p.title for p in crossing], ["Across the boundary"])
 
     def test_airing_longer_than_a_day_is_stored_once(self):
         self.dvr.add(TUNER, "7.2", NOW, "Badger Marathon", length=3 * DAY)

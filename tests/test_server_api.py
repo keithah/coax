@@ -2751,7 +2751,7 @@ class ClientEpgTest(ApiTestCase):
     def _stub_one_game(self, game_start, game_stop, title="Home v Away"):
         """One game channel (6000) in `numbered`, its programme served from the xmltv stub's
         game_entries (the test_pvr_api seam): the handler must window it by the client's
-        start/end, not pvr.epg's now-3h/+3d defaults."""
+        start/end, not pvr.epg's now-24h/+3d defaults."""
         import xml.etree.ElementTree as ET
         game = {"id": "900000000", "game_number": 6000, "uuid": "game-6000", "name": "Game", "streams": []}
         self.stubs["app.guide.output"].numbered = lambda cfg, lid: [(game, "6000", "Game")]
@@ -2767,7 +2767,7 @@ class ClientEpgTest(ApiTestCase):
         self.stubs["app.guide.xmltv"].game_entries = lambda cfg, lid, now=None: ([], [elem])
 
     def test_epg_game_outside_client_window_absent(self):
-        # The game sits a day out: inside pvr.epg's default window (now-3h..+3d) but outside
+        # The game sits a day out: inside pvr.epg's default window (now-24h..+3d) but outside
         # the requested hour, so it is absent only when the handler passes start/end through.
         now = int(time.time())
         self._stub_one_game(now + 86400, now + 86400 + 3600)

@@ -59,13 +59,14 @@ def _channels(config, games):
                         if len(teams) != 2:
                             continue
                         if start not in on:
-                            on[start] = [p for ps in reader.programs(list(keys), start - near, start + near + 1).values()
+                            programs = reader.programs(list(keys), start - near, start + near + 1, fresh_only=True)
+                            on[start] = [p for ps in programs.values()
                                          for p in ps if abs(p.start - start) <= near and (p.program_id or not need_id)]
                         for prog in on[start]:
                             if match._names_game(prog, teams):
                                 hits.setdefault(game["key"], set()).update(keys[prog.channel])
                         if need_id:
-                            later = reader.programs(list(keys), start + near, start + near + 1)
+                            later = reader.programs(list(keys), start + near, start + near + 1, fresh_only=True)
                             shown.update((game["key"], cid) for key, progs in later.items()
                                          if any(p.program_id for p in progs) for cid in keys[key] & hinted)
                         if reader.damaged:
@@ -137,7 +138,7 @@ def own_shows(config, reader):
         teams, at = match._teams(game), game["start"] + int(common.CLOCK_NEAR.total_seconds())
         here, known, other = set(), set(), set()
         if at not in on:
-            on[at] = reader.programs(list(keys), at, at + 1)
+            on[at] = reader.programs(list(keys), at, at + 1, fresh_only=True)
         for key, programs in on[at].items():
             refs = set().union(*(streams[cid] for cid in keys[key]))
             for prog in programs:

@@ -32,8 +32,8 @@ class IndexTest(unittest.TestCase):
         index._logged.clear()
         self.now = 1796587200
 
-    def write(self, source, programs, now=None, channel="c1"):
-        w = index.Writer(source, now=now or self.now)
+    def write(self, source, programs, now=None, channel="c1", origin=""):
+        w = index.Writer(source, now=now or self.now, origin=origin)
         w.channel(channel, {"name": "Chan"})
         for p in programs:
             w.program(channel, *p)
@@ -73,12 +73,170 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(index.horizon("dvr"), n + 9000)
         self.assertIsNone(index.horizon("nothing"))
 
+    def test_refresh_preserves_only_missing_completed_history_of_the_same_feed(self):
+        n = self.now
+        old = [(n-500, n-400, "Keep", "Sub", "Desc", "http://img/x.png", "EP0102", "S1", ("A", "B")),
+               (n-400, n-300, "Inferred", "", "", "", "", "", (), False),
+               (n-300, n-100, "Old"), (n-100, n+10, "Live")]
+        self.write("xmltv-a", old, origin="a")
+        with index.Reader("xmltv-a") as reader:
+            kept = reader.programs(["c1"], n-index.KEEP_BEFORE, n-300)["c1"]
+        self.assertEqual(len(kept), 2)
+        self.write("xmltv-a", [(n-210, n-100, "Correction"), (n-100, n+10, "Now")], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            rows = reader.programs(["c1"], n-index.KEEP_BEFORE, n+100)["c1"]
+            self.assertEqual(rows[:2], kept)
+            self.assertEqual([reader.has_explicit_stop(p) for p in rows[:2]], [True, False])
+            self.assertEqual([p.title for p in rows[2:]], ["Correction", "Now"])
+        self.assertEqual(self.write("xmltv-a", [(n, n+100, "Different")], origin="b"), 1)
+        self.assertEqual(self.write("xmltv-a", [(n+200, n+300, "Other")], now=n+200, channel="c2", origin="b"), 1)
+
+    def test_refresh_keeps_the_current_show_for_replay_but_drops_unstarted_shows(self):
+        n = self.now
+        self.write("xmltv-a", [(n-100, n+100, "Current"), (n+100, n+150, "Unstarted")], origin="a")
+        for now in (n, n+120):
+            self.write("xmltv-a", [(n+150, n+200, "Next")], now=now, origin="a")
+            with index.Reader("xmltv-a") as reader:
+                rows = reader.programs(["c1"], n-100, n+200)["c1"]
+                self.assertEqual([p.title for p in rows], ["Current", "Next"])
+
+    def test_history_stops_at_the_disk_reserve_without_losing_the_fresh_schedule(self):
+        n = self.now
+        self.write("xmltv-a", [(n-200, n-100, "First"), (n-100, n, "Second")], origin="a")
+        with index.Writer("xmltv-a", now=n, origin="a") as writer:
+            writer.program("c1", n, n+100, "New")
+            with mock.patch.object(index, "BATCH", 1), mock.patch.object(
+                    index, "_check_room", side_effect=[None, None, index.NoRoom()]):
+                self.assertEqual(writer.commit(), 1)
+        with index.Reader("xmltv-a") as reader:
+            self.assertEqual([p.title for p in reader.programs(["c1"], n-300, n+100)["c1"]], ["New"])
+
+    def test_matching_can_exclude_history_from_search_and_start_times(self):
+        n = self.now
+        self.write("xmltv-a", [(n-100, n, "Game old")], origin="a")
+        self.write("xmltv-a", [(n, n+100, "Game new")], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            for fresh, want in ((True, ["Game new"]), (False, ["Game old", "Game new"])):
+                hits = reader.search("Game", ["c1"], n-200, n+200, 10, fresh_only=fresh)
+                self.assertEqual([p.title for p in hits], want)
+                hits = reader.starting([(n-200, n+200)], ["c1"], lambda *_: True, fresh_only=fresh)
+                self.assertEqual([p.title for p in hits], want)
+
+    def test_history_reapplies_current_login_redaction(self):
+        n = self.now
+        image = "https://example.test/secretword/img.png"
+        self.write("xmltv-a", [(n-200, n-100, "Keep", "Sub", "secretword", image)], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            old = reader.programs(["c1"], n-300, n)["c1"][0]
+            self.assertEqual((old.desc, old.image), ("secretword", image))
+        logins = guide.Logins({"providers": [{"lines": [{"username": "someone", "password": "secretword"}]}]})
+        with index.Writer("xmltv-a", now=n, origin="a", logins=logins) as writer:
+            writer.program("c1", n, n+100, "New")
+            writer.commit()
+        with index.Reader("xmltv-a") as reader:
+            kept = reader.programs(["c1"], n-300, n)["c1"][0]
+            self.assertEqual((kept.title, kept.desc, kept.image), ("Keep", "", ""))
+
+    def test_gap_keeps_completed_history_only_on_declared_channels(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old"), (n, n+100, "Stale")], origin="same")
+        with index.Writer("dvr", now=n, origin="same") as writer:
+            writer.channel("c1", {"name": "Gap"})
+            writer.program("c2", n, n+100, "Live")
+            self.assertEqual(writer.commit(), 2)
+        with index.Reader("dvr") as reader:
+            self.assertEqual([p.title for p in reader.programs(["c1"], n-200, n+200)["c1"]], ["Old"])
+
+    def test_damaged_history_does_not_block_a_fresh_schedule(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old")], origin="same")
+        previous = index.Reader("dvr")
+        previous._fields = "p.missing_column"
+        with mock.patch.object(index, "open_reader", return_value=previous):
+            self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
+        self.assertTrue(previous.damaged)
+        with index.Reader("dvr") as reader:
+            self.assertEqual(reader.programs(["c1"], n, n+100)["c1"][0].title, "Live")
+
+    def test_guide_address_is_not_saved_in_the_index(self):
+        url = "https://example.test/listings?password=private-marker"
+        sink = index.provider_sink("private", url)
+        sink.element(ET.Element("channel", id="c"))
+        sink.commit()
+        with open(index.path("xmltv-private"), "rb") as db:
+            self.assertNotIn(b"private-marker", db.read())
+        with index.Reader("xmltv-private") as reader:
+            import hashlib
+            self.assertNotEqual(reader.origin, hashlib.sha256(url.encode()).hexdigest())
+            self.assertEqual(reader.origin, index._history_origin(url, None))
+            with mock.patch.object(index, "_history_key"):
+                index.set_history_key("first")
+                first = index._history_origin(url, None)
+                index.set_history_key("second")
+                self.assertNotEqual(index._history_origin(url, None), first)
+                index.set_history_key("first")
+                self.assertEqual(index._history_origin(url, None), first)
+
+    def test_startup_binds_history_to_the_server_before_background_work(self):
+        from app import main, tz
+        app = mock.Mock(identity={"key": "server-key"})
+        store = mock.Mock()
+        store.load.return_value = {"server": {}}
+        with mock.patch.multiple(main, setup_logging=mock.DEFAULT, set_data_dir=mock.DEFAULT,
+                                 start_hub=mock.Mock(return_value=None), migrate_users=mock.DEFAULT,
+                                 reown_recordings=mock.Mock(side_effect=StopIteration)), \
+                mock.patch.object(main.configmod, "ConfigStore", return_value=store), \
+                mock.patch.object(main.servermod, "App", return_value=app), mock.patch.object(tz, "apply"), \
+                mock.patch.object(index, "set_history_key") as bind:
+            with self.assertRaises(StopIteration):
+                main.main([])
+            bind.assert_called_once_with("server-key")
+
+    def test_no_history_from_an_index_without_explicit_stops(self):
+        n = self.now
+        self.write("dvr", [(n-100, n, "Old")], origin="same")
+        db = sqlite3.connect(index.path("dvr"))
+        with db:
+            db.execute("ALTER TABLE program DROP COLUMN explicit_stop")
+        db.close()
+        with mock.patch.object(index.Reader, "history", side_effect=AssertionError("incompatible format")):
+            self.assertEqual(self.write("dvr", [(n, n+100, "Live")], origin="same"), 1)
+
+    def test_line_server_identifies_a_guide_without_a_provider_server(self):
+        provider = {"type": "xtream", "server": "", "lines": [
+            {"server": "http://first.test"}, {"server": "http://second.test"}]}
+        first = index._history_origin("http://first.test/xmltv.php", provider)
+        self.assertEqual(first, index._history_origin("http://second.test/xmltv.php", provider))
+        self.assertNotEqual(first, index._history_origin("http://unrelated.test/xmltv.php", provider))
+
+    def test_provider_history_with_a_rotated_xtream_line(self):
+        n = self.now
+
+        def stamp(ts):
+            return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(ts))
+
+        provider = {"id": "rotation", "type": "xtream", "server": "http://tv.test", "lines": [
+            {"server": "http://tv.test"}, {"server": "http://other.test"}]}
+        for offset, start, host in ((0, n-100, "tv.test"), (5*3600, n+100, "other.test")):
+            with mock.patch.object(index, "time", wraps=time) as clock:
+                clock.time.return_value = n + offset
+                provider["lines"][0]["enabled"] = not offset
+                sink = index.provider_sink("rotation", f"http://{host}/xmltv.php?line={offset}", provider)
+                self.assertIsNotNone(sink)
+                sink.element(ET.Element("channel", id="c"))
+                elem = ET.Element("programme", channel="c", start=stamp(start), stop=stamp(start+200))
+                ET.SubElement(elem, "title").text = "Listing"
+                sink.element(elem)
+                sink.commit()
+        with index.Reader("xmltv-rotation") as reader:
+            self.assertEqual([p.start for p in reader.programs(["c"], n-200, n+300)["c"]], [n-100, n+100])
+
     def test_window_kept(self):
         n = self.now
-        h3, d14 = 3 * 3600, 14 * 86400
+        history, d14 = index.KEEP_BEFORE, index.KEEP_AHEAD
         self.write("dvr", [
-            (n - h3 - 100, n - h3 - 1, "gone-old"),
-            (n - h3 - 100, n - h3 + 1, "kept-old"),
+            (n - history - 100, n - history - 1, "gone-old"),
+            (n - history - 100, n - history + 1, "kept-old"),
             (n + d14 + 1, n + d14 + 100, "gone-far"),
             (n + d14 - 1, n + d14 + 100, "kept-far"),
         ])

@@ -96,7 +96,7 @@ def _fill_matchups(pending, channels):
         if reader is None:
             continue
         with reader:
-            for p in reader.starting(spans, ids, lambda title, _: wanted_title(title)):
+            for p in reader.starting(spans, ids, lambda title, _: wanted_title(title), fresh_only=True):
                 if p.subtitle or events._REPLAY.search(p.title) or events._REPLAY.match((p.desc or "").lstrip()):
                     continue
                 matches.setdefault(_matchup(p.title), []).append(p)

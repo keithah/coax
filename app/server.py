@@ -42,7 +42,7 @@ from app import auth as authmod
 from app.backup_groups import picked_streams as _picked_streams
 from app import clientapi
 from app import config as configmod
-from app import drmrelay
+from app import drmrelay, rewind
 from app import invites as invitesmod
 from app import adbreaks, captionlog, playing
 from app.providers import fcsources
@@ -107,7 +107,7 @@ RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/ma
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + ")"   # the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.track\.m3u8|[0-9a-f]{32}\.early\.m3u8)"   # the same t=
 DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
@@ -3317,8 +3317,9 @@ class Handler(BaseHTTPRequestHandler):
         cfg = self.app.store.get()
         lineup, keep = self._client_lineup(cfg, lineup_id)   # 404 for unknown lineup
         now = int(time.time())
-        start = parse_int(self.query.get("start"), "start", default=now - 3 * 3600)
-        end = parse_int(self.query.get("end"), "end", default=start + 3 * 86400)
+        start, end = lazy("app.pvr").epg_window(
+            parse_int(self.query["start"], "start") if self.query.get("start") else None,
+            parse_int(self.query["end"], "end") if self.query.get("end") else None, now)
         if end <= start:
             raise bad_request("end must be after start")
         if end - start > 14 * 86400:
@@ -3451,7 +3452,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("the program on channel %s was not read", uid, exc_info=True)
         return None
 
-    def _drm_source(self, uid, system, step, starts=False, repeats=False):
+    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
@@ -3461,7 +3462,7 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        sources = [row for row in pvr.drm_sources(cfg, found[0]) if row[2] == system]
+        sources = [row for row in pvr.drm_sources(cfg, found[0], fc_states) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         if starts and sources:
             def fields(row):
@@ -3563,27 +3564,37 @@ class Handler(BaseHTTPRequestHandler):
         if not repeats:
             log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self._log_viewer())
 
+    def _remember_rewind(self, provider, entry, system, states, kept, early=False):
+        seconds = kept[0] if kept else None
+        if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
+            fc = lazy("app.providers.fastchannels")
+            snapshot = states.get(provider["id"])
+            depth = fc.playback_depth(snapshot, provider, entry, system, seconds, early)
+            try:
+                fc.mark_rewind(provider, entry, depth, system, snapshot=snapshot)
+            except OSError:   # the play goes on; the next one tries again
+                log.warning("could not save that a source can rewind", exc_info=True)
+
     def h_client_drm_manifest(self, uid, system, own=False):
         """A redirect to the manifest (with as=json its address in a 200). One FastChannels serves itself is answered
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest update" if own else "manifest"
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own)
+        states, kept = {}, []
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own,
+                                                          fc_states=states)
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
-                url = self.app.drm.manifest(provider, found)
-            kept = []
-            early = system == "fairplay" and isinstance(url, str) and drmrelay.starts_early(provider, url, kept)
+                url = self.app.drm.manifest(provider, found, history=kept)
+            early = relay = False
+            if system == "fairplay" and isinstance(url, str):
+                early, relay = drmrelay.probe_hls(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
             self._ads_in(uid, provider, url)
-        if early or sum(kept) >= drmrelay.KEEPS:   # ESPN keeps 4 hours and starts at live
-            try:
-                lazy("app.providers.fastchannels").mark_rewind(provider, entry)
-            except OSError:   # the play goes on; the next one tries again
-                log.warning("could not save that a source can rewind", exc_info=True)
-        if early:
+        self._remember_rewind(provider, entry, system, states, kept, early)
+        if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
         if isinstance(url, bytes):
             if own:
@@ -3622,13 +3633,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest through WARP"
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True)
+        states, kept = {}, []
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states)
         with self._drm_starting():
             if self._warp() is None:
                 self._drm_failed(channel, system, step, "no WARP endpoint can be used")
                 raise not_found("no WARP endpoint can be used")
             with self._drm_step(channel, system, step):
-                url = self.app.drm.manifest(provider, found)
+                url = self.app.drm.manifest(provider, found, history=kept)
+        self._remember_rewind(provider, entry, system, states, kept)
         self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
@@ -3650,11 +3663,12 @@ class Handler(BaseHTTPRequestHandler):
         """A playlist, DASH manifest, segment or init file of the channel's encrypted stream, read through WARP. Only an
         address coax itself named for this channel, or with under a file under one (a DASH template's). Under
         /fairplay/live/ only the playlists, read the provider's usual way, and they name the segments at the source
-        (drmrelay.starts_early)."""
+        (drmrelay.probe_hls)."""
         live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")
-        channel, provider, _entry, addresses = self._drm_source(uid, system, "stream", repeats=True)
+        states, kept = {}, []
+        channel, provider, entry, addresses = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
         found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
         if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")) \
                 or (under is None) == name.endswith(".dir"):
@@ -3699,7 +3713,8 @@ class Handler(BaseHTTPRequestHandler):
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
-                                                lambda address: self.app.drm.ahead(address, clock))
+                                                lambda address: self.app.drm.ahead(address, clock), history=kept)
+                self._remember_rewind(provider, entry, system, states, kept)
                 self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
@@ -3710,12 +3725,24 @@ class Handler(BaseHTTPRequestHandler):
                 query = "?t=" + self.media_token if self.media_token else ""
                 # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
                 limit = None if live else self.app.limit_of(*self._viewer())
-                text, master = drmrelay.warp_playlist(
-                    body.decode("utf-8", "replace"), at,
-                    lambda address, ending: address if live and ending != "m3u8" else
-                    self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
+                playlist = body.decode("utf-8", "replace")
+                early = not live and rewind.hls_starts_in_past(playlist, inherited=name.endswith(".early.m3u8"))
+
+                def hls_name(address, ending):
+                    if live and not (ending or "").endswith("m3u8"):
+                        return address
+                    # A master can be the only playlist with EXT-X-START. Carry that hint on video variants.
+                    if early and ending == "m3u8":
+                        ending = "early.m3u8"
+                    return self.app.renditions.name("drm/" + uid, address, origin, ending) + query
+
+                text, master = drmrelay.warp_playlist(playlist, at, hls_name, limit)
                 if limit and not master and url == origin[1]:
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
+                # Measure the selected video playlist before stripping its start tag. Audio, subtitles
+                # and I-frame playlists can have shorter windows and must not overwrite this measurement.
+                if not live and not master and not name.endswith(".track.m3u8"):
+                    self._remember_rewind(provider, entry, system, states, [rewind.hls_history(playlist)], early)
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
             self._drm_failed(channel, system, "stream", "not read%s: %s" % ("" if live else " through WARP", exc), True)
@@ -9743,10 +9770,30 @@ def switched_off(cfg, channel, off):
     return configmod.lineups_off(cfg, channel)
 
 
+_bridge_error_lock = threading.Lock()
+_bridge_warnings = {}
+
+
+def _bridge_unavailable(exc, key=None):
+    """Throttle unexpected monitor errors even if the monitoring module cannot load."""
+    now = time.monotonic()
+    with _bridge_error_lock:
+        if now < _bridge_warnings.get(key, 0):
+            return
+        for old, until in list(_bridge_warnings.items()):
+            if now >= until:
+                del _bridge_warnings[old]
+        _bridge_warnings[key] = now + 60
+    where = " for %s of provider %s" % key if key else ""
+    log.warning("Bridge monitoring unavailable%s (%s)", where, type(exc).__name__)
+
+
 def line_usage(cfg, hub, sessions):
     """Every line with used/max slots and which channels hold them.
 
     Shape: [{"provider", "provider_name", "line", "line_name", "used", "max", "channels": [{"id", "name"}]}].
+    May start a background health read. The first enabled alias of an active bridge also carries
+    bridge_activity with live, clients, shared and optional stale. This never changes used.
     """
     held = collections.defaultdict(list)
     from_hub = False
@@ -9767,6 +9814,17 @@ def line_usage(cfg, hub, sessions):
                 held[key].append({"id": session.get("channel_id"),
                                   "name": session.get("channel_name") or session.get("channel")})
     out = []
+    bridgestatus = None
+    with _bridge_error_lock:
+        retry_at = _bridge_warnings.get(None, 0)
+    if time.monotonic() >= retry_at:
+        try:
+            monitor = importlib.import_module("app.bridgestatus")
+            monitor.expire()
+            bridgestatus = monitor
+        except Exception as exc:
+            _bridge_unavailable(exc)
+    seen_bridges = set()
     for provider in cfg["providers"]:
         for line in provider["lines"]:
             holders = held.get((provider["id"], line["id"]), [])
@@ -9775,6 +9833,14 @@ def line_usage(cfg, hub, sessions):
             out.append({"provider": provider["id"], "provider_name": provider["name"], "line": line["id"],
                         "line_name": line["name"], "max": line["max_streams"], "used": len(holders),
                         "channels": holders})
+            if bridgestatus and provider.get("type") == "fastchannels" and provider.get("enabled", True):
+                try:
+                    activity = bridgestatus.activity(line, provider, seen_bridges)
+                except Exception as exc:
+                    _bridge_unavailable(exc, (line["id"], provider["id"]))
+                    continue
+                if activity:
+                    out[-1]["bridge_activity"] = activity
     return out
 
 
