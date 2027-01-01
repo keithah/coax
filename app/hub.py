@@ -78,6 +78,7 @@ FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 HOLD_STOP_WAIT = 8.0       # a tune waits this long for a stopped hold's provider connection to be gone (slow panels)
 HISTORY_FLUSH_SECONDS = 2.0
+HISTORY_WRITERS = 8  # bound retained sessions if storage stalls
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 WATCH_NO_VIDEO = 20.0      # a browser watch ends after this long without new video (no retunes)
 
@@ -413,7 +414,6 @@ class Recovery:
             self.confirmed = key
             self.pending = self.clock = None
             self.producer = self.playing = self.last = self.gap = None
-            self.interrupted = False
 
     def current(self, proc, key, *, filler=False):
         s = self.session
@@ -2707,10 +2707,13 @@ class Hub:
     def _final_history(self, session):
         # A close may race shutdown or finish before shutdown lists sessions.
         # Never hold the file lock on the closing thread.
-        worker = threading.Thread(target=self._history, args=(session, None),
-                                  name="coax-history", daemon=True)
         with self._writers_lock:
             self._writers = {t for t in self._writers if t.is_alive()}
+            if len(self._writers) >= HISTORY_WRITERS:
+                log.warning("Final stream history for channel %s not saved: all writers busy", session.channel_id)
+                return
+            worker = threading.Thread(target=self._history, args=(session, None),
+                                      name="coax-history", daemon=True)
             try:
                 worker.start()
                 self._writers.add(worker)

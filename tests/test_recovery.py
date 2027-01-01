@@ -82,6 +82,17 @@ class RecoveryTests(unittest.TestCase):
             self.keep(t)
         self.assertEqual(self.r.snapshot()["failovers"], 1)
 
+    def test_manual_switch_recovers_measured_interruption_without_failover(self):
+        self.keep(0)
+        for t in range(1, 8):
+            self.r.output(self.s.proc, self.s.cur_key, t, False)
+        self.s.cur_key = ("b", "2")
+        self.r.manual(self.s.cur_key)
+        for t in range(8, 14):
+            self.keep(t)
+        self.assertEqual(self.r.snapshot()["recoveries"], 1)
+        self.assertEqual(self.r.snapshot()["failovers"], 0)
+
     def test_filler_spans_failed_handoff_until_confirmed_video(self):
         proc = self.s.proc
         self.keep(0)
@@ -420,11 +431,16 @@ class RecoveryTests(unittest.TestCase):
         # shutdown regresses to waiting forever.
         with ThreadPoolExecutor(1) as pool:
             with self.h._history_lock(7), mock.patch.object(hub, "HISTORY_FLUSH_SECONDS", 0.05):
-                for _ in range(2):
+                for _ in range(hub.HISTORY_WRITERS):
                     self.h._final_history(self.session())
+                self.keep(1)
+                self.s.proc = None
+                with self.assertLogs(hub.log, "WARNING") as logs:
+                    pool.submit(self.s.close).result(timeout=1)
+                self.assertIn("all writers busy", logs.output[0])
                 writers = list(self.h._writers)
                 pool.submit(self.h.shutdown).result(timeout=1)
-                self.assertEqual(len(writers), 2)
+                self.assertEqual(len(writers), hub.HISTORY_WRITERS)
                 self.assertTrue(all(t.daemon and t.is_alive() for t in writers))
         for worker in writers:
             worker.join(1)
