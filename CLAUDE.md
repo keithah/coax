@@ -994,6 +994,31 @@ Each was decided after real evidence. Reopen only with new evidence and the main
 - A moved game's recording (the job deleted and made again) ran against the fake DVR and, by hand, as the same two
   calls on production; the syncer itself was not run live.
 - The transcode audio filter has not had a 10+ minute live watch on a healthy HE-AAC feed.
+- Fixes from the Dec 28, 2026 feature review (PR 135): run offline only, by the suite. Not run: on a real engine,
+  player, tuner, Channels DVR, Plex or FastChannels. Known limits they leave, each checked against the code on Dec 29:
+  - a user has at most 50 devices (`auth.DEVICE_MAX`), and all home devices are the default user's, so a home past 50
+    loses the one used longest ago; an account added through the API without a role is a viewer (the first account
+    an admin);
+  - a recording whose playlists fail at its end stays open 30 s (`OPEN_FOR`); an outage longer than that still loses
+    what was listed in it;
+  - after a coax restart a protected play on coax's own playlists has to start again, and a play that started on a
+    backup stream gets its keys from the channel's first stream (`Relay._sources` is in memory);
+  - a failover or Switch onto a stream that is not H.264 ends an HLS cut (415 for 30 s) instead of waiting; no test
+    goes from H.264 to another picture during a play (the hub's test fakes the refusal);
+  - the hub's copy loop waits with poll() (`hub._readable`): a descriptor above 1023 was tested on the helper alone
+    (on a Mac and in CI on Linux), never through the copy loop;
+  - every `/stream` tune without a device token at one address is one "who", Channels DVR's included: where coax
+    sees every client as one address (Docker Desktop, a proxy that sends no forwarding header), such a tune that
+    finds the lines full ends a signed-out HLS player's stream at once;
+  - a FastChannels error for one channel that is not 400, 404, 410 or 422 (a 5xx, a refused login, throttling, no
+    answer) pauses the tunes of that FastChannels' channels that have no play address yet, for up to 30 s;
+  - the report redactor's key names (`key:`, `auth:`, `sig:` ...) also remove a plain word after them.
+  Raised by the review and left for a decision:
+  - a WARP play is refused (424) when every version is over the viewer's quality limit; keeping the lowest version
+    instead would serve video above that limit;
+  - a browser watch's status and stop routes take its id from anyone signed in, with no owner check;
+  - `/client/v1/report/preview` answers the redacted text, so it shows a viewer which words are private;
+  - at home without a sign-in every app shares one problem-report allowance.
 - Engine switch triggers were audited Dec 28, 2026 against "no switch while the reserve is healthy and the feed still
   delivers" (26 triggers, read from the code, none run): only HTTP 410 switches with a healthy reserve, by decision
   (section 4). The old "5 playlist retries, about 18 s" rule is no longer in the code. Not run: a 410 on one segment
