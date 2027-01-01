@@ -671,6 +671,9 @@ class AdsTests(RelayCase):
         stream = self.playing_bridge(tables() + b"".join(picture(i, more=mark) for i in range(4)))
         stream.session.reserve_empty = True
         self.assertEqual(self.bridge(NOON + 30), "direct")  # too little marked video
+        path = "/channels/3/bridge?playing=1&watch_break=1&date="
+        for offset, expected in ((15, "direct"), (30, "warming"), (44, "direct")):
+            self.assertEqual(self.ask("GET", path + str(NOON + offset), self.token)[1]["bridge"], expected)
         stream._keep(picture(4, more=mark) + picture(5, more=mark))
         self.assertEqual(self.bridge(), "direct")
         self.assertEqual(self.bridge(NOON + 15), "direct")

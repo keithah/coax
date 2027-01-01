@@ -776,6 +776,8 @@ paths:
         On failure resume direct playback.
         On warming, another device is starting the tune. Check again after a second for up to ten seconds.
         During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
+        With watch_break=1, warming during direct playback means a source break is active
+        but the bridge cannot switch yet. Check again after a second using a fresh picture date.
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
         break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
         this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
@@ -788,6 +790,10 @@ paths:
         at the request midpoint. Missing or null pts means keep playing without correction.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - name: watch_break
+          in: query
+          description: Request faster polling while waiting for a safe picture during a confirmed break.
+          schema: {type: integer, enum: [1]}
         - name: catch_up
           in: query
           description: During a handoff only, a buffered player can opt into a brief speed increase for a confirmed picture offset.

@@ -3212,8 +3212,13 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise bad_request("date must be seconds since the epoch")
             allowed, left = self.app.ads.handoff(viewer, int(uid), date)
-            if choice != "ready" or not allowed or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left):
+            if choice != "ready" or not allowed:
                 choice = "direct"
+            elif not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left):
+                # The next ten-second poll can miss the rest of a short break.
+                # A retry grants no tune and must check both pictures again.
+                retry = left is not None and left >= 7 and self.query.get("watch_break") == "1"
+                choice = "warming" if retry else "direct"
         return {"bridge": choice}
 
     def h_client_media_token(self, uid):
