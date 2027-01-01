@@ -45,6 +45,49 @@ class ConcurrentJoinTests(unittest.TestCase):
                     self.assertTrue(stream.handoff(("xr",), None, arrival=True))
                     self.assertEqual(stream._handoffs[("xr",)][1], len(tables()) + expected * len(picture(0)))
 
+    def test_arrival_needs_a_keyframe_before_the_peer_even_across_wrap(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start in (0, int(share.quality.WR) - 5):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            tv, xr = (share.Viewer(stream.session, {}, name, "app") for name in ("tv", "xr"))
+            with mock.patch.object(share.time, "monotonic", return_value=10):
+                data = bytearray(tables())
+                for i in range(11):
+                    packet = bytearray(picture(start + i))
+                    if i != 8:
+                        packet[5] &= ~0x40
+                    data.extend(packet)
+                stream._keep(bytes(data))
+                stream.add(tv)
+                ages = dict.fromkeys(range(5), 0)
+                stream.bridge_time(viewer=tv, pictures=True, frames=(start + 2, ages))
+                self.assertFalse(stream.handoff(("xr",), None, arrival=True))
+                stream.session.reserve_empty = False
+                self.assertFalse(stream.handoff(("xr",), None, arrival=True, peer_only=True))
+                stream.add(xr)
+                stream.place(xr)
+                stream.start_join_clock(xr)
+                self.assertNotEqual(stream.bridge_time(viewer=xr), start + 2)
+
+    def test_arrival_rechecks_peer_after_placement(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start in (0, int(share.quality.WR) - 5):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            tv, xr = (share.Viewer(stream.session, {}, name, "app") for name in ("tv", "xr"))
+            with mock.patch.object(share.time, "monotonic", return_value=10):
+                stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
+                stream.add(tv)
+                with mock.patch.object(stream._pictures, "playing", return_value=start + 4) as peer:
+                    self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                    stream.add(xr)
+                    self.assertTrue(stream.align(xr, ("xr",)))
+                    peer.return_value = (start + 7) % share.quality.WR
+                    self.assertAlmostEqual(stream.bridge_time(viewer=xr), peer.return_value)
+                    peer.return_value = start + 2
+                    self.assertNotEqual(stream.bridge_time(viewer=xr), peer.return_value)
+
     def test_group_countdown_projects_each_clock_at_its_own_poll(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]

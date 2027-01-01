@@ -105,7 +105,7 @@ class Share:
         self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
-        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered)
+        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered, arrival PTS)
         self._marked = False
         self._pictures = bridgeclock.Pictures()
         self._sync = None  # (monotonic seconds, target MPEG-TS seconds) for this feed
@@ -220,7 +220,7 @@ class Share:
                         target = (edge - playing) % quality.WR
                         # Decode from the preceding keyframe so the peer's picture is available.
                         # Allow for rounding across a timestamp wrap.
-                        candidates = [c for c in candidates if c[0] >= target - .5 / marks.TICKS] or candidates
+                        candidates = [c for c in candidates if c[0] >= target - .5 / marks.TICKS]
                 candidates = [(abs(depth - target), offset, pts) for depth, offset, pts in candidates]
             elif candidates:
                 with self.cond:
@@ -244,7 +244,7 @@ class Share:
         if candidates:
             covered = [c for c in candidates if marks.elapsed(latest_pts, c[2]) >= 2]
             match = min(covered if covered and self.session.reserve_empty else candidates)
-            error, at, _ = match
+            error, at, matched_pts = match
             buffered = match in covered
             if timed and error > 2:
                 at = None
@@ -273,7 +273,8 @@ class Share:
                 return False
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
-            self._handoffs[who] = (now + 5, at, tables, feed, buffered)
+            start = matched_pts / marks.TICKS if arrival else None
+            self._handoffs[who] = (now + 5, at, tables, feed, buffered, start)
         return True
 
     def align(self, viewer, who):
@@ -287,12 +288,14 @@ class Share:
             if plan[1] < self.chunks[0][0]:
                 return False
             viewer.at, viewer.tables = plan[1:3]
-            self.start_join_clock(viewer)
+            self.start_join_clock(viewer, project=True, start=plan[5])
             return True
 
-    def start_join_clock(self, viewer):
+    def start_join_clock(self, viewer, *, project=False, start=None):
         with self.cond:
-            viewer.join_clock = True
+            # Ordinary wall-clock placement gives no proof the peer picture is available.
+            viewer.join_clock = project
+            viewer.join_start = start
             self._pictures.joiners[viewer] = time.monotonic() + 10
 
     def remove(self, viewer):
@@ -420,7 +423,10 @@ class Share:
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
                             if playing is not None:
-                                return playing
+                                # A different peer may now be behind our first decodable picture.
+                                if viewer.join_start is None or ((edge - playing) % quality.WR
+                                        <= (edge - viewer.join_start) % quality.WR + .5 / adbreaks.admarks.TICKS):
+                                    return playing
                     # Follow the slowest playing viewer within the live window. A
                     # late join or rebuffer must not force that viewer to seek.
                     pts = (edge - START - 1) % quality.WR
@@ -457,7 +463,7 @@ class Share:
         self.end += len(chunk)
         old = now - HISTORY
         needed = min((v.at for v in self.live), default=self.end)
-        for expires, offset, _, _, _ in self._handoffs.values():
+        for expires, offset, *_ in self._handoffs.values():
             if expires > now:
                 needed = min(needed, offset)
         while len(self.chunks) > 1 and (self.end - self.chunks[0][0] > MAX_BYTES
@@ -485,6 +491,7 @@ class Viewer:
         self.session = session
         self.bridge_viewer = None
         self.join_clock = False
+        self.join_start = None
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
         self.name = channel_cfg.get("name") or str(self.channel_id)
