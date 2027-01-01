@@ -132,6 +132,41 @@ class RowsTest(GuideCase):
         with mock.patch.object(dvrguide, "stamp", replaced):
             self.assertEqual(browse._dvr_channels(self.config), {})
 
+    def test_backup_target_conflict_comes_after_compatible_channel(self):
+        self.catalog("p1", *(stream(str(i), "Metro News", feed={"language": lang})
+                             for i, lang in enumerate(("en", "es", "es"), 1)))
+        self.config["channels"] = [channel(7, "Metro News", "p1/1"), channel(8, "Metro News", "p1/2")]
+        choices = self.browser.backup_targets(self.browser.row("s:p1/3"))
+        self.assertEqual([(c["id"], c["reason"]) for c in choices], [(8, "same name"), (7, "Different language")])
+
+    def test_backup_target_counts_only_current_automatch_peers(self):
+        self.catalog("p1", stream("1", "Metro News"), stream("2", "Metro News HD", feed={"language": "en"}),
+                     stream("3", "Metro News", "Pluto TV", feed={"language": "es"}),
+                     stream("4", "Metro News", "UK| NEWS", feed={"language": "es"}))
+        self.config["channels"] = [channel(7, "Metro News", "p1/1")]
+        provider = self.config["providers"][0]
+        provider["groups"].append("UK| NEWS")
+        row = self.browser.row("s:p1/2")
+
+        def reason():
+            return self.browser.backup_targets(row)[0]["reason"]
+
+        self.assertEqual(reason(), "same name")
+        provider.update(type="fastchannels", groups=[])
+        self.assertEqual(reason(), "same name")
+        provider["groups"].append("Pluto TV")
+        self.assertEqual(reason(), "Multiple feed variants")
+
+    def test_backup_targets_skip_unrelated_feeds(self):
+        self.catalog("p1", stream("1", "Metro News"), stream("2", "Metro News HD"), stream("3", "Sport"))
+        self.config["channels"] = [channel(7, "Metro News", "p1/1")]
+        with mock.patch.object(browse.backups, "_evidence", wraps=browse.backups._evidence) as evidence:
+            self.browser.backup_targets(self.browser.row("s:p1/3"))
+            evidence.assert_not_called()
+            self.browser.backup_targets(self.browser.row("s:p1/2"))
+            self.assertTrue(evidence.called)
+            self.assertNotIn("Sport", [call.args[0].get("name") for call in evidence.call_args_list])
+
     def test_stream_on_enabled_channel_not_doubled(self):
         self.catalog("p1", stream("1", "Raccoon News"), stream("2", "Raccoon News 2"), stream("3", "Cat Court"))
         self.config["channels"] = [channel(7, "Raccoon News", "p1/1", "p1/2")]      # main and backup

@@ -59,6 +59,7 @@ app/
                      (/devices), with not-sent reasons and, where a catalog gives station ids
                      (FastChannels today), station matches; read-only. A split lineup checks each
                      channel against its part's source (channels_dvr._parts)
+  backup_groups.py   Group and country filters shared by Auto-match, Guide and held backup reviews
   backups.py         backup stream suggestions (name, call sign, tvg-id matching across selected groups). A shared
                      tvg-id is sure only when `names_agree` (a shared word, or a rename keeping the first two
                      letters with a SequenceMatcher ratio of 0.5 or more); `filler_only` names ("NFL Channel"/"NFL Network") are weak (`SCORE_FILLER_ONLY`);
@@ -1531,6 +1532,9 @@ No framework, no build. `app.js` routes `#/<page>` and lazy-imports `pages/*.js`
   applied. A finished job is applied once (`job_id` in the suggestions file); the last finished job is kept in
   `/data/automatch.json` across restarts. There is no autosave that applies anything (checks are a
   holding pattern, not approval); `autosave_minutes` in old configs is ignored.
+- `App.recheck_backups` revisits held backup suggestions on provider refresh and before Save. A feed
+  conflict clears the check and requires review. Resolving it does not automatically check the backup.
+  A stale Save gets 409 so the user can review the current choices.
 - Channels page lineup view (`pages/lineupview.js`: `tabRows`, `tabCounts`, `tabChannels`, `tabWith`,
   `rangeIds`, `numberClashes`, `pillsHtml`, `rowBadge`, `liveBackups` (distinct playable feeds after
   the first, shared by the badge, the *No backups* filter and the counter); pure, no DOM): tabs *In Channels DVR* (default),

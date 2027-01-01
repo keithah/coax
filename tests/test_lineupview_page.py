@@ -5423,11 +5423,98 @@ return calls;""" % json.dumps([ch]))
         self.assertEqual(got, [["getChannel", 1], ["close"]])
 
 
+    def test_save_waits_for_settled_revision_and_stops_on_conflict(self):
+        setup = """
+const saveDraft = () => {}, chById = id => ({id});
+const calls = [], toast = (title, body) => calls.push([title, body]);
+const renderFrame = () => calls.push("render");
+const S = {pending: new Map([1,2,3].map(id => [id, {backups: [{provider:"p", stream_id:id, checked:true}]}]))};
+let draft = {rev:4}, loads = 0;
+const reload = async () => {
+  if (!loads++) {
+    draft.busy = true;
+    draft.writing = new Promise(resolve => setTimeout(() => {
+      draft.rev = 5; draft.busy = false; resolve();
+    }, 1));
+  }
+  return true;
+};
+const loadDraft = async () => {
+  draft = {rev:6};
+  S.pending.get(1).backups[0].checked = false;
+};
+const api = {applyChannels: async (items, rev) => {
+  calls.push([items.length, rev]);
+  if (items.length > 1 && batchStatus === 500) throw {status:500};
+  throw {status:409, message: items.length > 1 ? "Channels changed." : "Backup suggestions changed."};
+}};
+""" + grab("saveChecked")
+        for status in (409, 500):
+            got = self.run_js_async(setup + f"const batchStatus = {status};", """
+await saveChecked();
+return [calls, loads, draft.rev, [...S.pending.values()].map(p => p.backups[0].checked)];""")
+            calls = [[3, 5]] if status == 409 else [[3, 5], [1, 5]]
+            reason = "Channels changed." if status == 409 else "Backup suggestions changed."
+            self.assertEqual(got, [calls + [["Save stopped", reason], "render"], 2, 6, [False, True, True]])
+
+    def test_save_reports_partial_results_before_reloading_on_conflict(self):
+        setup = """
+const saveDraft = () => {}, chById = id => ({id, name:"Channel " + id});
+const calls = [], toast = (title, body) => calls.push([title, body]);
+const renderFrame = () => {}, draft = {rev:5};
+const S = {pending: new Map([1,2,3,4].map(id => [id, {backups: [{provider:"p", stream_id:id, checked:true}]}]))};
+const reload = async () => { calls.push("reload"); return true; };
+const loadDraft = async () => calls.push("draft");
+const api = {applyChannels: async items => {
+  calls.push(items.map(x => x.id));
+  if (items.length > 1) throw {status:500};
+  if (items[0].id === 2) throw {status:400, message:"Invalid guide."};
+  if (items[0].id === 3) throw {status:409, message:"Channels changed."};
+}};
+""" + grab("saveChecked")
+        got = self.run_js_async(setup, "await saveChecked(); return calls;")
+        self.assertEqual(got, ["reload", [1, 2, 3, 4], [1], [2], [3],
+                               ["1 saved, 1 failed, 2 remaining", "Channels changed. Saved: Channel 1. "
+                                "Failed: Channel 2 (Invalid guide.). Remaining: Channel 3, Channel 4."],
+                               "reload", "draft"])
+
+    def test_offline_conflict_needs_manual_selection_at_current_revision(self):
+        setup = """
+const ref = {provider:"p", stream_id:"1"};
+let stored = JSON.stringify({entries:[{id:1, add_streams:[ref]}]});
+const localStorage = {getItem:()=>stored, removeItem:()=>stored=null};
+const calls = [], confirmDialog = async () => true, toast = () => {};
+const showReview = () => calls.push("review"), renderFrame = () => {};
+const S = {pending:new Map()}, reload = async () => true, saveDraft = () => {};
+const chById = id => ({id});
+let draft = {rev:1};
+const loadDraft = async () => {
+  draft = {rev:2};
+  S.pending.set(1, {backups:[{...ref, checked:true, sure:false}]});
+};
+const api = {applyChannels: async (items, rev) => {
+  calls.push([items, rev]);
+  if (!rev) throw {status:409};
+}};
+""" + grab("const refKey") + grab("offerUnsaved") + grab("saveChecked")
+        got = self.run_js_async(setup, """
+await offerUnsaved();
+const item = S.pending.get(1).backups[0];
+const checked = item.checked;
+await saveChecked();
+const count = calls.length;
+item.checked = true;
+await saveChecked();
+return [stored, checked, count, calls, S.pending.size];""")
+        items = [{"id": 1, "add_streams": [{"provider": "p", "stream_id": "1"}]}]
+        self.assertEqual(got, [None, False, 2, [[items, None], "review", [items, 2]], 0])
+
     def test_save_checked_retries_once_when_a_background_reload_wins(self):
         # Round 24/25: a reload superseded by a newer background reload returns null (not false)
         # without failing; saveChecked runs it once more instead of silently canceling. A plain
         # failure (false, sequence advanced by its own call as the real reload does) is not retried.
         setup = """
+const draft = {}, saveDraft = () => {};
 let reloadSeq = 0, reloadCalls = 0, mode = "supersede";
 const reload = async () => { reloadCalls++; reloadSeq++;
   if (mode === "supersede" && reloadCalls === 1) return null;

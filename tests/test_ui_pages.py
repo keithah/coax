@@ -931,6 +931,14 @@ const out = { calls, before, refused, hint, toasts };"""
         self.assertEqual(got["calls"][1]["groups"], ["Pass", "News"])
         self.assertEqual(got["calls"][1]["event_groups"], {"Pass": {"kind": "slots", "zone": "America/New_York"}})
 
+    def test_backup_confidence_respects_review_flag(self):
+        fn = re.search(r"^function highBackup\(.*?^}\n", source("channels.js"), re.S | re.M).group(0)
+        got = run("""
+const HIGH = 85, pct = x => Math.round(x * 100);
+%s
+console.log(JSON.stringify([{score: .849, sure: false}, {score: .849}, {score: 1, sure: true}].map(highBackup)));""" % fn)
+        self.assertEqual(got, [False, True, True])
+
     def test_held_suggestions_of_an_event_channel_are_dropped(self):
         fn = re.search(r"^function settleHeld\(.*?^}\n", source("channels.js"), re.S | re.M).group(0)
         got = run("""

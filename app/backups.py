@@ -14,6 +14,7 @@ Entry point: suggest(channel, catalogs).
 """
 import collections
 import difflib
+from decimal import Decimal
 import re
 import unicodedata
 
@@ -58,13 +59,7 @@ def clean(name):
     return TAG.sub("", PREFIX.sub("", s)).upper()
 
 
-def describe(name):
-    s = clean(name)
-    code = None
-    for m in PAREN_CODE.finditer(s):
-        if m.group(1) not in QUALITY and m.group(1) not in REGIONS:
-            code = m.group(1)
-            break
+def _name_parts(s):
     # "Crime + Investigation" is Crime & Investigation; a "+" ending a name stays PLUS (AMC+ is not AMC)
     if "+" in s:
         s = _SPACED_PLUS.sub(" AND ", s)
@@ -75,13 +70,24 @@ def describe(name):
             region = REGIONS[w]
         elif w not in QUALITY:
             key.append(w)
-    words = set(words)
     if _ANY_GLUED.search(s):
         # "SUNDANCETV" is Sundance TV ("HGTV", "MTV" are too short to split); its TV counts as a word, so "NBATV" is
         # to "NBA Channel" what "NBA TV" is (filler_only)
         key = [part for m, w in ((GLUED.fullmatch(w), w) for w in key) for part in (m.groups() if m else (w,))]
-        words.update(key)
     core = [w for w in key if w not in FILLER] or key
+    return core, region, words, key
+
+
+def describe(name):
+    s = clean(name)
+    code = None
+    for m in PAREN_CODE.finditer(s):
+        if m.group(1) not in QUALITY and m.group(1) not in REGIONS:
+            code = m.group(1)
+            break
+    core, region, words, key = _name_parts(s)
+    words = set(words)
+    words.update(key)
     q = 3
     if "FHD" in words or "1080P" in words or "1080" in words:
         q = 0
@@ -148,8 +154,8 @@ FAST_COPY = "same name on a free streaming service"
 def find_backups(ref_names, ref_tvgs, current_ids, streams):
     """[(stream, reason, sure, best)] for other feeds of this channel, best first.
 
-    ref_names:   the channel's name and the names of its current streams (channel name first).
-    ref_tvgs:    normalized guide IDs of the channel and its current streams.
+    ref_names:   the channel name followed by the first enabled stream name on an enabled provider.
+    ref_tvgs:    normalized guide IDs of the channel and that same primary stream.
     current_ids: ids of streams already on the channel (skipped).
     streams:     dicts with "id", "name", "_d" (describe(name)) and "_tvg" (tvg_key(tvg_id)).
     best is the name similarity used for a similar-name match, else None.
@@ -288,43 +294,198 @@ def _score(why, best, q):
     return round(max(0.0, min(1.0, base - QUALITY_STEP * q)), 3)
 
 
-def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
-    """Backup stream suggestions for one channel, best first.
+def _norm(value):
+    return " ".join(unicodedata.normalize("NFKC", str(value if value is not None else "")).upper().split())
 
-    channel:  a coax channel dict (name, streams: [{provider, stream_id}], optional guide.xmltv_id).
-    catalogs: {provider_id: catalog} as cached by app.providers.catalog
-              ({"groups": [...], "streams": [{"stream_id", "name", "group", "tvg_id", ...}]}).
-    Returns at most `limit` dicts {provider, stream_id, name, group, score, reason, sure}; streams already on the
-    channel are left out.
-    """
-    channel = channel or {}
-    streams, by_key = [], {}
-    for provider_id, catalog in (catalogs or {}).items():
-        for s in (catalog or {}).get("streams") or []:
-            if not isinstance(s, dict) or s.get("stream_id") in (None, ""):
+
+def _aliases(*groups):
+    return {word: group[0] for group in groups for word in group}
+
+
+_LANG = _aliases(("EN", "ENG", "ENGLISH"), ("ES", "SPA", "SPANISH", "ESPAÑOL"),
+                 ("FR", "FRA", "FRE", "FRENCH"), ("DE", "DEU", "GER", "GERMAN"),
+                 ("PT", "POR", "PORTUGUESE"), ("IT", "ITA", "ITALIAN"))
+_COUNTRY = _aliases(("US", "USA", "UNITED STATES"), ("CA", "CAN", "CANADA"),
+                    ("GB", "GBR", "UK", "UNITED KINGDOM"), ("MX", "MEX", "MEXICO"),
+                    ("ES", "ESP", "SPAIN"), ("FR", "FRA", "FRANCE"), ("DE", "DEU", "GERMANY"),
+                    ("AU", "AUS", "AUSTRALIA"))
+_CONFLICTS = ("Different language", "Different time shift", "Different region", "Different country")
+_AMBIGUOUS = "Multiple feed variants"
+
+
+def _members(value, aliases):
+    items = frozenset(aliases.get(v.strip()) for v in re.split(r"[,;/|+]", _norm(value)))
+    return items if None not in items else None
+
+
+def _evidence(stream):
+    feed = stream.get("feed") or {}
+    alias = _norm(feed.get("alias"))
+    while alias and alias.rsplit(" ", 1)[-1].strip("()[]") in QUALITY:
+        alias = alias.rpartition(" ")[0]
+    # Only explicit trailing markers, never fuzzy comparisons of the provider's spelling.
+    marker = re.search(r"(?:^|[ (\[])([A-ZÑ]+|[+-]\d+(?:\.\d+)?)[)\]]?$", alias)
+    tag = marker[1] if marker else ""
+    language = feed.get("language") or (tag if len(tag) > 3 or alias.endswith((")", "]")) else "")
+    # A bare region must be added to the display name. "Central" in "Comedy Central"
+    # is part of the name, while "(Central)" is an explicit marker in its own right.
+    region = _norm(feed.get("region"))
+    if not region and tag in REGIONS:
+        name = _norm(clean(stream.get("name")))
+        if alias.endswith((")", "]")) or tag not in name.split():
+            region = tag
+    shift = _norm(feed.get("shift"))
+    if not shift and tag.startswith(("+", "-")):
+        shift = tag
+    hours = Decimal(shift) if re.fullmatch(r"[+-]?(?:\d{1,2}(?:\.\d+)?|\.\d+)", shift) else None
+    return (_members(language, _LANG), hours, REGIONS.get(region), _members(feed.get("country"), _COUNTRY))
+
+
+def _conflict(a, b):
+    for label, x, y in zip(_CONFLICTS, a, b):
+        if x is None or y is None:
+            continue
+        different = x.isdisjoint(y) if isinstance(x, frozenset) else x != y
+        if different:
+            return label
+    return ""
+
+
+def _variants(column):
+    known = set(column) - {None}
+    if len(known) < 2:
+        return False
+    # An English feed and a bilingual feed carrying English can be quality copies.
+    return not isinstance(next(iter(known)), frozenset) or not frozenset.intersection(*known)
+
+
+def _key(ref):
+    return str(ref.get("provider")), str(ref.get("stream_id"))
+
+
+class Candidates:
+    """Index one catalog pass. Main streams can be outside the picked groups."""
+    def __init__(self, catalogs, providers=None, lookup=None):
+        self.enabled = ({str(p["id"]) for p in providers if p.get("enabled", True)}
+                        if providers is not None else None)
+        self.lookup = lookup
+        self.by_key = {}
+        groups = collections.defaultdict(list)
+        for pid, catalog in (catalogs or {}).items():
+            if self.enabled is not None and str(pid) not in self.enabled:
                 continue
-            name = s.get("name") or ""
-            key = (str(provider_id), str(s["stream_id"]))
-            st = {"id": key, "name": name, "provider": key[0], "stream_id": key[1], "group": s.get("group") or "",
-                  "_d": describe(name), "_tvg": tvg_key(s.get("tvg_id")),
-                  "_station": str(s.get("station_id") or "").strip(), "_fast": bool(FAST.search(s.get("group") or ""))}
-            if st["_fast"]:
-                st["_dfast"] = describe(FAST.sub(" ", name))
-            by_key[key] = st
-            streams.append(st)
+            for s in (catalog or {}).get("streams") or []:
+                if not isinstance(s, dict) or s.get("stream_id") in (None, ""):
+                    continue
+                name = s.get("name") or ""
+                key = (str(pid), str(s["stream_id"]))
+                st = dict(id=key, name=name, provider=key[0], stream_id=key[1], group=s.get("group") or "",
+                          _d=describe(name), _tvg=tvg_key(s.get("tvg_id")), _source=s, _feed=_evidence(s),
+                          _station=str(s.get("station_id") or "").strip(), _fast=bool(FAST.search(s.get("group") or "")))
+                if st["_fast"]:
+                    st["_dfast"] = describe(FAST.sub(" ", name))
+                self.by_key[key] = st
+                groups[key[0], st["_d"]["key"], st["_d"]["region"]].append(st)
+        for group in groups.values():
+            if len(group) < 2:
+                continue
+            variants = {s["_feed"] for s in group}
+            if not any(_variants(column) for column in zip(*variants)):
+                continue
+            ids = collections.defaultdict(set)
+            for st in group:
+                ids[_norm(st["_source"].get("tvg_id"))].add(st["_feed"])
+            for st in group:
+                gid = _norm(st["_source"].get("tvg_id"))
+                st["_variants"] = variants
+                st["_unique"] = gid if len(ids[gid]) == 1 else ""
 
+    def primary(self, channel):
+        for ref in channel.get("streams") or []:
+            pid, sid = _key(ref)
+            if ref.get("disabled") or self.enabled is not None and pid not in self.enabled:
+                continue
+            if self.lookup:
+                return self.lookup(pid, sid) or {}
+            return self.by_key.get((pid, sid), {}).get("_source", {})
+        return {}
+
+
+def review_peers(streams):
+    """Keep only duplicate name/region groups, sharing one list across all their stream ids."""
+    groups = collections.defaultdict(list)
+    for stream in streams.values():
+        core, region, _, _ = _name_parts(clean(stream.get("name") or ""))
+        groups[tuple(sorted(core)), region].append(stream)
+    return {str(stream["stream_id"]): group for group in groups.values() if len(group) > 1
+            for stream in group if "stream_id" in stream}
+
+
+def review_candidate(entry, pid, sid, picked):
+    """Describe only the selected members of the target's same-name group."""
+    streams = entry.get("by_id", {})
+    if sid not in streams:
+        return None
+    # Picks can change without replacing the catalog. A previously held stream outside
+    # today's picks still needs its own evidence checked against the full primary.
+    target = streams[sid]
+    peers = list(picked(entry["review_peers"].get(sid, [target])))
+    if target not in peers:
+        peers = [target]
+    return Candidates({pid: {"streams": peers}}).by_key.get((pid, sid))
+
+
+def needs_review(why):
+    return why in _CONFLICTS or why == _AMBIGUOUS
+
+
+def _verified(why):
+    if why == STATION_WHY:
+        return True
+    if why.startswith("same call sign "):
+        from app.guide import match
+        return match._is_broadcast(why.split()[-1])
+    return False
+
+
+def review_reason(channel, primary, st, why):
+    if why in (OTHER_COAST, FAST_COPY) or why.startswith("same guide ID, different number"):
+        return ""
+    guide = channel.get("guide") or {}
+    reference = _evidence(primary)
+    conflict = _conflict(reference, st["_feed"])
+    if conflict:
+        return conflict
+    if "_variants" not in st or _verified(why):
+        return ""
+    gid = _norm(primary.get("tvg_id") or channel.get("tvg_id") or guide.get("xmltv_id"))
+    if gid and gid == st["_unique"]:
+        return ""
+    remaining = [other for other in st["_variants"] if not _conflict(reference, other)]
+    if any(_variants(column) for column in zip(*remaining)) or (
+            len(remaining) > 1 and any(x is None and y is not None for x, y in zip(st["_feed"], reference))):
+        return _AMBIGUOUS
+    return ""
+
+
+def suggest(channel, catalogs, limit=MAX_SUGGESTIONS, *, providers=None, index=None):
+    """Suggest backups in confidence order, using only the first enabled stream as feed evidence."""
+    channel = channel or {}
+    index = index or Candidates(catalogs, providers)
+    primary = index.primary(channel)
+    streams = index.by_key.values()
     current = set()
     for ref in channel.get("streams") or []:
         if isinstance(ref, dict) and ref.get("provider") is not None and ref.get("stream_id") is not None:
             current.add((str(ref["provider"]), str(ref["stream_id"])))
 
-    ref_names = [channel.get("name") or ""] + [by_key[k]["name"] for k in sorted(current) if k in by_key]
+    ref_names = [channel.get("name") or ""] + [primary.get("name")]
     if not ref_names[0]:
         # No channel name: fall back to the first current stream's name as the main reference.
         ref_names = ref_names[1:]
     guide = channel.get("guide") if isinstance(channel.get("guide"), dict) else {}
     ref_tvgs = {t for t in [tvg_key(channel.get("tvg_id")), tvg_key(guide.get("xmltv_id"))]
-                + [by_key[k]["_tvg"] for k in current if k in by_key] if t}
+                + [tvg_key(primary.get("tvg_id"))] if t}
 
     # The same Gracenote station is the same channel whatever the name says (FastChannels carries the station).
     station = str(guide.get("station_id") or "").strip()
@@ -350,10 +511,14 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS):
                if calls and st["id"] not in current | taken and call_of(st["name"])]
     taken |= {st["id"] for st, _, _, _ in by_call}
     found = by_station + by_call + find_backups(ref_names, ref_tvgs, current | taken, streams)
-    results = [{"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
-                "group": st["group"], "score": _score(why, best, st["_d"]["q"]), "reason": why, "sure": sure}
-               for st, why, sure, best in found]
-    results.sort(key=lambda r: -r["score"])   # stable: keeps find_backups order on ties
+    results = []
+    for st, why, sure, best in found:
+        reason = review_reason(channel, primary, st, why)
+        score = _score(why, best, st["_d"]["q"])
+        results.append({"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
+                        "group": st["group"], "score": min(score, 0.60) if reason else score,
+                        "reason": reason or why, "sure": sure and not reason})
+    results.sort(key=lambda r: (not r["sure"], -r["score"]))
     return results[:max(0, int(limit))]
 
 
@@ -406,20 +571,40 @@ def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=Non
         catalogs = {pid: dict(cat, streams=[s for s in (cat or {}).get("streams") or []
                                             if match.country(s.get("name"), s.get("group")) in (None, *allowed)])
                     for pid, cat in (catalogs or {}).items()}
+    def priority(candidate):
+        # A name match under another SD/HD id can score higher than the actual station.
+        why = candidate["reason"]
+        return candidate["sure"], why == STATION_WHY, _verified(why), candidate["score"]
+
     order = {pid: i for i, pid in enumerate(catalogs or {})}
     taken, out = {(str(p), str(s)) for p, s in used}, []
+    index = Candidates(catalogs)
     for n, st in enumerate(stations, 1):
         if progress:
             progress(n)
         found = {}
         for sid, call in st["ids"]:
             virtual = {"name": st["name"], "streams": [], "guide": {"station_id": sid, "call_sign": call}}
-            for cand in suggest(virtual, catalogs, limit=1000):   # all of them: the first-provider order comes after
+            for cand in suggest(virtual, catalogs, limit=1000, index=index):   # all of them: the first-provider order comes after
                 key = (cand["provider"], cand["stream_id"])
-                if key not in taken and (key not in found or cand["score"] > found[key][0]["score"]):
+                if key not in taken and (key not in found or priority(cand) > priority(found[key][0])):
                     found[key] = (cand, sid, call)
         if not found:
             continue
+        # The station has no primary feed. A verified station or broadcast call can settle
+        # a disagreement among name matches, but conflicting verified feeds still need review.
+        proposed = [c for c, _, _ in found.values() if c["sure"]]
+        verified = [c for c in proposed if _verified(c["reason"])]
+
+        def ambiguous(items):
+            feeds = [index.by_key[_key(c)]["_feed"] for c in items]
+            return any(_variants(column) for column in zip(*feeds))
+
+        if ambiguous(proposed):
+            keep = {_key(c) for c in verified} if not ambiguous(verified) else set()
+            for c in proposed:
+                if _key(c) not in keep:
+                    c.update(sure=False, score=min(c["score"], .60), reason=_AMBIGUOUS)
         ranked = sorted(found.values(), key=lambda f: (f[0]["provider"] not in first, order.get(f[0]["provider"], 99),
                                                        -f[0]["score"]))
         if groups:

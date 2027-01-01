@@ -200,7 +200,9 @@ def refresh(provider, get_config=None):
                 new_routes = fastchannels.publish_routes(provider_id, pending,
                                                          lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
-            atomic_write_json(cache_path(provider_id), catalog)
+            # A channel save can rely on the feed evidence in this catalog until it commits.
+            with publication_lock:
+                atomic_write_json(cache_path(provider_id), catalog)
 
     report = diff(previous, catalog, provider.get("groups") or [])
     log.info("provider %s refreshed: %d streams in %d groups, %d added, %d removed, %d updated",

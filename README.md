@@ -1404,6 +1404,9 @@ with the same commands; everything coax keeps is in `data`.
    table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) and the counters at the top count the current tab within the chosen lineup and group; *Other tuners* ignores the filters and search. If nothing to review is on this tab in the chosen lineup, pressing *To review* takes you to the tab that holds it in the chosen lineup. *No backups* counts only backups that can play (not disabled, not vanished from the provider).
 
    What Auto-match trusts, learned from real lineups:
+   - **Check the feed variant.** Auto-match leaves conflicting languages, time shifts, regions or countries
+     unchecked even when the station matches. If a provider refresh reveals a conflict, review the reason
+     under **To review** and check the backup again only if you want that version. Saved streams stay in place.
    - **Provider guide ids are checked against the name.** Providers reuse one guide id on unrelated channels (one
      lineup had the same id on a CBS, an NBC Sports and a local station). A shared id makes a sure backup only
      when the names agree: a shared word, or a rename that keeps the start (*MS NOW* and *MSNBC*, never *FX* and

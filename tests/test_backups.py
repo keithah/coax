@@ -41,6 +41,115 @@ def keys(results):
     return [(r["provider"], r["stream_id"]) for r in results]
 
 
+class FeedTests(unittest.TestCase):
+    def setUp(self):
+        self.c = channel("Metro News", ("p", "1"))
+        self.cat = catalog(("1", "Metro News HD", "News", "news.en"),
+                           ("2", "Metro News FHD", "News", "news.es"))
+        self.a, self.b = self.cat["streams"]
+
+    def test_conflict_even_for_same_station(self):
+        self.c["guide"] = {"station_id": "5"}
+        self.b["station_id"] = "5"
+        for left, right, reason in [
+                (dict(language="English", shift="0"), dict(language="spa", shift="+1"), "Different language"),
+                (dict(language="en,es", shift="0"), dict(language="es", shift="+1"), "Different time shift"),
+                (dict(region="West"), dict(alias="Metro News (East)"), "Different region"),
+                (dict(country="USA"), dict(country="Canada"), "Different country"),
+                (dict(alias="Metro News English"), dict(alias="Metro News Spanish"), "Different language")]:
+            self.a["feed"], self.b["feed"] = left, right
+            result, = backups.suggest(self.c, {"p": self.cat})
+            self.assertEqual((result["sure"], result["reason"]), (False, reason))
+            self.assertLessEqual(result["score"], .6)
+
+    def test_explicit_alias_before_quality(self):
+        self.a["feed"] = dict(language="en")
+        for alias in ("Metro News (Spanish) HD", "Metro News (ES) FHD", "Metro News [ES] HD 60FPS"):
+            self.b["feed"] = dict(alias=alias)
+            self.assertEqual(backups.suggest(self.c, {"p": self.cat})[0]["reason"], "Different language")
+        self.b["feed"] = dict(alias="Metro News IT HD")
+        self.assertTrue(backups.suggest(self.c, {"p": self.cat})[0]["sure"])
+
+    def test_region_in_channel_name_is_not_an_alias_marker(self):
+        self.c["name"] = self.a["name"] = self.b["name"] = "Comedy Central"
+        self.b["feed"] = dict(region="East")
+        for alias in ("Comedy Central", "Comedy Central HD"):
+            self.a["feed"] = dict(alias=alias)
+            self.assertTrue(backups.suggest(self.c, {"p": self.cat})[0]["sure"])
+        for alias in ("Comedy Central (Central) HD", "Comedy Central West FHD"):
+            self.a["feed"] = dict(alias=alias)
+            self.assertEqual(backups.suggest(self.c, {"p": self.cat})[0]["reason"], "Different region")
+
+    def test_lineup_keeps_verified_station_or_call_over_name_across_ids(self):
+        self.a["feed"], self.b["feed"] = dict(language="English"), dict(language="Spanish")
+        catalogs = {"p": {"streams": [self.a]}, "q": {"streams": [self.b]}}
+        station = dict(name="Metro News", number=3, ids=[("4", ""), ("5", "WNBC")])
+        self.b["station_id"] = "5"
+        for ids in (station["ids"], station["ids"][::-1]):
+            result, = backups.for_lineup([dict(station, ids=ids)], catalogs)
+            self.assertEqual((result["station_id"], keys(result["sure"])), ("5", [("q", "2")]))
+            self.assertEqual(result["sure"][0]["reason"], backups.STATION_WHY)
+        self.a["station_id"] = "4"
+        result, = backups.for_lineup([station], catalogs)
+        self.assertEqual(result["sure"], [])
+
+        station["name"] = self.b["name"] = "WNBC"
+        self.a.pop("station_id")
+        self.b.pop("station_id")
+        result, = backups.for_lineup([station], catalogs)
+        self.assertEqual(result["sure"][0]["reason"], "same call sign WNBC")
+
+    def test_lineup_resolves_across_providers_before_filling_slots(self):
+        self.a["feed"], self.b["feed"] = dict(language="English"), dict(language="Spanish")
+        stations = [dict(name="Metro News", number=3, ids=[("5", "")])]
+        catalogs = {"p": {"streams": [self.a]}, "q": {"streams": [self.b]}}
+        result, = backups.for_lineup(stations, catalogs)
+        self.assertEqual(result["sure"], [])
+        self.assertEqual([r["reason"] for r in result["doubt"]], ["Multiple feed variants"] * 2)
+        self.b["station_id"] = "5"
+        result, = backups.for_lineup(stations, catalogs)
+        self.assertEqual(keys(result["sure"]), [("q", "2")])
+        self.a["station_id"] = "5"
+        result, = backups.for_lineup(stations, catalogs)
+        self.assertEqual(result["sure"], [])
+        self.a["feed"] = dict(language="es")
+        result, = backups.for_lineup(stations, catalogs)
+        self.assertEqual(len(result["sure"]), 2)
+
+    def test_overlap_aliases_quality_and_legacy(self):
+        for a, b in [({}, {}), (dict(language="English", country="United States", shift="+0.0", region="West"),
+                              dict(language="eng, spa", country="US", shift="0", region="PACIFIC"))]:
+            self.a["feed"], self.b["feed"] = a, b
+            self.assertTrue(backups.suggest(self.c, {"p": self.cat})[0]["sure"])
+
+    def test_lineup_ambiguity_and_provider_local_ids(self):
+        self.a["feed"], self.b["feed"] = dict(language="English"), dict(language="Spanish")
+        station = dict(name="Metro News", number=3, ids=[("5", "")])
+        result, = backups.for_lineup([station], {"p": self.cat})
+        self.assertEqual((result["sure"], len(result["doubt"])), ([], 2))
+        guide_only = channel("Metro News", guide=dict(xmltv_id="news.en"))
+        hits = backups.suggest(guide_only, {"p": self.cat})
+        self.assertEqual([h["sure"] for h in hits], [True, False])
+        self.c["streams"][0]["disabled"] = True
+        self.c["streams"].append(dict(provider="other", stream_id="a"))
+        other = catalog(("a", "Metro News", "News", "local"))
+        other["streams"][0]["feed"] = dict(language="eng")
+        self.assertEqual(backups.suggest(self.c, {"p": self.cat, "other": other})[0]["reason"], "Different language")
+
+    def test_only_feed_fields_survive_metadata_change(self):
+        from unittest.mock import patch
+        from app.providers import m3u
+        def read(lang):
+            data = m3u.parse_text(f'#EXTM3U\n#EXTINF:-1 tvg-language="{lang}" private="secret" '
+                                  'tvg-name="Alias" tvg-shift="0" tvg-country="US" tvg-region="East",Metro News\n'
+                                  'https://example.org/live.ts')
+            with patch.object(m3u, "download", return_value=data):
+                return m3u.fetch_catalog({})["streams"][0]
+        a, b = read("en"), read("es")
+        self.assertEqual(a["stream_id"], b["stream_id"])
+        self.assertEqual(b["feed"], dict(language="es", alias="Alias", country="US", region="East", shift="0"))
+
+
 class HelperTests(unittest.TestCase):
     def test_clean_strips_prefix_and_folds(self):
         self.assertEqual(backups.clean("US| cnn ᴿᴬᵂ"), "CNN RAW")

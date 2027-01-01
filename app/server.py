@@ -7,6 +7,7 @@ See AGENTS.md for an overview of the routes.
 """
 
 import collections
+from concurrent.futures import Future
 import contextlib
 import copy
 import datetime
@@ -38,6 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from app import access as accessmod
 from app import audit
 from app import auth as authmod
+from app.backup_groups import picked_streams as _picked_streams
 from app import clientapi
 from app import config as configmod
 from app import drmrelay
@@ -262,6 +264,7 @@ class CatalogCache:
         self.data_dir = data_dir
         self._lock = threading.Lock()
         self._entries = {}
+        self._loading = {}
 
     def _path(self, provider_id):
         return os.path.join(self.data_dir, "cache", "catalog-%s.json" % provider_id)
@@ -270,8 +273,10 @@ class CatalogCache:
         with self._lock:
             if provider_id is None:
                 self._entries.clear()
+                self._loading.clear()
             else:
                 self._entries.pop(provider_id, None)
+                self._loading.pop(provider_id, None)
 
     def stamp(self, provider_id):
         """The catalog file's stamp, kept in an entry as "stamp": a cheap check that a loaded entry is still current."""
@@ -281,12 +286,37 @@ class CatalogCache:
             return None
 
     def get(self, provider_id):
-        """Return an entry dict {catalog, by_id, group_counts} or None when there is no catalog yet."""
+        """Return an entry dict {catalog, by_id, group_counts, review_peers} or None when there is no catalog yet."""
         stamp = self.stamp(provider_id)
         with self._lock:
             entry = self._entries.get(provider_id)
             if entry and (entry["stamp"] == stamp if stamp is not None else time.time() - entry["at"] < 5):
                 return entry
+            # Share one build per file version. Neither parsing nor waiting holds the cache lock.
+            loading = self._loading.get(provider_id)
+            join = loading and loading[0] == stamp
+            if not join:
+                loading = self._loading[provider_id] = (stamp, Future())
+        future = loading[1]
+        if join:
+            return future.result()
+        try:
+            entry = self._load(provider_id, stamp)
+        except BaseException as exc:
+            future.set_exception(exc)
+            raise
+        else:
+            with self._lock:
+                if entry and self._loading.get(provider_id) is loading:
+                    self._entries[provider_id] = entry
+            future.set_result(entry)
+            return entry
+        finally:
+            with self._lock:
+                if self._loading.get(provider_id) is loading:
+                    del self._loading[provider_id]
+
+    def _load(self, provider_id, stamp):
         try:
             catalog = lazy("app.providers.catalog").load(provider_id)
         except ApiError:
@@ -302,10 +332,14 @@ class CatalogCache:
         for stream in streams:
             by_id[str(stream.get("stream_id"))] = stream
             group_counts[stream.get("group") or ""] += 1
+        try:
+            backups = lazy("app.backups")
+        except ApiError:
+            backups = None  # Catalog browsing also works without backup matching.
         entry = {"stamp": stamp, "at": time.time(), "catalog": catalog, "by_id": by_id,
                  "group_counts": group_counts}
-        with self._lock:
-            self._entries[provider_id] = entry
+        if hasattr(backups, "review_peers"):
+            entry["review_peers"] = backups.review_peers(by_id)
         return entry
 
 
@@ -487,6 +521,96 @@ class App:
                 log.warning("could not save the held suggestions: %s", exc)
             self.suggestions = data
             return True
+
+    def recheck_backups(self, changes=(), rev=None, refreshed=None):
+        """Revisit held matches, including drafts written before feed evidence was cached."""
+        cfg = self.store.get()
+        channels = {str(c["id"]): c for c in cfg["channels"]}
+        requested = {(str(cid), str(r["provider"]), str(r["stream_id"]))
+                     for cid, _, _, refs in changes for r in refs or []}
+        # Held drafts and configs are replaced on write. Read their snapshots without
+        # keeping a lock over catalog reads, grouping or matching.
+        with self.suggestions_lock:
+            draft = self.suggestions
+        pending = copy.deepcopy(draft.get("pending") or {})
+        entries = {}
+
+        def entry(pid):
+            if pid not in entries:
+                entries[pid] = self.catalogs.get(pid) or {}
+            return entries[pid]
+
+        def lookup(pid, sid):
+            return entry(pid).get("by_id", {}).get(sid)
+
+        stale = changed = False
+        index = None
+        for cid, item in pending.items():
+            channel = channels.get(cid)
+            if not channel or not isinstance(item.get("backups"), list):
+                continue
+            for b in item["backups"]:
+                if not isinstance(b, dict):
+                    continue
+                pid, sid = str(b.get("provider")), str(b.get("stream_id"))
+                if refreshed and pid != refreshed and not any(r["provider"] == refreshed for r in channel["streams"]):
+                    continue
+                if index is None:
+                    backups = lazy("app.backups")
+                    index = backups.Candidates({}, cfg["providers"], lookup)
+                    providers = {str(p["id"]): p for p in cfg["providers"]}
+                    allowed = lazy("app.guide.match").regions(cfg)
+                if pid not in index.enabled:
+                    continue
+                st = backups.review_candidate(entry(pid), pid, sid,
+                                              lambda peers: _picked_streams(providers[pid], peers, allowed))
+                if not st:
+                    continue
+                # Recompute a previous conflict from current evidence. The held copy no
+                # longer has the original match score or reason. Never auto-check it.
+                why = str(b.get("reason") or "")
+                unmatched = not why and b.get("score") == 0 and b.get("sure") is False
+                if backups.needs_review(why) or unmatched:
+                    index.by_key = {(pid, sid): st}
+                    matches = backups.suggest(channel, {}, index=index)
+                    if matches:
+                        match = matches[0]
+                        why = match["reason"]
+                        if why != b.get("reason"):
+                            b.update(match, checked=False)
+                            changed = True
+                    else:
+                        # A reused id can still conflict by language after the name stops
+                        # matching. Keep it unchecked until explicitly reviewed.
+                        if not unmatched:
+                            b.update(reason="", checked=False, sure=False, score=0)
+                            changed = True
+                        if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
+                            stale = True
+                        continue
+                if st["_station"] and st["_station"] == channel.get("guide", {}).get("station_id"):
+                    why = backups.STATION_WHY
+                reason = backups.review_reason(channel, index.primary(channel), st, why)
+                if not reason:
+                    continue
+                if b.get("reason") != reason or b.get("sure") is not False:
+                    score = b.get("score")
+                    b.update(reason=reason, checked=False, sure=False, score=min(score, .60) if isinstance(score, (float, int)) else .60)
+                    changed = True
+                if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
+                    stale = True
+
+        stamps = {pid: row.get("stamp") for pid, row in entries.items()}
+        if changed:
+            def publish(current):
+                if self.suggestions is not draft or any(self.catalogs.stamp(pid) != stamp for pid, stamp in stamps.items()):
+                    return False
+                current.update(pending)
+                return True
+            self.edit_held(publish)
+        if changes and (stale or changed or rev is not None and rev != draft.get("rev", 0)):
+            raise ApiError(409, "Backup suggestions changed. Review the latest choices before saving.")
+        return draft, cfg, stamps
 
     # -- refresh
     def start_refresh(self, provider_id, wait=False):
@@ -715,6 +839,10 @@ class App:
             self._apply_renamed(provider.get("id"), report.get("renamed") or {})
         except Exception:  # noqa: BLE001 - never break a refresh
             log.exception("could not carry renamed stream ids over for provider %s", provider.get("id"))
+        try:
+            self.recheck_backups(refreshed=provider.get("id"))
+        except Exception:  # noqa: BLE001 - apply checks again before saving
+            log.exception("could not check backup suggestions for provider %s", provider.get("id"))
         try:
             if self.health is not None and report.get("new_bridged"):
                 self.health.lift_drm(provider.get("id"), report["new_bridged"])
@@ -8186,25 +8314,26 @@ class Handler(BaseHTTPRequestHandler):
         except ImportError:
             suggest = None
         if callable(suggest):
-            catalogs = self._picked_catalogs(cfg)
             # Streams of the Auto-match regions' countries only (a US channel once took "Nat Geo Wild HD" from a UK
             # group); a stream with no country mark counts, as in Match the TV lineup.
             match = lazy("app.guide.match")
             allowed = {c for c, _ in countries} if countries else match.regions(cfg)
-            for cat in catalogs.values():
-                cat["streams"] = [s for s in cat["streams"]
-                                  if match.country(s.get("name"), s.get("group")) in (None, *allowed)]
+            catalogs = self._picked_catalogs(cfg, allowed)
             if job:
                 job["phase"], job["done"] = "backups", len(channels_all)
             own_first = getattr(backups, "own_group_first", None)
             fc_groups = self._fc_groups(cfg) if own_first else {}
+
+            def lookup(pid, sid):
+                return (self._catalog_or_none(pid) or {}).get("by_id", {}).get(sid)
+            index = backups.Candidates(catalogs, cfg["providers"], lookup) if hasattr(backups, "Candidates") else None
             for n, channel in enumerate(channels_all, 1):
                 if job:
                     job["done"] = len(channels_all) + n
                 if channel["id"] in event_ids:
                     continue
                 try:
-                    found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000) or [])
+                    found = list(call_flexible(suggest, copy.deepcopy(channel), catalogs, limit=1000, index=index) or [])
                     tuners = lazy("app.providers.tuners")
                     key = tuners.keyer(cfg)    # the other path to a tuner channel it has is no new stream
                     found = tuners.unique(cfg, found, {key(r) for r in channel["streams"]})
@@ -8235,7 +8364,7 @@ class Handler(BaseHTTPRequestHandler):
                     pass
         return lazy("app.backups").fc_groups(cfg["providers"], catalogs)
 
-    def _picked_catalogs(self, cfg):
+    def _picked_catalogs(self, cfg, allowed=None):
         """{provider id: catalog} of the providers switched on, each cut down to its picked groups."""
         catalogs = {}
         for provider in cfg["providers"]:
@@ -8246,19 +8375,9 @@ class Handler(BaseHTTPRequestHandler):
             except ApiError:
                 entry = None
             if entry:
-                # Only streams from the groups picked for this provider can become backups; a provider with
-                # no groups picked offers none (its whole catalog once matched a Polish Comedy Central).
-                selected = set(provider.get("groups") or [])
                 catalog = entry["catalog"]
-                # FastChannels' groups are the services signed in there, one network each ("C-SPAN TVE", "NFL"): a
-                # group not picked still offers its channel's own feed. Its free streaming groups (Pluto TV, Plex)
-                # stay out unless picked, as does every IPTV group.
-                fc = provider.get("type") == "fastchannels"
-                backups = importlib.import_module("app.backups")
-                catalog = dict(catalog, streams=[s for s in catalog.get("streams") or []
-                                                 if (s.get("group") or "") in selected
-                                                 or (fc and not backups.FAST.search(s.get("group") or ""))])
-                catalogs[provider["id"]] = catalog
+                picked = _picked_streams(provider, catalog.get("streams") or [], allowed)
+                catalogs[provider["id"]] = dict(catalog, streams=list(picked))
         return catalogs
 
     def _catalog_or_none(self, provider_id):
@@ -8423,10 +8542,16 @@ class Handler(BaseHTTPRequestHandler):
             changes.append((cid, guide, streams, add))
         if len({c[0] for c in changes}) != len(changes):
             raise bad_request("a channel is listed twice")
+        if "rev" in body or any(c[3] for c in changes):
+            review = self.app.recheck_backups(changes, body.get("rev"))
+        else:
+            review = None
         # Read once, outside the save: the catalogs are not the config's.
         fc = self._fc_groups(self.app.store.get()) if any(c[3] for c in changes) else {}
 
         def mutate(cfg):
+            if review and self.app.store.get() is not review[1]:
+                raise ApiError(409, "Channels changed. Review the latest choices before saving.")
             # Resulting-state guards for the whole batch (this route saves atomically): a
             # replaced/added stream list can split a direct-HLS lineup into a source
             # collision, newly send a channel at a live game's number, or strand it with
@@ -8478,7 +8603,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("number %s is held by a live game channel in lineup %s"
                                       % (format_number(detail[0]), lineup["id"]))
             return [c[0] for c in changes]
-        updated = self.app.store.update(mutate)   # validated and saved in one atomic write
+        if review:
+            # Lock order: catalog publication, held draft, config. No parsing or network reads
+            # here. A refresh that has published but hasn't updated the draft yet also wins.
+            draft, _, stamps = review
+            with lazy("app.providers.catalog").publication_lock, self.app.suggestions_lock:
+                if self.app.suggestions is not draft or any(self.app.catalogs.stamp(pid) != stamp
+                                                            for pid, stamp in stamps.items()):
+                    raise ApiError(409, "Backup suggestions changed. Review the latest choices before saving.")
+                updated = self.app.store.update(mutate)
+        else:
+            updated = self.app.store.update(mutate)
         log.info("applied guide and backup choices to %d channels", len(updated))
         cfg = self.app.store.get()
         lineup_map = self._lineup_map(cfg)

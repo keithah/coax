@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 from app import backups, channels_dvr, guide, logos
 from app import config as configmod
+from app.backup_groups import picked_streams
 from app.guide import dvrguide, eventindex, events, gracenote, index, match, output, xmltv
 from app.providers import catalog, tuners
 
@@ -363,7 +364,7 @@ class Browser:
                     and (row.provider, row.stream_id) not in on):
                 name, g = channel_name(ch, logins), ch.get("guide") or {}
                 channels.append({"id": ch["id"], "number": numbers.get(ch["id"], str(ch.get("number") or "")),
-                                 "name": name, "_d": backups.describe(name),
+                                 "name": name, "_channel": ch, "_d": backups.describe(name),
                                  "_tvg": backups.tvg_key(g.get("xmltv_id")), "_station": g.get("station_id")})
         channels.sort(key=lambda c: (output._num_key(c["number"]), output._name_key(c["name"]), c["id"]))
         if row.station:
@@ -372,6 +373,23 @@ class Browser:
         for c, why, _sure, _best in [] if backups.FAST.search(row.group) else backups.find_backups(
                 [row.name], {backups.tvg_key(stream.get("tvg_id"))}, set(likely), channels):
             likely[c["id"]] = c, why
+        def lookup(pid, sid):
+            return (self._catalog(pid) or {}).get("by_id", {}).get(sid)
+
+        candidate = None
+        if likely and entry:
+            provider = next((p for p in config["providers"] if p["id"] == row.provider), {})
+            allowed = match.regions(config)
+            candidate = backups.review_candidate(entry, row.provider, row.stream_id,
+                                                 lambda peers: picked_streams(provider, peers, allowed))
+        if candidate:
+            index = backups.Candidates({}, config["providers"], lookup)
+            for cid, (c, why) in list(likely.items()):
+                channel = c["_channel"]
+                reason = backups.review_reason(channel, index.primary(channel), candidate, why)
+                if reason:
+                    likely.pop(cid)
+                    likely[cid] = c, reason
         rest = [(c, "") for c in channels if c["id"] not in likely]
         return [{"id": c["id"], "number": c["number"], "name": c["name"], "reason": why}
                 for c, why in [*likely.values(), *rest]]

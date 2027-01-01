@@ -1159,6 +1159,247 @@ class OneScreenSetup(ApiTestCase):
         third.forget_suggestions()
         self.assertFalse(os.path.exists(third.automatch_path) or os.path.exists(third.suggestions_path))
 
+    def test_apply_ignores_variants_outside_automatch_groups_and_regions(self):
+        cat = json.loads(json.dumps(CATALOG))
+        cat["groups"].append("UK| NEWS")
+        cat["streams"][2].update(name="CNN FHD", group="US| NEWS", feed={"language": "en"})
+        for sid, group in (("4", "US| SPORTS"), ("5", "UK| NEWS")):
+            cat["streams"].append(dict(cat["streams"][2], stream_id=sid, group=group, feed={"language": "es"}))
+        self.stubs["app.providers.catalog"].next_catalog = cat
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        self.assertEqual(self.request("PUT", "/api/providers/p1/groups", {"groups": ["US| NEWS", "UK| NEWS"]})[0], 200)
+        status, result = self.automatch([1])
+        backup, = result["1"]["backups"]
+        self.assertEqual((status, backup["stream_id"], backup["sure"]), (200, "3", True))
+        held = {"1": {"backups": [dict(backup, checked=True)]}}
+        rev = self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})[1]["rev"]
+        ref = {"provider": "p1", "stream_id": "3"}
+        payload = {"rev": rev, "channels": [{"id": 1, "add_streams": [ref]}]}
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+
+    def test_catalog_reviews_share_one_build_and_describe_only_peers(self):
+        from app import backups
+        from concurrent.futures import ThreadPoolExecutor
+
+        cache = servermod.CatalogCache(self.store.data_dir)
+        rows = [{"stream_id": str(i), "name": name} for i, name in
+                enumerate(("US| Metro News HD", "News Metro FHD", "Metro News West", "Sports"))]
+        started, waiting = threading.Event(), threading.Event()
+
+        def load(pid):
+            started.set()
+            if not waiting.wait(3):
+                raise AssertionError("second reader did not join the catalog load")
+            return {"streams": rows}
+
+        class Reader(servermod.Future):
+            def result(self):
+                waiting.set()
+                return super().result(timeout=3)
+
+        with mock.patch.dict(sys.modules, {"app.backups": backups}), \
+                mock.patch.object(sys.modules["app.providers.catalog"], "load", side_effect=load) as loader, \
+                mock.patch.object(servermod, "Future", Reader), \
+                mock.patch.object(backups, "describe", wraps=backups.describe) as describe, \
+                ThreadPoolExecutor(2) as pool:
+            first = pool.submit(cache.get, "p1")
+            self.assertTrue(started.wait(3))
+            entry = pool.submit(cache.get, "p1").result(timeout=4)
+            self.assertIs(first.result(), entry)
+            loader.assert_called_once()
+            describe.assert_not_called()
+            self.assertEqual(set(entry["review_peers"]), {"0", "1"})
+            backups.review_candidate(entry, "p1", "0", lambda peers: peers)
+            self.assertEqual(describe.call_args_list, [mock.call(row["name"]) for row in rows[:2]])
+            cache.invalidate("p1")
+            rows.pop(1)
+            self.assertEqual(cache.get("p1")["review_peers"], {})
+
+    def test_catalog_failed_load_wakes_reader_and_retries(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        cache = servermod.CatalogCache(self.store.data_dir)
+        waiting = threading.Event()
+        recovered = {"stamp": 1}
+
+        class Reader(servermod.Future):
+            def result(self):
+                waiting.set()
+                return super().result(timeout=3)
+
+        def fail_once(pid, stamp):
+            if waiting.is_set():
+                return recovered
+            self.assertTrue(waiting.wait(3))
+            raise ValueError("catalog build failed")
+
+        with mock.patch.object(cache, "stamp", return_value=1), \
+                mock.patch.object(cache, "_load", side_effect=fail_once) as loader, \
+                mock.patch.object(servermod, "Future", Reader), ThreadPoolExecutor(2) as pool:
+            readers = [pool.submit(cache.get, "p1") for _ in range(2)]
+            for reader in readers:
+                with self.assertRaisesRegex(ValueError, "catalog build failed"):
+                    reader.result(timeout=4)
+            loader.assert_called_once()
+            self.assertIs(cache.get("p1"), recovered)
+            self.assertIs(cache.get("p1"), recovered)
+            self.assertEqual(loader.call_count, 2)
+
+    def test_catalog_invalidated_load_cannot_replace_newer_entry(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        cache = servermod.CatalogCache(self.store.data_dir)
+        started, release = threading.Event(), threading.Event()
+        old, new = {"stamp": 1}, {"stamp": 1}
+
+        def load(pid, stamp):
+            if started.is_set():
+                return new
+            started.set()
+            self.assertTrue(release.wait(3))
+            return old
+
+        # Keep the stamp unchanged so a stale write cannot hide behind a cache miss.
+        with mock.patch.object(cache, "stamp", return_value=1), \
+                mock.patch.object(cache, "_load", side_effect=load) as loader, ThreadPoolExecutor(1) as pool:
+            first = pool.submit(cache.get, "p1")
+            try:
+                self.assertTrue(started.wait(3))
+                cache.invalidate("p1")
+                self.assertIs(cache.get("p1"), new)
+            finally:
+                release.set()
+            self.assertIs(first.result(timeout=4), old)
+            self.assertIs(cache.get("p1"), new)
+            self.assertEqual(loader.call_count, 2)
+
+    def test_recheck_fastchannels_uses_current_picks_on_cached_groups(self):
+        from app import backups
+        provider = {"type": "fastchannels", "groups": []}
+        entry = {"by_id": {sid: {"stream_id": sid, "name": "CNN", "group": group, "feed": {"language": lang}}
+                           for sid, group, lang in (("1", "CNN TVE", "en"), ("2", "Pluto TV", "es"))}}
+
+        entry["review_peers"] = backups.review_peers(entry["by_id"])
+
+        def review():
+            return backups.review_candidate(entry, "fc", "1",
+                                            lambda peers: servermod._picked_streams(provider, peers, {"USA"}))
+
+        self.assertNotIn("_variants", review())
+        provider["groups"] = ["Pluto TV"]
+        self.assertIn("_variants", review())
+        provider["groups"] = []
+        self.assertNotIn("_variants", review())
+
+    def test_refresh_unchecks_legacy_backup_and_requires_review(self):
+        held = {"1": {"backups": [{"provider": "p1", "stream_id": "3", "checked": True, "score": 1}]}}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
+        cat = json.loads(json.dumps(CATALOG))
+        cat["streams"][0].update(feed={"language": "en"}, group="US| SPORTS")
+        cat["streams"][2].update(feed={"language": "es"}, name="CNN FHD", group="US| NEWS")
+        self.stubs["app.providers.catalog"].next_catalog = cat
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        status, result = self.automatch([1])
+        self.assertEqual(result["1"]["backups"][0]["reason"], "Different language")
+        latest = self.request("GET", "/api/suggestions")[1]
+        b = latest["pending"]["1"]["backups"][0]
+        self.assertEqual((latest["rev"], b["checked"], b["reason"]), (2, False, "Different language"))
+        payload = {"rev": 1, "channels": [{"id": 1, "add_streams": [{"provider": "p1", "stream_id": "3"}]}]}
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 409)
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
+        b["checked"] = True
+        payload["rev"] = self.request("PUT", "/api/suggestions", latest)[1]["rev"]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 2)
+
+    def test_renamed_conflicting_backup_settles_after_one_review(self):
+        ref = {"provider": "p1", "stream_id": "3"}
+        held = {"1": {"backups": [dict(ref, checked=True, score=.6, sure=False, reason="Different language")]}}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
+        cat = json.loads(json.dumps(CATALOG))
+        cat["streams"][0].update(feed={"language": "en"})
+        cat["streams"][2].update(name="Other Sports", feed={"language": "es"})
+        self.stubs["app.providers.catalog"].next_catalog = cat
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        latest = self.request("GET", "/api/suggestions")[1]
+        item = latest["pending"]["1"]["backups"][0]
+        self.assertEqual((latest["rev"], item["reason"], item["score"], item["sure"], item["checked"]),
+                         (2, "", 0, False, False))
+        payload = {"rev": 2, "channels": [{"id": 2, "guide": {"mode": "none"}}]}
+        for _ in range(2):
+            self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+            self.assertEqual(self.request("GET", "/api/suggestions")[1], latest)
+        payload["channels"] = [{"id": 1, "add_streams": [ref]}]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 409)
+        item["checked"] = True
+        payload["rev"] = self.request("PUT", "/api/suggestions", latest)[1]["rev"]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+
+    def test_config_write_between_review_and_commit_rejects_save_then_allows_retry(self):
+        ref = {"provider": "p1", "stream_id": "3"}
+        held = {"1": {"backups": [dict(ref, checked=True)]}}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
+        payload = {"rev": 1, "channels": [{"id": 1, "add_streams": [ref]}]}
+        original = self.app.recheck_backups
+
+        def change_config(*args):
+            result = original(*args)
+            self.store.update(lambda cfg: cfg["channels"][1].update(name="Updated"))
+            return result
+
+        with mock.patch.object(self.app, "recheck_backups", change_config):
+            status, error, _ = self.request("POST", "/api/channels/apply", payload)
+        self.assertEqual(status, 409)
+        self.assertIn("Channels changed", error["error"])
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 2)
+        self.assertEqual(self.store.get()["channels"][1]["name"], "Updated")
+
+    def test_refresh_between_review_and_commit_rejects_save_then_clears_resolved_conflict(self):
+        ref = {"provider": "p1", "stream_id": "3"}
+        held = {"1": {"backups": [dict(ref, checked=True, score=1, sure=True, reason="same name")]}}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
+        payload = {"rev": 1, "channels": [{"id": 1, "add_streams": [ref]}]}
+        checked, resume = threading.Event(), threading.Event()
+        original = self.app.recheck_backups
+        statuses = []
+
+        def pause(*args, **kwargs):
+            result = original(*args, **kwargs)
+            if args:
+                checked.set()
+                resume.wait(5)
+            return result
+
+        def save():
+            statuses.append(self.request("POST", "/api/channels/apply", payload)[0])
+
+        cat = json.loads(json.dumps(CATALOG))
+        cat["streams"][0].update(feed={"language": "en"})
+        cat["streams"][2].update(feed={"language": "es"}, name="CNN FHD", group="US| NEWS")
+        self.stubs["app.providers.catalog"].next_catalog = cat
+        with mock.patch.object(self.app, "recheck_backups", pause):
+            worker = threading.Thread(target=save, daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(checked.wait(5))
+                self.request("POST", "/api/providers/p1/refresh?wait=1")
+                latest = self.request("GET", "/api/suggestions")[1]
+                self.assertEqual(latest["rev"], 2)
+                self.assertFalse(latest["pending"]["1"]["backups"][0]["checked"])
+            finally:
+                resume.set()
+                worker.join(5)
+        self.assertEqual(statuses, [409])
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
+        cat["streams"][2]["feed"]["language"] = "en"
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        latest = self.request("GET", "/api/suggestions")[1]
+        item = latest["pending"]["1"]["backups"][0]
+        self.assertEqual((latest["rev"], item["reason"], item["sure"], item["score"], item["checked"]),
+                         (3, "same name", True, 1, False))
+
     def test_apply_is_atomic(self):
         status, result, _ = self.request("POST", "/api/channels/apply", {"channels": [
             {"id": 1, "guide": {"mode": "gracenote", "station_id": "10149"},

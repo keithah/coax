@@ -317,7 +317,7 @@ export const api = {
   // Emby: the same as Jellyfin, without Quick Connect
   embyStatus: () => get(routes.embyStatus(), { timeout: 75000 }),
   // {channels: [{id, guide: {...}, streams: [...]}]}
-  applyChannels: (channels) => post(routes.channelsApply(), { channels }, { timeout: 60000 }),
+  applyChannels: (channels, rev) => post(routes.channelsApply(), { channels, rev }, { timeout: 60000 }),
 
   guide: () => get(routes.guide()),
   // {dvr, own: [source rows], fastchannels, events, no_guide, xmltv_none, lineups}: where each listed channel's guide comes from
