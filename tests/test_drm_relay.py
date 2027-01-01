@@ -1954,13 +1954,25 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
             self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
             sample.assert_called_once_with(12.5, viewer=hub._sessions[0].share.live[0], pictures=False,
-                                           frames=None, catch_up=False, minimum=0)
+                                           frames=None, catch_up=False, minimum=0, now=mock.ANY)
             self.assertEqual(self.ask("GET", clock, self.other, **{"X-Coax-Frames": "bad"})[0], 400)
             header = {"X-Coax-Frames": "12.5,a.120,b.96,c.72,d.48,e.24"}
             self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
             self.assertEqual(self.ask("GET", clock, self.other, **header)[1]["pts"], 123.25)
             self.assertEqual(sample.call_args.kwargs["frames"][1][10], 0.120)
             self.assertEqual(sample.call_args.kwargs["minimum"], .165)
+            stream = hub._sessions[0].share
+            with stream.cond:
+                stream._pictures.start = time.monotonic() + 5
+                stream._pictures.targets[stream.live[0]] = (0, stream._pictures.start + 10)
+            reply = self.ask("GET", clock, self.other, **header)[1]
+            self.assertTrue(0 < reply["start_in"] <= 5)
+            self.assertEqual(reply["pts"], 123.25)
+            self.assertNotIn("start_in", self.ask("GET", clock, self.other)[1])
+            with stream.cond:
+                stream._pictures.targets.clear()
+                stream._pictures.start = 0
+            self.assertNotIn("start_in", self.ask("GET", clock, self.other, **header)[1])
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=165", self.other, **header)[0], 200)
             self.assertEqual(sample.call_args.kwargs["minimum"], .145)
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=40", self.other, **header)[0], 200)

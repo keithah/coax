@@ -14,6 +14,44 @@ class PictureTests(unittest.TestCase):
         frames = {i: now - (9 - i / 10 + delay) for i in range(6)}
         return self.clock.target(name, (position, frames), now, edge, 1000, 12, minimum)
 
+    def test_interrupted_slowdown_remeasures_only_after_delivery_and_start(self):
+        for tick in (10, 10.25):
+            self.report("tv", 90 + tick, now=tick, minimum=.145)
+            self.report("xr", 90 + tick, .048, tick, minimum=.145)
+        clock = self.clock
+        origin, end = clock.targets["tv"]
+        # Neither a pre-start report nor a wait means the action finished.
+        self.report("xr", 100.5 - .145 + .060, .048, 10.5, minimum=.145)
+        self.assertIn("xr", clock.targets)
+        self.report("tv", origin + 11 + .060, now=11, minimum=.145)
+        self.assertIn("tv", clock.targets)
+        clock.target("tv", None, 11.1, 102, 1000, 12)
+        self.assertEqual(clock.targets["tv"], (origin, end))
+        self.report("tv", origin + 11.2 + .136, now=11.2, minimum=.145)
+        self.assertIn("tv", clock.targets)
+        self.report("tv", origin + 11.3 + .060, now=11.3, minimum=.145)
+        self.assertNotIn("tv", clock.targets)
+        self.assertIn("tv", clock.samples)
+        self.assertEqual(clock.next_check, clock.targets["xr"][1])
+
+    def test_slowdown_entry_boundary_and_overshoot(self):
+        for minimum, error in ((.145, .135), (.040, .032), (.040, -.070)):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.targets["peer"] = (90, 20)
+            clock.next_check = 20
+            clock.minimum["peer"] = minimum
+            clock.target("peer", None, 10, 102, 1000, 12)
+            self.report("peer", 101 + error, now=11, minimum=minimum)
+            self.assertFalse(clock.targets)
+
+    def test_first_delivery_cancels_advance_without_buffer(self):
+        clock = self.clock
+        clock.targets["peer"] = (90, 20)
+        clock.advancing.add("peer")
+        clock.next_check = 20
+        self.report("peer", 99)
+        self.assertFalse(clock.targets)
+
     def test_minimum_step_is_bounded(self):
         for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .165), ("999", .145)):
             self.assertEqual(bridgeclock.minimum_step(value), expected)
@@ -67,6 +105,7 @@ class PictureTests(unittest.TestCase):
         for tick in (10, 10.25):
             self.report("tv", 90 + tick, now=tick, minimum=.145)
             self.report("mac", 90 + tick, .048, tick, minimum=.040)
+        self.report("tv", 100.5, now=10.5, minimum=.145)
         mac_target = clock.targets["mac"]
         self.report("tv", 103.855, now=14, edge=106)
         self.assertEqual(clock.targets, {"mac": mac_target})
@@ -82,6 +121,7 @@ class PictureTests(unittest.TestCase):
     def test_settled_position_can_cross_wrap(self):
         self.clock.targets["tv"] = (989.99, 20)
         self.clock.next_check = 20
+        self.clock.delivered.add("tv")
         self.report("tv", .01, edge=2)
         self.assertFalse(self.clock.targets)
         self.assertAlmostEqual(self.clock.playing(["tv"], 10, 2, 1000, 12), .01)

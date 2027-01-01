@@ -17,6 +17,32 @@ from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, f
 
 
 class ConcurrentJoinTests(unittest.TestCase):
+    def test_group_countdown_projects_each_clock_at_its_own_poll(self):
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+        players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now, \
+                mock.patch.object(share.quality, "last_time", return_value=102):
+            stream._keep(bytes(188))
+            for player in players:
+                stream.add(player)
+            for tick in (10, 10.25, 10.5, 10.75):
+                for i, player in enumerate(players):
+                    at = now.return_value = tick + i * .005
+                    delay = (.01111, .07604, 0)[i]
+                    ages = {k: at - (9 + delay + k / 10) for k in range(6)}
+                    pts, joining, advance, remaining = stream.bridge_reply(
+                        player, None, True, (90 + at, ages), False, .040 if i == 2 else .145)
+                    if at < 10.26:
+                        self.assertIsNone(remaining)
+                        continue
+                    self.assertTrue(joining)
+                    self.assertFalse(advance)
+                    self.assertAlmostEqual(pts, 90 + at - (.20993, .145, .22104)[i])
+                    if at < 10.68:
+                        self.assertAlmostEqual(at + remaining, 10.68)
+                    else:
+                        self.assertIsNone(remaining)
+
     def test_concurrent_joins_adjust_only_the_late_player_in_either_order(self):
         from tests.test_adbreaks import adbreaks, picture, tables
 

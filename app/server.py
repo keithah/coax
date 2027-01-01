@@ -3203,9 +3203,12 @@ class Handler(BaseHTTPRequestHandler):
                 minimum = clock.minimum_step(self.query.get("min_step_ms")) if frames is not None else 0
             except ValueError:
                 raise bad_request("invalid frame timing")
-            pts, joining, advance = self.app.hub.bridge_time(
+            pts, joining, advance, start_in = self.app.hub.bridge_time(
                 found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1", minimum)
-            return {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
+            reply = {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
+            if start_in is not None:
+                reply["start_in"] = start_in
+            return reply
         play = relay.current(viewer)
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"

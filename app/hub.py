@@ -1730,12 +1730,9 @@ class Hub:
             matches = [(s.share, v) for s in self._sessions if s.share for v in s.share.live
                        if v.channel_id == channel_id and v.bridge_viewer == viewer and v.engine is None]
         if len(matches) != 1:
-            return None, False, False
+            return None, False, False, None
         stream, device = matches[0]
-        pts = stream.bridge_time(position, viewer=device, pictures=pictures, frames=frames, catch_up=catch_up,
-                                 minimum=minimum)
-        joining = pts is not None and stream.joining()
-        return pts, joining, joining and catch_up and stream.advancing(device)
+        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum)
 
     def bridge_handoff(self, channel_id, feed, viewer, left, play=None):
         """Check the picture without holding the tuner lock while reading video."""

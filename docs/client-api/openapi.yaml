@@ -820,7 +820,9 @@ paths:
             Retry a lost initial clock read without this header until a target arrives.
             Send wait during rate adjustment. Omit position when using this header.
             A report with at least five unique pictures within 25 ms of the projected
-            target releases that target early. A wait keeps its original deadline.
+            target releases that target early after delivery and start. A remaining
+            slowdown at or below the player's entry threshold (135 ms on iOS and tvOS,
+            32 ms on Mac) also releases it. A wait keeps its original deadline.
             The live share compares recent samples in memory. It can return a different
             pts for each device when their player timelines disagree after an ad splice.
           schema: {type: string, maxLength: 1500}
@@ -865,6 +867,13 @@ paths:
                       after a handoff or while preparing and starting a group correction.
                       Otherwise poll every two seconds. This flag alone never authorizes
                       a speed increase or a new playback hold.
+                  start_in:
+                    type: number
+                    exclusiveMinimum: 0
+                    description: |
+                      Seconds from the request midpoint to the common slowdown start.
+                      Present only while a shared delay is pending. Continue at normal
+                      speed until then. Project pts from the midpoint as usual.
                   pts:
                     type: [number, "null"]
                     description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.

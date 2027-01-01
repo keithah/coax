@@ -41,6 +41,8 @@ class Pictures:
         self.samples = {}
         self.recent = {}
         self.targets = {}
+        self.start = 0
+        self.delivered = set()
         self.next_check = 0
         self.joiners = {}  # viewer -> end of its fast polling window
         self.can_adjust = {}
@@ -72,6 +74,7 @@ class Pictures:
     def _retire(self, viewer):
         if self.targets.pop(viewer, None):
             self.advancing.discard(viewer)
+            self.delivered.discard(viewer)
             self.next_check = max((end for _, end in self.targets.values()), default=0)
 
     def playing(self, viewers, now, edge, wrap, history):
@@ -94,13 +97,22 @@ class Pictures:
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
         self.advancing.intersection_update(self.targets)
+        self.delivered.intersection_update(self.targets)
         # A wait can mean the player is still adjusting. A fresh report
         # near its target can serve as a steady peer for the next arrival.
         if sample is not None and viewer in self.targets:
             position, frames = sample
             origin, _ = self.targets[viewer]
             error = math.remainder(position - (origin + now), wrap)
-            settled = len(frames) >= 5 and abs(error) <= 0.025 and (edge - position) % wrap <= history
+            # At normal speed again after an interruption, a player cannot
+            # resume a slowdown at or below its entry threshold. Measure anew.
+            step = self.minimum.get(viewer, 0)
+            threshold = step - (0.008 if step <= 0.040 else 0.010)
+            valid = len(frames) >= 5 and (edge - position) % wrap <= history
+            # Overshooting a slowdown cannot authorize a speed increase.
+            remaining = abs(error) if viewer in self.advancing else error
+            settled = (valid and viewer in self.delivered and now >= self.start
+                       and remaining <= max(.025, threshold) + 1e-9)
             if settled or (viewer in self.advancing and not self.can_adjust.get(viewer)):
                 self._retire(viewer)
         # A burst of new packets can put one member outside the rolling
@@ -108,6 +120,7 @@ class Pictures:
         # on every player instead of cancelling only one side of it.
         if viewer in self.targets:
             origin, _ = self.targets[viewer]
+            self.delivered.add(viewer)
             return (origin + now) % wrap
         if sample is not None:
             position, ages = sample
@@ -125,6 +138,7 @@ class Pictures:
             self.samples.pop(viewer, None)
         if viewer in self.targets:
             origin, _ = self.targets[viewer]
+            self.delivered.add(viewer)
             return (origin + now) % wrap
         return sample[0] % wrap if sample is not None else None
 
@@ -181,6 +195,9 @@ class Pictures:
             if (edge - (origin + now)) % wrap > history:
                 return
             targets[v] = origin, now + 5 + min(0.5, seconds) / 0.04 + max(0, seconds - 0.5) / 0.1
+        # Allow a full fast poll plus transit before everyone slows.
+        # Only the rate change waits. The projected clock keeps running.
+        self.start = now + 0.420 if margin else 0
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())
@@ -215,6 +232,7 @@ class Pictures:
             if (edge - (origin + now)) % wrap > history:
                 return False
             targets[v] = origin, now + 3
+        self.start = 0
         self.next_check = now + 3
         self.targets = targets
         self.advancing = {v for v in targets if delays[v] > anchor}

@@ -349,10 +349,23 @@ class Share:
         with self.cond:
             return self._pictures.fast_poll(time.monotonic())
 
-    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False, minimum=0):
-        """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
+    def bridge_reply(self, viewer, position, pictures, frames, catch_up, minimum):
+        """Sample the target, polling flags and countdown under one lock at one instant."""
         with self.cond:
             now = time.monotonic()
+            pts = self.bridge_time(position, viewer=viewer, pictures=pictures, frames=frames,
+                                   catch_up=catch_up, minimum=minimum, now=now)
+            clock = self._pictures
+            joining = pts is not None and clock.fast_poll(now)
+            advance = joining and catch_up and viewer in clock.advancing and now < clock.next_check
+            scheduled = pictures and pts is not None and viewer in clock.targets and now < clock.start
+            return pts, joining, advance, clock.start - now if scheduled else None
+
+    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False,
+                    minimum=0, now=None):
+        """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
+        with self.cond:
+            now = time.monotonic() if now is None else now
             if self.ended or now - self.pulled > FRESH or self._feed != self.session.cur_key:
                 return None
             for offset, stamp, chunk in itertools.islice(reversed(self.chunks), 64):
