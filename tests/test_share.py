@@ -30,6 +30,21 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertFalse(stream.align(share.Viewer(stream.session, {}, "xr", "app"), ("xr",)))
             self.assertFalse(stream.handoff(("xr",), None, arrival=True))
 
+    def test_arrival_starts_at_buffered_picture_before_fresh_peer(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start in (0, int(share.quality.WR) - 5):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            tv = share.Viewer(stream.session, {}, "tv", "app")
+            with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
+                stream.add(tv)
+                stream.bridge_time(viewer=tv, pictures=True, frames=(start + 2, dict.fromkeys(range(5), 0)))
+                for age, expected in ((0, 2), (.9, 2), (1.1, 3), (3.1, 6)):
+                    now.return_value = 10 + age
+                    self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                    self.assertEqual(stream._handoffs[("xr",)][1], len(tables()) + expected * len(picture(0)))
+
     def test_group_countdown_projects_each_clock_at_its_own_poll(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]

@@ -206,9 +206,20 @@ class Share:
             if untimed and not timed:
                 candidates = [(0, offset, pts) for offset, pts in untimed
                               if marks.elapsed(last_mark, pts) >= 4 and marks.elapsed(latest_pts, pts) <= HISTORY]
-            if arrival:
-                candidates = [(abs(depth - START), offset, pts) for _, offset, pts in candidates
+            if arrival and candidates:
+                candidates = [(depth, offset, pts) for _, offset, pts in candidates
                               if 2 <= (depth := marks.elapsed(latest_pts, pts)) <= HISTORY]
+                target = START
+                if self.session.reserve_empty:
+                    with self.cond:
+                        edge = latest_pts / marks.TICKS
+                        playing = self._pictures.playing(self.live, time.monotonic(), edge, quality.WR, HISTORY)
+                    if playing is not None:
+                        target = (edge - playing) % quality.WR
+                        # Decode from the preceding keyframe so the peer's picture is available.
+                        # Allow for rounding across a timestamp wrap.
+                        candidates = [c for c in candidates if c[0] >= target - .5 / marks.TICKS] or candidates
+                candidates = [(abs(depth - target), offset, pts) for depth, offset, pts in candidates]
             elif candidates:
                 with self.cond:
                     now = time.monotonic()
