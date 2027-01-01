@@ -81,10 +81,10 @@ class GuideCase(unittest.TestCase):
         self.index("dvr", covered, {k: {**d, "device": k.split("/")[0], "id": k.split("/")[1]}
                                     for k, d in channels.items()})
 
-    def write(self, source, programs, channels=None):
+    def write(self, source, programs, channels=None, origin=""):
         """Write an index from {channel: [(start, stop, title, subtitle, desc, image, program_id)]}, the last four
         optional, and for "dvr" its channels as in dvr()."""
-        w = index.Writer(source, now=NOW)
+        w = index.Writer(source, now=NOW, origin=origin)
         for key, data in (channels or {}).items():
             w.channel(key, {**data, "device": key.split("/")[0], "id": key.split("/")[1]})
         for key, airings in programs.items():
@@ -396,7 +396,11 @@ class RowsTest(GuideCase):
             with self.subTest(programs=programs):
                 self.write("dvr", {key: programs}, {key: dvr("802", "NFL 02")})
                 self.assertEqual(self.programs("c:7"), expected)
-        self.write("dvr", {key: [game]}, {key: dvr("802", "NFL 02")})
+        self.write("dvr", {key: [(NOW-60, NOW+HOUR, "Earlier")]}, {key: dvr("802", "NFL 02")}, origin=dvrguide._origin(self.config))
+        self.write("dvr", {key: [game]}, {key: dvr("802", "NFL 02")}, origin=dvrguide._origin(self.config))
+        with index.Reader("dvr") as reader:
+            self.assertEqual(len(reader.programs([key], NOW, NOW+5*HOUR)[key]), 2)
+        self.assertEqual(self.programs("c:7"), ("dvr", key, "own"))
         self.assertEqual(self.browser.airings(Filters(), "ravens", 0, 50)["total"], 1)
         self.catalog("p1", stream("1", "NFL | 02 - 1pm Eagles at Cowboys"))
         self.assertEqual(self.programs("c:7"), ("", "", ""))
@@ -2215,6 +2219,13 @@ class ProgrammesCoreTest(GuideCase):
             builds.append(self.browser._built["history", True])
         self.assertIs(builds[0], builds[1])
         self.assertEqual({r.channel_id for r in builds[0].rows}, {2, 3})
+
+    def test_live_lookup_stays_live_when_build_crosses_a_second_boundary(self):
+        self.config["channels"] = [channel(1, "No guide")]
+        self.config["lineups"][0]["channels"] = [1]
+        with mock.patch.object(self.browser, "_now", side_effect=[NOW] + [NOW+1]*20):
+            self.assertEqual(self.browser.programmes("main", NOW, NOW+1), {})
+        self.assertNotIn(("history", True), self.browser._built)
 
     def test_completed_programs_reach_exports_during_a_full_channel_gap(self):
         self.config["channels"] = [

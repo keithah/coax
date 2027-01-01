@@ -388,10 +388,12 @@ class Browser:
         cfg = cfg if cfg is not None else self._get_config()
         listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
         ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
+        # A cold build can cross a second boundary during a one-second live lookup.
+        past = start < int(self._now())
         live = self._all_rows(include_dvr_hidden=include_dvr_hidden, config=cfg)
         rows = [row for row in live if row.kind == "coax" and row.channel_id in listed]
         # Build once for all missing sources across lineups. Never replace a live source.
-        if start < int(self._now()) and any(not row.source for row in rows):
+        if past and any(not row.source for row in rows):
             missing = frozenset(row.channel_id for row in live if row.kind == "coax" and not row.source)
             rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history_ids=missing)
                         if row.channel_id in listed)
@@ -1440,7 +1442,7 @@ def _placed(config, name, key, now):
     """The copy's one program that has not ended is the game Gracenote placed for the name (events.placed)."""
     if not any(c.isdigit() for c in name):
         return False
-    programs = (_read("dvr", lambda r: r.programs([key], now, _EVER)) or {}).get(key, [])
+    programs = (_read("dvr", lambda r: r.programs([key], now, _EVER, fresh_only=True)) or {}).get(key, [])
     if len(programs) != 1:
         return False
     zone = events._zone(config)

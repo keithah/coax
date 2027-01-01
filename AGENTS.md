@@ -977,6 +977,7 @@ enough disk space"), to keep room for the downloads and lineup files. That is ch
 programs, not while the SQL and search indexes are built: a finished index can leave less than that free.
 
 `Writer.commit()` carries earlier listings only for returning channels with the same source `origin` (including XMLTV).
+The XMLTV origin is an HMAC of the guide address using a key derived from the server identity.
 Within the 24-hour window, completed shows and already-started shows with explicit stops must end by the first
 new listing. A declared channel with no listings keeps only completed shows. The index records `last_fresh_id`
 before copying history. Sports, event and Gracenote matching pass `fresh_only=True` to exclude copied rows.

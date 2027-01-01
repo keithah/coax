@@ -167,7 +167,15 @@ class IndexTest(unittest.TestCase):
             self.assertNotIn(b"private-marker", db.read())
         with index.Reader("xmltv-private") as reader:
             import hashlib
-            self.assertEqual(reader.origin, hashlib.sha256(url.encode()).hexdigest())
+            self.assertNotEqual(reader.origin, hashlib.sha256(url.encode()).hexdigest())
+            self.assertEqual(reader.origin, index._history_origin(url, None))
+            with mock.patch.object(index, "_history_key"):
+                index.set_history_key("first")
+                first = index._history_origin(url, None)
+                index.set_history_key("second")
+                self.assertNotEqual(index._history_origin(url, None), first)
+                index.set_history_key("first")
+                self.assertEqual(index._history_origin(url, None), first)
 
     def test_no_history_from_an_index_without_explicit_stops(self):
         n = self.now

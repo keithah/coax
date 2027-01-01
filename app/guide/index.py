@@ -5,13 +5,13 @@ XMLTV source). Writers build a temporary file and rename it over the old one, so
 half-written index. Readers open a file read-only and immutable; a Reader opened before a replacement
 keeps answering from the copy it opened.
 
-Only a digest of the guide address identifies the feed for history. Stream URLs and credentials never
+Only a keyed digest of the guide address identifies the feed for history. Stream URLs and credentials never
 enter an index. Error text passes through the hub's redaction before it is stored or returned.
 """
 
 import datetime
 import functools
-import hashlib
+import hmac
 import itertools
 import json
 import logging
@@ -891,6 +891,16 @@ def built_from(source, url, provider):
     return None if last is None else _guide_of(url, provider) == last
 
 
+# Standalone guide builds have no server identity. In that case only reuse history in this process.
+_history_key = os.urandom(32)
+
+
+def set_history_key(server_key):
+    """Bind XMLTV origins to this installation before starting guide refreshes."""
+    global _history_key
+    _history_key = hmac.digest(server_key.encode(), b"coax/xmltv/history/v1", "sha256")
+
+
 def _history_origin(url, provider):
     """Line selection can rotate hosts. Use the provider address for its generated Xtream guides."""
     if provider and provider.get("type") == "xtream" and not (provider.get("xmltv_url") or "").strip():
@@ -903,7 +913,7 @@ def _history_origin(url, provider):
                                                        if isinstance(line, dict) and line.get("server")), "")
             if primary:
                 url = "xtream:" + primary.strip().rstrip("/")
-    return hashlib.sha256(url.encode()).hexdigest()
+    return hmac.digest(_history_key, url.encode(), "sha256").hex()
 
 
 def _guide_of(url, provider):
