@@ -43,6 +43,35 @@ class ConcurrentJoinTests(unittest.TestCase):
                 self.assertTrue(stream.advancing(players["late"]))
                 self.assertAlmostEqual(stream.bridge_time(viewer=players["late"], pictures=True), 4.070)
 
+    def test_lost_catch_up_buffer_releases_join_and_rechecks_peers(self):
+        from tests.test_adbreaks import adbreaks, picture, tables
+
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+        mark = adbreaks.admarks._sei("one", None)
+        tv, mac = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "mac")]
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+            stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(11)))
+            stream.add(tv)
+            stream.add(mac)
+            stream._pictures.joiners[mac] = 20
+
+            def report(player, tick, buffered=False):
+                now.return_value = tick
+                delay = 0.048 if player is mac else 0
+                ages = {i: tick - (9 + delay + i / 10) for i in range(6)}
+                return stream.bridge_time(viewer=player, pictures=True, frames=(tick - 7, ages), catch_up=buffered)
+
+            for tick in (10, 10.25):
+                report(tv, tick)
+                report(mac, tick, True)
+            self.assertAlmostEqual(stream.bridge_time(viewer=mac, pictures=True), 3.298)
+            self.assertTrue(stream.advancing(mac))
+            self.assertEqual(report(mac, 10.5), 3.5)
+            self.assertFalse(stream.advancing(mac))
+            self.assertEqual(report(tv, 10.5), 3.5)
+            self.assertEqual(report(mac, 10.75), 3.75)
+            self.assertAlmostEqual(report(tv, 10.75), 3.702)
+
 
 class SharedCase(unittest.TestCase):
     def setUp(self):

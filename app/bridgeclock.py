@@ -73,6 +73,13 @@ class Pictures:
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
         self.advancing.intersection_update(self.targets)
+        # A wait can mean the player is still adjusting. Only a new
+        # measurement can tell us it no longer has room to speed up.
+        if sample is not None and viewer in self.advancing and not self.can_adjust.get(viewer):
+            self.advancing.remove(viewer)
+            del self.targets[viewer]
+            if not self.targets:
+                self.next_check = 0
         # A burst of new packets can put one member outside the rolling
         # history while the group is slowing. Finish the accepted correction
         # on every player instead of cancelling only one side of it.
@@ -113,12 +120,10 @@ class Pictures:
             delays[peer] = delay
         spread = max(delays.values()) - min(delays.values())
         # A few ms of request jitter can turn an aligned 21 ms group into a
-        # 27 ms estimate. Two rate changes would cost more than that lead.
+        # 27 ms estimate. Leave a frame of tolerance.
         if not 0.030 < spread <= 3:
             self.pending = None
             return
-        # Small leads are shorter than the two rate transitions on some TVs.
-        # Give every player room to slow, finishing together without a seek.
         lead = {v: max(delays.values()) - d for v, d in delays.items()}
         # Even a large lead can be a single delayed request. Confirm with
         # fresh reports from every member before changing anyone's speed.
@@ -134,18 +139,17 @@ class Pictures:
         self.pending = None
         if spread < 0.18 and self._adjust_joiners(delays, now, edge, wrap, history):
             return
-        # During handoff players check the end of the slowdown more often.
-        allowance = 0.12 if now < self.join_until else 0.20
-        margin = allowance if any(0.020 < d < 0.18 for d in lead.values()) else 0
+        # Players poll at different times. Keep the last picture's clock
+        # steady so even a player starting late can only close its own gap.
         targets = {}
         for v, seconds in lead.items():
+            if seconds <= 0.030:
+                continue
             stamp, position, _ = self.samples[v]
-            adjustment = seconds + margin
-            origin = position - stamp - adjustment
+            origin = position - stamp - seconds
             if (edge - (origin + now)) % wrap > history:
                 return
-            if adjustment > 0.020:
-                targets[v] = origin, now + 5 + min(0.5, adjustment) / 0.04 + max(0, adjustment - 0.5) / 0.1
+            targets[v] = origin, now + 5 + min(0.5, seconds) / 0.04 + max(0, seconds - 0.5) / 0.1
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())

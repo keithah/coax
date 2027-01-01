@@ -90,15 +90,15 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(self.report("second", 99, 0.014), 99)
         self.assertEqual(self.clock.targets, {})
 
-    def test_small_lead_budgets_for_rate_changes_on_both(self):
+    def test_small_lead_slows_only_the_leader(self):
         self.report("first", 100)
         self.assertEqual(self.report("late", 100, 0.046), 100)
         # An unrelated, time-shifted viewer cannot erase the pair's evidence.
         self.assertIsNone(self.report("outside", 70, now=11))
         self.report("first", 102, now=12, edge=104)
-        self.assertAlmostEqual(self.report("late", 102, 0.046, now=12, edge=104), 101.8)
-        # A transport burst must not cancel one side of the accepted plan.
-        self.assertAlmostEqual(self.report("first", 103, now=13, edge=116), 102.754)
+        self.assertAlmostEqual(self.report("late", 102, 0.046, now=12, edge=104), 102)
+        # A transport burst must not cancel the accepted plan.
+        self.assertAlmostEqual(self.report("first", 103, now=13, edge=116), 102.954)
         self.assertIsNone(self.clock.target("first", None, 80, 172, 1000, 12))
 
     def test_subframe_network_jitter_does_not_restart_a_rate_change(self):
@@ -123,16 +123,27 @@ class PictureTests(unittest.TestCase):
         self.report("late", 106, 0.046, now=16, edge=108)
         self.report("first", 107, now=17, edge=109)
         self.report("late", 107, 0.046, now=17, edge=109)
-        self.assertEqual(set(self.clock.targets), {"first", "late"})
+        self.assertEqual(set(self.clock.targets), {"first"})
 
-    def test_handoff_shortens_only_confirmed_group_corrections(self):
+    def test_unbuffered_handoff_falls_back_after_confirmation(self):
         self.clock.joiners["late"] = 20
         self.report("first", 100)
-        self.report("late", 100, 0.050)
+        self.report("late", 100, 0.048)
         self.assertFalse(self.clock.targets)
         self.report("first", 100.25, now=10.25)
-        self.assertAlmostEqual(self.report("late", 100.25, 0.050, now=10.25), 100.13)
-        self.assertAlmostEqual(self.clock.target("first", None, 10.5, 102, 1000, 12), 100.33)
+        self.assertAlmostEqual(self.report("late", 100.25, 0.048, now=10.25), 100.25)
+        self.assertAlmostEqual(self.clock.target("first", None, 10.5, 102, 1000, 12), 100.452)
+
+    def test_staggered_polls_leave_late_viewer_and_neighbors_at_normal_speed(self):
+        offsets = {"tv": 0, "mac": 0.006, "near": 0.045, "xr": 0.066}
+        for now in (10, 11):
+            for name, delay in offsets.items():
+                self.report(name, now + 90, delay, now)
+        self.assertEqual(set(self.clock.targets), {"tv", "mac"})
+        self.assertAlmostEqual(self.report("tv", 101.2, now=11.2), 101.134)
+        for name in ("xr", "near"):
+            self.assertEqual(self.report(name, 102, offsets[name], 12, edge=104), 102)
+        self.assertAlmostEqual(self.report("mac", 103, 0.006, 13, edge=105), 102.940)
 
     def test_transient_request_jitter_does_not_slow_the_group(self):
         self.report("first", 100)
