@@ -3458,6 +3458,7 @@ class Hub:
                 for v in s.share.live:
                     if viewer_id and v.viewer_id == viewer_id and not v.cut:
                         v.drop()
+                        log.info("[%s] disconnected one viewer from the Status page", s.name)
                         return
         raise LookupError("This viewer is no longer connected.")
 
@@ -3883,7 +3884,7 @@ class Hub:
             if isinstance(s, WatchSession):
                 out[-1]["kind"] = "watch"
                 for client in out[-1]["clients"]:
-                    client.update(platform="Web Admin", viewer_user=getattr(s, "viewer_user", "") or "Browser")
+                    client.update(platform=getattr(s, "viewer_platform", "Web"), viewer_user=getattr(s, "viewer_user", "") or "Browser")
         out.sort(key=lambda item: str(item["channel"]))
         return out
 

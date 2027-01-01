@@ -131,6 +131,14 @@ class ParseTests(unittest.TestCase):
 
 
 class PollTests(Base):
+    def test_registry_does_not_use_client_ids_from_a_previous_dvr(self):
+        self.mon._source = "old"
+        self.mon.source = lambda: "old"
+        self.mon._cache["clients"] = (100, [{"id": "a", "hostname": "TV", "alias": "Den"}])
+        self.assertEqual(self.mon.registry(), ({"TV": "Den"}, {"TV": "a"}))
+        self.mon.source = lambda: "new"
+        self.assertEqual(self.mon.registry(), ({}, {}))
+
     def test_rename_during_a_client_read_wins(self):
         stale = [{"id": "a", "hostname": "TV", "alias": "Before"}]
         self.mon._cache["clients"] = (0, stale)

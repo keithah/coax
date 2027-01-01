@@ -193,12 +193,15 @@ def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None, pru
         while not _STOP.is_set():
             try:
                 n = run(store.get(), data_dir, prune_recordings=prune_recordings)
-                if prune_history is not None:
-                    prune_history()
                 if n:
                     log.info("cleanup: removed %d old file%s", n, "" if n == 1 else "s")
             except Exception:  # noqa: BLE001 - cleanup never takes coax down
                 log.exception("cleanup failed")
+            if prune_history is not None:
+                try:
+                    prune_history()
+                except Exception:  # noqa: BLE001 - retry at the next daily cleanup
+                    log.exception("cleanup: could not prune device history")
             _STOP.wait(interval)
     threading.Thread(target=loop, name="coax-cleanup", daemon=True).start()
     log.info("cleanup: daily, for old engine state and caches")

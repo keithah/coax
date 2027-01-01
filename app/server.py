@@ -6807,7 +6807,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             rows = self.app.playing.history(device, now, days)
         except playing.HistoryUnavailable as exc:
-            raise ApiError(503, "Device history is unavailable.") from exc
+            raise ApiError(503, "Device history is unavailable. Check device-history.db in the data folder.") from exc
         page = lazy("app.dvrmon").history_page(rows, now, days, "", self.query.get("q") or "", offset, limit, shown)
         page["coax"] = dict(name=device["name"], user="home-user" if account.get("default") else account["name"],
                             platform=device.get("platform") or device["kind"], used=device["used"],
@@ -7797,6 +7797,7 @@ class Handler(BaseHTTPRequestHandler):
         left = False
         try:
             if getattr(watch, "session", None):
+                watch.session.viewer_platform = "Web Admin" if self.is_admin else "Web"
                 watch.session.viewer_user = "home-user" if self._home_user() else self.user
             chunks = watch.pipe.chunks()
             first = next(chunks, None)

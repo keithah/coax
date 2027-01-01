@@ -7,7 +7,7 @@ import types
 import unittest
 from unittest import mock
 
-from app import audit
+from app import audit, auth
 from app import playing
 from tests.test_auth_server import remote
 from tests.test_drm_relay import RelayCase
@@ -27,6 +27,20 @@ class ReportTests(RelayCase):
 
     def send(self, body, token=True):
         return self.ask("POST", "/playing", self.token if token is True else token, body)
+
+    def test_device_history_rename_permissions_and_revocation(self):
+        self.app.users.add("Manager", "long-password", "manager")
+        own = self.login("Manager", "long-password")[1]["device_id"]
+        other = self.login()[1]["device_id"]
+        def history(user, ident):
+            cookie = auth.COOKIE + "=" + self.app.sessions.create(self.app.users.id_of(user))
+            with remote():
+                return self.request("GET", "/api/dvr/history?coax=" + ident, headers={"Cookie": cookie})
+        self.assertTrue(history("Manager", own)[1]["coax"]["rename"])
+        self.assertFalse(history("Manager", other)[1]["coax"]["rename"])
+        self.assertTrue(history("Keith", other)[1]["coax"]["rename"])
+        self.app.devices.revoke(other)
+        self.assertEqual(history("Manager", other)[0], 404)
 
     def test_unreadable_history_returns_a_service_error(self):
         ident = self.login(device_name="TV")[1]["device_id"]
@@ -181,7 +195,15 @@ class HistoryTests(unittest.TestCase):
                 plays._setup(db)
                 db.executemany("INSERT INTO plays(device, play, seen) VALUES (?, ?, ?)",
                                [("one", "old", now - 366 * 86400), ("one", "new", now), ("gone", "new", now)])
-            plays.prune(types.SimpleNamespace(list=lambda: [{"id": "one"}]))
+            devices = auth.Devices(folder)
+            with open(devices.path, "w") as handle:
+                handle.write("broken")
+            plays.prune(devices)
+            with sqlite3.connect(plays.history_path) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
+            with open(devices.path, "w") as handle:
+                handle.write('{"token":{"id":"one"}}')
+            plays.prune(devices)
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
 

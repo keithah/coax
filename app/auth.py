@@ -978,6 +978,15 @@ class Devices:
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
+    def history_ids(self):
+        """A missing or unreadable registry must never look like a successful revoke of every device."""
+        with self.lock:
+            saved = _load(self.path, None)
+            if not isinstance(saved, dict) or any(not isinstance(d, dict) or not isinstance(d.get("id"), str)
+                                                  or not d["id"] for d in saved.values()):
+                return None
+            return {d["id"] for d in saved.values()}
+
     def _set(self, device_id, **fields):
         """True when there is such a device."""
         with self.lock:

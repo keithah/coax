@@ -58,6 +58,7 @@ class HistoryUnavailable(Exception):
 class Plays:
     def __init__(self, history_path=None):
         self.history_path = history_path
+        self._warn_after = 0.0
         self._lock = threading.Lock()
         self._plays = {}   # {(user, device id or address, play): row}
 
@@ -130,7 +131,11 @@ class Plays:
                      row["kind"], row["channel"], (row.get("program") or {}).get("title"), duration,
                      row["wall_seen"], corrected, corrected, PLAY_FOR))
         except sqlite3.Error as exc:
-            logging.getLogger("coax.playing").warning("Cannot save device history: %s", exc)
+            with self._lock:
+                if time.monotonic() < self._warn_after:
+                    return
+                self._warn_after = time.monotonic() + 300
+            logging.getLogger("coax.playing").warning("Cannot save device-history.db: %s", exc)
 
     def prune(self, devices):
         if not self.history_path or not os.path.exists(self.history_path):
@@ -138,7 +143,9 @@ class Plays:
         with closing(sqlite3.connect(self.history_path)) as db, db:
             self._setup(db)
             db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
-            active = {d["id"] for d in devices.list()}
+            active = devices.history_ids()
+            if active is None:
+                return
             stale = [row for row in db.execute("SELECT DISTINCT device FROM plays") if row[0] not in active]
             db.executemany("DELETE FROM plays WHERE device=?", stale)
 

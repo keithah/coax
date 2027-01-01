@@ -1630,7 +1630,9 @@ Stats start with new playback reports. Sessions shorter than ten seconds are omi
 A session spanning multiple known titles counts toward the channel total only.
 Unsigned streams can share a Channels DVR connection. With a DVR configured, use the individual Channels controls for those viewers.
 Stream details and recent corrections start collapsed to leave room for viewers. A warning badge flags recent issues.
-Signing in as a new device starts a separate history.
+Signing in as a new device starts a separate history. Device history stays out of backups along with device registrations.
+If the history database is damaged, stop coax and move `device-history.db` and any matching journal files
+to a safe folder for recovery. Restart coax to start fresh with the next playback report.
 
 The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
 last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
