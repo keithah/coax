@@ -153,6 +153,8 @@ class Share:
             feed = self.session.cur_key
             if self._feed != feed:
                 return False  # the new feed has not delivered its first chunk yet
+            if self._marked and left is None or time.monotonic() < self._pictures.next_check and left is not None:
+                return False
             feed_start = self._feed_start
             chunks = [chunk for chunk in self.chunks if chunk[0] >= feed_start]
         if not chunks:
@@ -167,12 +169,13 @@ class Share:
         # The SEI identifier can straddle a transport packet boundary.
         if marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
-            latest_pts, continuous = None, base
+            latest_pts = None
             for i, packet, _, pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
                 # B pictures can reorder timestamps. A splice or a gap cannot count as buffered video.
                 if (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
                         or latest_pts is not None and abs(marks.elapsed(pts, latest_pts)) > 1):
-                    continuous = base + first + i
+                    candidates.clear()
+                    timed = False
                     untimed.clear()
                 latest_pts = pts
                 mark = adbreaks.Pictures._mark(head)
@@ -208,7 +211,7 @@ class Share:
                     # pictures will be late, stay direct until the next check.
                     depth = (edge - playing) % quality.WR - 1
                     candidates = [c for c in candidates
-                                  if c[1] >= continuous and 0 <= marks.elapsed(latest_pts, c[2]) <= depth]
+                                  if 0 <= marks.elapsed(latest_pts, c[2]) <= depth]
                 if not timed:
                     candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
                                   for _, offset, pts in candidates]
@@ -217,7 +220,7 @@ class Share:
         # two seconds of video buffered after it can cover that gap.
         buffered = False
         if candidates:
-            covered = [c for c in candidates if c[1] >= continuous and marks.elapsed(latest_pts, c[2]) >= 2]
+            covered = [c for c in candidates if marks.elapsed(latest_pts, c[2]) >= 2]
             match = min(covered if covered and self.session.reserve_empty else candidates)
             error, at, _ = match
             buffered = match in covered
@@ -263,9 +266,7 @@ class Share:
                 return False
             viewer.at, viewer.tables = plan[1:3]
             viewer.join_clock = True
-            self._pictures.join_until = time.monotonic() + 10
-            self._pictures.joiner = viewer
-            self._pictures.can_adjust = False
+            self._pictures.joiners[viewer] = time.monotonic() + 10
             return True
 
     def remove(self, viewer):
@@ -342,7 +343,7 @@ class Share:
 
     def advancing(self, viewer):
         with self.cond:
-            return viewer is self._pictures.advancing and time.monotonic() < self._pictures.next_check
+            return viewer in self._pictures.advancing and time.monotonic() < self._pictures.next_check
 
     def joining(self):
         with self.cond:
@@ -363,8 +364,8 @@ class Share:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
                         if pictures:
-                            if viewer is self._pictures.joiner and frames is not None:
-                                self._pictures.can_adjust = catch_up
+                            if viewer in self._pictures.joiners and frames is not None:
+                                self._pictures.can_adjust[viewer] = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
                             if target is not None:
                                 viewer.join_clock = False

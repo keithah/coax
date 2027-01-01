@@ -694,6 +694,14 @@ class AdsTests(RelayCase):
             stream._keep(tables() + frame + tail)
             self.assertEqual(stream.handoff(("tv",), 20), ok)
 
+    def test_reserve_cannot_restore_a_mark_before_a_timestamp_reset(self):
+        stream = share.Share(mock.Mock(reserve_empty=False))
+        mark = adbreaks.admarks._sei("one", 20)
+        stream._keep(tables() + picture(701, more=mark) + picture(0) + picture(1))
+        self.assertFalse(stream.handoff(("tv",), 20))
+        stream._keep(picture(2, more=mark))
+        self.assertTrue(stream.handoff(("tv",), 20))
+
     def test_a_dropped_viewer_cannot_claim_a_surviving_match(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
         stream._keep(picture(49))
@@ -823,7 +831,7 @@ class AdsTests(RelayCase):
         stream = share.Share(session)
         stream._keep(tables() + picture(50, more=adbreaks.admarks._sei("one", 20)))
         self.clock += 11.9
-        stream._keep(tables() + picture(62))
+        stream._keep(tables() + b"".join(picture(t) for t in range(51, 63)))
         self.assertTrue(stream.handoff(("tv",), 20))
         self.clock += .2
         stream._keep(picture(63))

@@ -33,17 +33,19 @@ class Pictures:
         self.recent = {}
         self.targets = {}
         self.next_check = 0
-        self.join_until = 0
-        self.joiner = None
-        self.can_adjust = False
-        self.advancing = None
+        self.joiners = {}  # viewer -> end of its fast polling window
+        self.can_adjust = {}
+        self.advancing = set()
         self.pending = None
 
+    @property
+    def join_until(self):
+        return max(self.joiners.values(), default=0)
+
     def remove(self, viewer):
-        if viewer is self.joiner:
-            self.joiner = None
-        if viewer is self.advancing:
-            self.advancing = None
+        self.joiners.pop(viewer, None)
+        self.can_adjust.pop(viewer, None)
+        self.advancing.discard(viewer)
         self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
         if self.targets.pop(viewer, None) and not self.targets:
@@ -70,8 +72,7 @@ class Pictures:
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
-        if self.advancing not in self.targets:
-            self.advancing = None
+        self.advancing.intersection_update(self.targets)
         # A burst of new packets can put one member outside the rolling
         # history while the group is slowing. Finish the accepted correction
         # on every player instead of cancelling only one side of it.
@@ -119,33 +120,20 @@ class Pictures:
         # Small leads are shorter than the two rate transitions on some TVs.
         # Give every player room to slow, finishing together without a seek.
         lead = {v: max(delays.values()) - d for v, d in delays.items()}
-        # A single delayed request can look like a small picture offset.
-        # Confirm it with fresh samples from every member before slowing.
-        if spread < 0.18:
-            if self.pending is None or now - self.pending[0] > 6 or self.pending[1].keys() != lead.keys():
-                self.pending = now, lead
-                return
-            then, previous = self.pending
-            if any(s[0] <= then for s in self.samples.values()):
-                return
-            if any(abs(previous[v] - d) > 0.015 for v, d in lead.items()):
-                self.pending = now, lead
-                return
+        # Even a large lead can be a single delayed request. Confirm with
+        # fresh reports from every member before changing anyone's speed.
+        if self.pending is None or now - self.pending[0] > 6 or self.pending[1].keys() != lead.keys():
+            self.pending = now, lead
+            return
+        then, previous = self.pending
+        if any(s[0] <= then for s in self.samples.values()):
+            return
+        if any(abs(previous[v] - d) > 0.015 for v, d in lead.items()):
+            self.pending = now, lead
+            return
         self.pending = None
-        # Correct a small, confirmed offset on the newcomer alone. Changing
-        # rates on already matched players adds their different resume costs.
-        if self.can_adjust and self.joiner in delays and now + 3 < self.join_until and spread < 0.18:
-            peers = [d for v, d in delays.items() if v != self.joiner]
-            if max(peers) - min(peers) <= 0.030:
-                delta = delays[self.joiner] - statistics.median(peers)
-                stamp, position, _ = self.samples[self.joiner]
-                origin = position - stamp + delta
-                if (edge - (origin + now)) % wrap <= history:
-                    self.next_check = now + 3
-                    self.targets = {self.joiner: (origin, self.next_check)}
-                    self.advancing = self.joiner if delta > 0 else None
-                    self.samples.clear()
-                    return
+        if spread < 0.18 and self._adjust_joiners(delays, now, edge, wrap, history):
+            return
         # During handoff players check the end of the slowdown more often.
         allowance = 0.12 if now < self.join_until else 0.20
         margin = allowance if any(0.020 < d < 0.18 for d in lead.values()) else 0
@@ -161,3 +149,27 @@ class Pictures:
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())
+
+    def _adjust_joiners(self, delays, now, edge, wrap, history):
+        """Keep established players and newcomers already in step at 1x."""
+        peers = [d for v, d in delays.items() if self.joiners.get(v, 0) <= now]
+        if not peers or max(peers) - min(peers) > 0.030:
+            return False
+        steady = {v: d for v, d in delays.items() if max(peers) - d <= 0.030 and d - min(peers) <= 0.030}
+        if max(steady.values()) - min(steady.values()) > 0.030:
+            return False
+        anchor = statistics.median(steady.values())
+        targets = {}
+        for v in delays.keys() - steady.keys():
+            if not self.can_adjust.get(v) or now + 3 >= self.joiners[v]:
+                return False
+            stamp, position, _ = self.samples[v]
+            origin = position - stamp + delays[v] - anchor
+            if (edge - (origin + now)) % wrap > history:
+                return False
+            targets[v] = origin, now + 3
+        self.next_check = now + 3
+        self.targets = targets
+        self.advancing = {v for v in targets if delays[v] > anchor}
+        self.samples.clear()
+        return True

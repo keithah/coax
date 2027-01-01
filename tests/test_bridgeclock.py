@@ -17,30 +17,28 @@ class PictureTests(unittest.TestCase):
     def test_buffered_join_leaves_aligned_peers_at_normal_speed(self):
         for delay in (0.075, -0.075):
             clock = self.clock = bridgeclock.Pictures()
-            clock.joiner = "mac"
-            clock.join_until = 20
-            clock.can_adjust = True
+            clock.joiners["mac"] = 20
+            clock.can_adjust["mac"] = True
             for now in (10, 10.25):
                 for name, offset in (("tv", 0), ("phone", 0.028), ("mac", delay)):
                     self.report(name, 90 + now, offset, now)
             self.assertEqual(set(clock.targets), {"mac"})
-            self.assertEqual(clock.advancing, "mac" if delay > 0 else None)
+            self.assertEqual(clock.advancing, {"mac"} if delay > 0 else set())
             self.assertAlmostEqual(clock.target("mac", None, 10.5, 102, 1000, 12), 100.486 + delay)
-            clock.remove(clock.joiner)
-            self.assertIsNone(clock.advancing)
+            clock.remove("mac")
+            self.assertFalse(clock.advancing)
             self.assertFalse(clock.targets)
             self.assertEqual(clock.next_check, 0)
 
     def test_no_speedup_without_buffer_or_when_peers_disagree(self):
         for buffered, peer, until in ((False, 0, 20), (True, 0.045, 20), (True, 0, 11)):
             clock = self.clock = bridgeclock.Pictures()
-            clock.joiner = "mac"
-            clock.join_until = until
-            clock.can_adjust = buffered
+            clock.joiners["mac"] = until
+            clock.can_adjust["mac"] = buffered
             for now in (10, 10.25):
                 for name, offset in (("tv", 0), ("phone", peer), ("mac", 0.075)):
                     self.report(name, 90 + now, offset, now)
-            self.assertIsNone(clock.advancing)
+            self.assertFalse(clock.advancing)
             self.assertIn("tv", clock.targets)
 
     def test_join_projects_only_live_fresh_peers_across_wrap(self):
@@ -53,7 +51,19 @@ class PictureTests(unittest.TestCase):
         self.clock.target("first", None, 12, 3, 1000, 12)
         self.assertIsNone(self.clock.playing(["first"], 12, 3, 1000, 12))
 
+    def test_one_delayed_request_cannot_trigger_a_large_slowdown(self):
+        sample = (100, dict.fromkeys(range(6), 0.5))
+        self.clock.target("first", sample, 10, 102, 1000, 12)
+        self.clock.target("second", sample, 10.25, 102, 1000, 12)
+        self.assertFalse(self.clock.targets)
+        for name in ("first", "second"):
+            self.report(name, 101, now=11)
+        self.assertFalse(self.clock.targets)
+
     def test_equal_clocks_different_pictures(self):
+        self.report("first", 99, now=9)
+        self.report("late", 99, 0.455, now=9)
+        self.assertFalse(self.clock.targets)
         self.assertEqual(self.report("first", 100), 100)
         self.assertEqual(self.report("late", 101, 0.455, now=11), 101)
         self.assertAlmostEqual(self.clock.target("first", None, 12, 104, 1000, 12), 101.545)
@@ -101,7 +111,7 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(set(self.clock.targets), {"first", "late"})
 
     def test_handoff_shortens_only_confirmed_group_corrections(self):
-        self.clock.join_until = 20
+        self.clock.joiners["late"] = 20
         self.report("first", 100)
         self.report("late", 100, 0.050)
         self.assertFalse(self.clock.targets)

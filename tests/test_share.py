@@ -16,6 +16,34 @@ from app import channels_dvr, server, share, viewers
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider, wait_for
 
 
+class JoinTests(unittest.TestCase):
+    def test_concurrent_joins_adjust_only_the_late_player_in_either_order(self):
+        from tests.test_adbreaks import adbreaks, picture, tables
+
+        for order in (("late", "near"), ("near", "late")):
+            stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+            mark = adbreaks.admarks._sei("one", None)
+            players = {k: share.Viewer(stream.session, {}, k, "app") for k in ("stable", *order)}
+            with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(11)))
+                stream.add(players["stable"])
+                stream.bridge_time(viewer=players["stable"], pictures=True, frames=(2.1, dict.fromkeys(range(5), 0)))
+                for k in order:
+                    self.assertTrue(stream.handoff((k,), 30))
+                for k in order:
+                    stream.add(players[k])
+                    self.assertTrue(stream.align(players[k], (k,)))
+                    stream.bridge_time(viewer=players[k])
+                for tick in (10.75, 11):
+                    now.return_value = tick
+                    for name, delay in (("stable", 0), ("late", 0.075), ("near", 0.01)):
+                        ages = {i: tick - (9 + delay + i / 10) for i in range(6)}
+                        stream.bridge_time(viewer=players[name], pictures=True, frames=(tick - 7, ages), catch_up=True)
+                self.assertEqual(set(stream._pictures.targets), {players["late"]})
+                self.assertTrue(stream.advancing(players["late"]))
+                self.assertAlmostEqual(stream.bridge_time(viewer=players["late"], pictures=True), 4.070)
+
+
 class SharedCase(unittest.TestCase):
     def setUp(self):
         mock.patch.object(hubmod, "RESTART_DELAY", 0.05).start()
