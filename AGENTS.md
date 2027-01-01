@@ -620,9 +620,10 @@ threads). `hlsloop.py` is the recommended path.
   without an HLS form. An extensionless TS bridge needs a format hint.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
   not the old engine's last failover stream. Within one engine, `manual_depth` counts back from the new
-  provider's edge by the unsent queue (HLS subtracts player lead, TS already excludes it) plus time from
-  last accepted video to observing that edge, capped at 60 s of extra depth. Without input timing it uses
-  the queue alone. HLS takes whole segments (`switch_window`, at least the newest), including for direct
+  provider's edge by the unsent queue plus time from last accepted video to observing that edge, capped
+  at 60 s of extra depth. Without input timing it uses the queue alone. HLS saves the exact unsent
+  duration at shutdown. For a periodic snapshot it also allows for output since that snapshot.
+  Only full target durations of elapsed time count toward HLS depth. HLS takes whole segments (`switch_window`, at least the newest), including for direct
   HLS where published segments establish playback without `oend`. TS rounds forward to a keyframe
   (`splice_key`). A drained queue recovers available stalled time without rewinding to fill a reserve.
   After a switch from the other engine, `newer()` reads that engine's

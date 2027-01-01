@@ -1222,19 +1222,29 @@ xgap = None
 switch_state = None
 sl = threading.Lock()
 
-def manual_depth(state, edge_time):
+def manual_depth(state, edge_time, target):
     # A direct HLS writer publishes segments without a transport clock.
     if state.get("oend") is None and not state.get("segs"):
         return None
     # Only the unsent queue can be replaced. The player already has its lead.
     queued = max(0.0, state.get("res", 0.0) - max(state.get("lead", 0.0), 0.0))
+    # The display reserve rounds to tenths, enough to hide the first frame
+    # sent from a segment. Qs tracks the remaining part at writer precision.
+    queued = max(0.0, state.get("unsent", queued))
+    if not state.get("final") and "loaded" in state:
+        # A periodic save can precede the last write. Allow for playback up
+        # to the restart, never for time spent fetching the new playlist.
+        queued = max(0.0, queued - max(0.0, state["loaded"] - state["t"]))
     age = state.get("input_age")
     # Measure to the replacement edge observation, including restart time.
     # A missing input clock (e.g. backpressure) gives no evidence of a stall.
     if age is None:
         return queued
     elapsed = max(0.0, edge_time - state["t"])
-    return queued + min(DEADT, max(0.0, age) + elapsed)
+    elapsed += max(0.0, age)
+    # The edge advances by publications, not continuously. A fraction of
+    # a publication period must not round a part-sent segment back in.
+    return queued + (min(DEADT, elapsed) // target) * target
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -1293,7 +1303,7 @@ try:
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         if os.environ.get("COAX_NEWSTREAM"):
-            switch_state = j
+            switch_state = dict(j, loaded=time.time())
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
             resumed_ads[0] = src
@@ -1323,13 +1333,13 @@ if SEGSTORE:
 
 MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
 
-def save():
+def save(final=False):
     try:
         part = wpart            # the writer changes it meanwhile
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
                 accepted = INPUT.previous
-                json.dump({"input_age": None if accepted is None else mono() - accepted, "res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                json.dump({"unsent": Qs[0], "final": final, "input_age": None if accepted is None else mono() - accepted, "res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1639,7 +1649,7 @@ def stop(*a):
     killall()
     if sl.acquire(timeout=0.5):
         sl.release()
-        save()
+        save(final=True)
     os._exit(0)
 for g in (15, 2, 1):
     signal.signal(g, stop)
@@ -2384,7 +2394,7 @@ while not gone():
         dead = 0
         w = min(max(tgt / 2, 1), 5)
         if last is None:
-            depth = manual_depth(switch_state, time.time()) if switch_state and pend and cur == src and gap is None else None
+            depth = manual_depth(switch_state, time.time(), tgt) if switch_state and pend and cur == src and gap is None else None
             if depth is not None:
                 new = switch_window(segs, depth, tgt)
             else:
