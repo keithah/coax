@@ -635,11 +635,11 @@ class Relay:
         with self._lock:
             return self._plays.get(viewer)
 
-    def refresh(self, viewer, play, uid, system, warp_token=None):
+    def refresh(self, viewer, play, uid, system, warp_token=None, source=None):
         with self._lock:
             if play is None or self._plays.get(viewer) is not play or play["uid"] != uid or play["system"] != system:
                 return False
-            if play.get("warp_token") != warp_token:
+            if play.get("warp_token") != warp_token or (source is not None and play["source"] != source):
                 return False
             play["seen"] = time.monotonic()
             return True
@@ -702,8 +702,10 @@ class Relay:
             # Same-channel restarts keep Status timing. Order claims by request arrival instead.
             if play and play.get("start_at", play["started"]) > start_at > 0:
                 return None
-            if expected is not ... and play is not expected:
-                return None     # another play took over while the license was pending
+            if expected is not ...:
+                # A pending playlist or key may renew only the play and source it asked for.
+                if play is not expected or (play and (play["uid"], play["system"], play["source"]) != (uid, system, source)):
+                    return None
             if restore and (play is not None or key in self._left):
                 return None   # only a missing row after expiry or a server restart
             if play and play["uid"] != uid and play["started"] > asked > 0:

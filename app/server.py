@@ -3527,7 +3527,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_play(uid, channel, system, self._drm_asked, restore=True, warp_token=warp_token)
             if self._drm_noted is not None:
                 self._ads_in(uid, provider, body, self._drm_noted, self._warp() if warp_token else None)
-        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token):
+        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_stream):
             if isinstance(body, bytes):
                 self.app.ads.dash_update(viewer, int(uid), body, play)
             else:
@@ -3603,20 +3603,21 @@ class Handler(BaseHTTPRequestHandler):
         live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")
+        is_list, is_mpd = name.endswith(".m3u8"), name.endswith(".mpd")
+        if is_list or is_mpd:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(viewer)
         states, kept = {}, []
         channel, provider, entry, addresses = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
         found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
-        if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")) \
+        if found is None or found[1][0] != provider["id"] or (live and not is_list) \
                 or (under is None) == name.endswith(".dir"):
             self._drm_failed(channel, system, "stream", "coax no longer knows this address; the play has to start again", True)
             raise not_found("no such file")
         if proxies is None and not live:   # never by another way: the source would see the address change
             self._drm_failed(channel, system, "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
-        (url, origin), is_list, is_mpd = found, name.endswith(".m3u8"), name.endswith(".mpd")
-        if is_mpd:
-            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
-            play = self.app.drm.current(viewer)
+        url, origin = found
         jar = lambda: self.app.drm.cookies((origin[0], origin[-1]))   # noqa: E731 - one per manifest, never per provider
         asked = self.headers.get("Range") or ""
         asked = asked if not (is_list or is_mpd) and re.fullmatch(r"bytes=\d+-\d*", asked) else None
@@ -3690,7 +3691,7 @@ class Handler(BaseHTTPRequestHandler):
         headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list or is_mpd:
             if is_list:
-                self._drm_play(uid, channel, system, self._drm_asked)
+                self._drm_play(uid, channel, system, self._drm_asked, expected=play, restore=play is None)
             headers["Vary"] = "Accept-Encoding"
             # Some list hours of video, a t= on every line, and a player reads them again every few seconds.
             if re.search(r"(?i)\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self.headers.get("Accept-Encoding") or ""):

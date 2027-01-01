@@ -1014,6 +1014,32 @@ class WarpTests(RelayCase):
             self.open()
         self.assertEqual([call.args[2] for call in source.call_args_list], [True])
 
+    def test_delayed_hls_playlist_cannot_move_a_new_play_back_to_the_fallback(self):
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
+            {"provider": "fc1", "stream_id": "10"}))
+        state = fastchannels.load_state("fc1")
+        entry = state["resolved"]["9"]
+        fastchannels.save_state("fc1", dict(state, resolved={"10": entry}))
+        location = self.open()
+        viewer, = self.app.drm._plays
+        self.assertEqual(self.app.drm.current(viewer)["source"], ("fc1", "10"))
+        fastchannels.save_state("fc1", dict(state, resolved={"9": entry, "10": entry}))
+        read = renditions.read
+        restarted = []
+
+        def delayed(*args):
+            self.open()
+            play = self.app.drm.current(viewer)
+            restarted.append((play, play["seen"]))
+            return read(*args)
+
+        with mock.patch.object(renditions, "read", delayed):
+            self.assertEqual(self.get(location)[0], 200)
+        (play, seen), = restarted
+        self.assertIs(self.app.drm.current(viewer), play)
+        self.assertEqual(play["source"], ("fc1", "9"))
+        self.assertEqual(play["seen"], seen)
+
     def test_warp_remembers_an_early_start_only_in_the_master(self):
         self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
         status, master = self.get(self.open())
