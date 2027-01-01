@@ -141,24 +141,59 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(tables() + picture(0))
                 self.assertTrue(stream.handoff(("direct",), None))
 
+    @staticmethod
+    def split_mark(name):
+        from tests.test_adbreaks import picture
+
+        marks = share.adbreaks.admarks
+        packet = picture(1, key=False, more=marks._sei(name, 19))
+        cut = packet.index(marks.UUID) + 7
+        rest = packet[cut:]
+        first = packet[:4] + bytes([packet[4] + len(rest)]) + packet[5:6] + b"\xff" * len(rest) + packet[6:cut]
+        second = b"\x47\x01\x00\x31" + bytes([183 - len(rest), 0]) + b"\xff" * (182 - len(rest)) + rest
+        return first, second
+
+    def test_mark_before_first_retained_tables_only_rules_out_unmarked_switch(self):
+        from tests.test_adbreaks import picture, tables
+
+        for name in ("one", "quiet-1"):
+            for stage in ("whole", "split", "align"):
+                with self.subTest(name=name, stage=stage):
+                    stream = share.Share(mock.Mock(cur_key=("fc", "8"), reserve_empty=False))
+                    now = time.monotonic()
+                    with mock.patch.object(share.time, "monotonic", return_value=now - share.HISTORY - 1):
+                        stream._keep(tables())
+                        stream.breaks(1)
+                    first, second = self.split_mark(name)
+                    if stage == "whole":
+                        first, second = picture(1, more=share.adbreaks.admarks._sei(name, 19)), b""
+                    stream._keep(first)
+                    self.assertEqual(len(stream.chunks), 1)
+                    if stage == "align":
+                        self.assertTrue(stream.handoff(("direct",), None))
+                    stream._keep(second + tables() + picture(2))
+                    if stage == "align":
+                        accepted = stream.align(mock.Mock(dropped=False), ("direct",))
+                    else:
+                        accepted = stream.handoff(("direct",), None)
+                    self.assertEqual(accepted, name == "quiet-1")
+                    self.assertEqual(stream._marked, name == "one")
+                    self.assertFalse(stream.handoff(("timed",), 19))
+                    self.assertTrue(stream.breaks(1))
+                    stream.session.cur_key = ("fc", "9")
+                    stream._keep(tables() + picture(0))
+                    self.assertTrue(stream.handoff(("new",), None))
+
     def test_split_sei_at_handoff_and_during_alignment(self):
         from tests.test_adbreaks import picture, tables
 
         marks = share.adbreaks.admarks
 
-        def split(name):
-            packet = picture(1, key=False, more=marks._sei(name, 19))
-            cut = packet.index(marks.UUID) + 7
-            rest = packet[cut:]
-            first = packet[:4] + bytes([packet[4] + len(rest)]) + packet[5:6] + b"\xff" * len(rest) + packet[6:cut]
-            second = b"\x47\x01\x00\x31" + bytes([183 - len(rest), 0]) + b"\xff" * (182 - len(rest)) + rest
-            return first, second
-
         for left, name, valid in ((None, "one", False), (20, "two", False), (20, "one", True)):
             for stage in ("handoff", "align", "unfinished"):
                 with self.subTest(left=left, name=name, stage=stage):
                     stream = share.Share(mock.Mock(reserve_empty=False))
-                    first, second = split(name)
+                    first, second = self.split_mark(name)
                     stream._keep(tables() + picture(0, more=marks._sei("one", left) if left else b""))
                     if stage != "align":
                         stream._keep(first)

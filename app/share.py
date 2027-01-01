@@ -36,6 +36,34 @@ class _JoinScan(adbreaks.admarks.Marks):
     """Resume an unfinished H.264 header without replaying table changes or discontinuities."""
 
     pending = None
+    prefix = b""
+    announced = False
+
+    def _prefix(self, data, stop):
+        # The first PAT/PMT can age out before its pictures. An SEI on an
+        # unidentified video PES can veto an unmarked switch, never supply
+        # a picture or countdown for a match. Keep only one header's lookahead.
+        limit = adbreaks.admarks.AHEAD * 188
+        end = len(data) if stop is None else stop
+        if self.prefix:
+            end += len(self.prefix)
+            data = self.prefix + data[:end + limit]
+        self.prefix = data[-limit:] if stop is None else None
+        probe = adbreaks.admarks.Marks()
+        for i in range(0, end, 188):
+            if data[i] != 0x47 or not data[i + 1] & 0x40:
+                continue
+            packet = data[i:i + 188]
+            o = 5 + packet[4] if packet[3] & 0x20 else 4
+            if probe._pts(packet) is None or packet[o + 3] & 0xf0 != 0xe0:
+                continue
+            probe.video = (packet[1] & 31) << 8 | packet[2]
+            head, _ = probe._head(data, i, o + 9 + packet[o + 8], outgoing=True)
+            mark = adbreaks.Pictures._mark(head)
+            if mark and not mark[0].startswith("quiet-"):
+                self.announced = True
+                self.prefix = None
+                return
 
     def scan(self, data, arrival):
         limit = adbreaks.admarks.AHEAD * 188
@@ -46,8 +74,12 @@ class _JoinScan(adbreaks.admarks.Marks):
             if self._ready(joined, 0, packet, o, pts, head, cut):
                 yield -len(tail), packet, o, pts, head, cut
         for picture in self.pictures(data, outgoing=True):
+            if self.prefix is not None:
+                self._prefix(data, picture[0])
             if self._ready(data, *picture) or arrival:
                 yield picture
+        if self.prefix is not None:
+            self._prefix(data, None)
 
     def _ready(self, data, i, packet, o, pts, head, cut):
         self.pending = None
@@ -300,6 +332,9 @@ class Share:
                     untimed.append((base + first + i, pts))
                 elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
+            if scanner.announced and not marked:
+                self._remember_mark(feed, feed_start)
+                marked = True
             if run != scanner.video_run and (arrival or left is not None):  # no picture yet since the break
                 return False
             # Some bridges mark ads without an end time. Only during a dated source break,
@@ -442,6 +477,8 @@ class Share:
                     return False
                 previous = pts
                 latest_packet = offset + i
+            if scanner.announced:
+                self._remember_mark(feed, at)
             if not unmarked and run != scanner.video_run:
                 return False
             offset = end
