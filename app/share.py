@@ -61,6 +61,12 @@ class _JoinScan(adbreaks.admarks.Marks):
         return False
 
 
+def _matches_direct(left, pinned, pts, remaining):
+    # Project each correction back to the pin. Comparing only to the first
+    # bridge mark would allow its own error against the direct player twice.
+    return abs(remaining + adbreaks.admarks.elapsed(pts, pinned) - left) <= AD_TOLERANCE
+
+
 class _AdRun:
     """Keep a match only while the same announced break continues."""
 
@@ -279,7 +285,9 @@ class Share:
                 if not mark:
                     continue
                 last_mark = pts
-                timed |= mark[1] is not None
+                if mark[1] is not None:
+                    timed = True
+                    candidates = [c for c in candidates if _matches_direct(left, c[2], pts, mark[1])]
                 # start_point needs the transport's random access indicator, even on an open GOP.
                 if cut is None or not access or left is None:
                     continue
@@ -368,7 +376,7 @@ class Share:
                 # A first timed mark during align must agree with the direct
                 # player's countdown at the pinned untimed picture.
                 ad.countdown = matched_pts, left
-            scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad
+            scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad, left
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
@@ -379,7 +387,7 @@ class Share:
         if not plan:
             return False
         expires, at, tables, feed, buffered, start, scan = plan
-        scanner, offset, previous, latest_packet, matched_pts, ad = scan
+        scanner, offset, previous, latest_packet, matched_pts, ad, left = scan
         unmarked = matched_pts is None  # arrivals always pin a picture
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
@@ -423,6 +431,9 @@ class Share:
                 if not unmarked and _gap(pts, previous):
                     return False
                 if start is None and (unmarked and mark or changed):
+                    return False
+                if start is None and mark and mark[1] is not None and not _matches_direct(
+                        left, matched_pts, pts, mark[1]):
                     return False
                 previous = pts
                 latest_packet = offset + i

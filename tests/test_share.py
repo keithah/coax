@@ -266,6 +266,32 @@ class ConcurrentJoinTests(unittest.TestCase):
                 self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), left is None)
                 self.assertTrue(stream.align(mock.Mock(dropped=False), ("arrival",)))
 
+    def test_direct_countdown_has_one_tolerance_across_wrap(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        start = int(share.quality.WR)
+        for remaining, valid in ((15, False), (16, False), (17, True), (18, True)):
+            with self.subTest(remaining=remaining):
+                stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+                stream._keep(tables() + picture(start, more=mark("one", 18)))
+                self.assertTrue(stream.handoff(("direct",), 20))
+                stream._keep(picture(start + 1, more=mark("one", remaining)))
+                self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), valid)
+                self.assertEqual(stream.handoff(("tv",), 20), valid)
+
+    def test_correction_keeps_another_valid_picture(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+        first = tables() + picture(0, more=mark("one", 21))
+        stream._keep(first + picture(1, more=mark("one", 22)))
+        self.assertTrue(stream.handoff(("direct",), 20))
+        viewer = share.Viewer(stream.session, {}, "direct", "app")
+        self.assertTrue(stream.align(viewer, ("direct",)))
+        self.assertEqual(viewer.at, len(first))
+
     def test_same_break_id_with_changed_countdown_across_wrap(self):
         from tests.test_adbreaks import picture, tables
 
