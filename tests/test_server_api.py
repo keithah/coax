@@ -71,6 +71,7 @@ def make_stubs(data_dir):
         return next((st for st in data.get("streams") or [] if str(st.get("stream_id")) == str(stream_id)), None)
 
     catalog.load, catalog.refresh, catalog.stream_url = load, refresh, stream_url
+    catalog.refresh_timestamp = real_catalog.refresh_timestamp
     catalog.cache_path = path
     catalog.find_stream = find_stream
 
@@ -677,6 +678,16 @@ class ProviderRoutes(ApiTestCase):
             self.assertEqual(out[0][1]["ok"], True)
         status, result, _ = self.request("POST", "/api/providers/p1/test")   # released: runs again
         self.assertEqual((status, result["ok"]), (200, True))
+
+    def test_refresh_status_orders_results_within_a_second(self):
+        self.refreshed_provider()
+        manual = self.app.refresh_status()["p1"]["at"]
+        self.assertRegex(manual, r"\.\d{6}\+00:00$")
+        when = datetime.datetime.fromisoformat(manual)
+        for delta in (-1, 1):
+            at = (when + datetime.timedelta(microseconds=delta)).isoformat(timespec="microseconds")
+            self.stubs["app.providers.scheduler"].last_results = lambda: {"p1": {"at": at}}
+            self.assertEqual(self.app.refresh_status()["p1"]["at"], at if delta > 0 else manual)
 
     def test_refresh_groups_and_catalog(self):
         self.refreshed_provider()

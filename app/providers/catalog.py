@@ -49,6 +49,11 @@ def cache_path(provider_id):
     return os.path.join(data_dir(), "cache", "catalog-%s.json" % safe)
 
 
+def refresh_timestamp():
+    """Sortable UTC start time shared by manual and scheduled refresh results."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
 def now_iso():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
 

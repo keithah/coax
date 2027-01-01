@@ -636,12 +636,12 @@ class App:
     def _refresh(self, provider, previous=None):
         pid = provider["id"]
         started = time.time()
-        # refresh_status compares these strings with scheduled results, even within one second.
-        at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
-        result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": at}
+        result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso()}
         stale_error = ()
         try:
             catalog_module = lazy("app.providers.catalog")
+            # refresh_status compares these strings with scheduled results, even within one second.
+            result["at"] = catalog_module.refresh_timestamp()
             stale_error = catalog_module.StaleRefresh
             old_entry = self.catalogs.get(pid)
             old_ids = set(old_entry["by_id"]) if old_entry else None
