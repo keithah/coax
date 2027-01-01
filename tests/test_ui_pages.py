@@ -100,6 +100,66 @@ setTimeout(() => {
             self.assertIn(hashlib.sha256(f.read()).hexdigest(), source("../vendor/README.md"))
 
 
+@unittest.skipUnless(os.environ.get("COAX_TEST_CHROME"), "set COAX_TEST_CHROME for browser checks")
+class StatusRecoveryTests(unittest.TestCase):
+    def test_live_and_saved_totals_follow_status_polls(self):
+        from playwright.sync_api import sync_playwright
+
+        js = source("status.js")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["COAX_TEST_CHROME"])
+            for width, theme in ((320, "dark"), (1200, "light")):
+                page = browser.new_page(viewport={"width": width, "height": 720})
+                page.set_content(f'<main data-theme="{theme}"><div id="kpis"></div><div id="sessions"></div></main>')
+                page.add_style_tag(content=source("../app.css"))
+                page.add_script_tag(content=ui_esc() + """
+                    const root = document.body, $ = s => document.querySelector(s);
+                    const dvrPlays = [], fdrag = null, requests = [];
+                    const history = new Map(), lastBytes = new Map();
+                    let pollBusy = false, pollGen = 1, failed, shown;
+                    const pollDvr = () => {}, drawLines = pollDvr, drawRefresh = pollDvr;
+                    const fmtInt = String, fmtRate = String, fmtDuration = String, icon = String;
+                    const cardInner = recoveryHtml, SPARK_N = 40, viewerRows = () => [];
+                    const totals = {covered_stalls:0, covered_seconds:0, minimum_reserve_seconds:0,
+                                    reserve_exhaustions:0, failovers:0, recoveries:0};
+                    const api = {status: () => ({sessions:[{channel_id:7, recovery:totals}]}),
+                        recovery: () => new Promise(ok => requests.push(ok))};
+                    function answer(i) { requests[i]([{t:1, complete:true, recovery:totals}]); }
+                """ + js[js.index("async function poll()"):js.index("function drmCardInner")]
+                    + js[js.index("function recoveryText"):js.index("function tcBadge")])
+                page.evaluate("poll()")
+                summary = page.locator("summary")
+                summary.press("Enter")
+                page.wait_for_function("requests.length === 1")
+                page.evaluate("answer(0)")
+                live, saved = page.locator("details > div"), page.locator("details section")
+                for area in (live, saved):
+                    for text in ("0 stalls covered", "0 s covered", "Lowest observed reserve 0 s",
+                                 "0 reserve exhaustions", "0 failovers", "0 recoveries"):
+                        self.assertIn(text, area.inner_text())
+                page.evaluate("poll()")  # History changes even when the card does not.
+                self.assertEqual(page.evaluate("requests.length"), 2)
+                self.assertIn("Complete", saved.inner_text())
+                summary.press("Enter")
+                page.wait_for_function("!document.querySelector('details section').request")
+                summary.press("Enter")
+                page.wait_for_function("requests.length === 3")
+                page.evaluate("""Object.assign(totals, {covered_stalls:null, covered_seconds:3661.5,
+                    minimum_reserve_seconds:null, recoveries:1}); answer(2)""")
+                page.evaluate("requests[1]([])")
+                page.evaluate("poll()")
+                for area in (live, saved):
+                    self.assertIn("1 h 1 min 1.5 s covered", area.inner_text())
+                    self.assertIn("1 recovery", area.inner_text())
+                    self.assertNotIn("stalls", area.inner_text())
+                    self.assertNotIn("Lowest", area.inner_text())
+                self.assertTrue(summary.evaluate("s => s === document.activeElement && s.parentElement.open"))
+                self.assertTrue(page.locator("details").evaluate("d => d.scrollWidth <= d.clientWidth"))
+                self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                page.close()
+            browser.close()
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
     def test_malformed_logo_does_not_break_the_channel_list(self):

@@ -1890,13 +1890,20 @@ switches or 30 seconds or more of keepalive. Each channel's 10-minute summaries 
 `data/cache/history/`.
 
 
-On **Status**, expand a stream’s recovery summary to see **Channel recovery history** for up to 20 recent
-sessions on a configured channel. A covered stall is a gap between usable inputs longer than the engine’s
+On **Status**, expand a stream’s recovery summary to compare **Current session** with **Channel recovery
+history** for up to 20 recent sessions on a configured channel. Both update while open. Zero means coax
+measured the value. It leaves out figures it could not measure.
+
+The lowest reserve is measured after startup. A reserve exhaustion counts each time the reserve runs dry
+after filling. A failover counts an automatic source change once video holds steady. A recovery counts
+when steady video returns after an interruption, so the same event can count toward both totals.
+
+A covered stall is a gap between usable inputs longer than the engine’s
 stall threshold. coax counts it only when video keeps reaching the shared buffer on the same stream and
 engine with reserve left. The seconds cover the whole gap, with overlapping retries counted once.
 If a shared session changes channels, recovery totals stay with the channel that started it. These figures
 describe the shared stream. Each player buffers separately, so they cannot tell you how long a viewer waited.
-Missing figures mean coax lacked evidence. An *Incomplete* session may still be running or may have lost
+An *Incomplete* session may still be running or may have lost
 its last update in a crash. History is saved every ten minutes and when a session closes normally.
 At shutdown, coax waits up to two seconds for all final updates together. If storage is slow, coax logs
 how many updates are still pending. Those updates may be lost when coax exits. Check `docker logs coax`

@@ -104,6 +104,9 @@ async function poll() {
   ].join("");
   shown = { sessions, direct };
   drawSessions(sessions, direct);
+  for (const details of root.querySelectorAll("#sessions details.recovery[open]")) {
+    if (!details.querySelector("section")?.request) loadRecovery.call(details);
+  }
   drawLines(lines);
   drawRefresh(s.refresh || {});
   } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
@@ -340,39 +343,52 @@ function cardInner(x, key, plays = []) {
 function recoveryText(r, more) {
   const parts = [];
   const count = (n, word, plural = word + "s") => n + " " + (n === 1 ? word : plural);
+  const duration = seconds => {
+    const tenths = Math.round(seconds * 10);
+    if (!tenths) return seconds ? "<0.1 s" : "0 s";
+    const h = Math.floor(tenths / 36000), m = Math.floor(tenths / 600) % 60;
+    const sec = (tenths % 600) / 10;
+    return [h && h + " h", m && m + " min", sec && sec + " s"].filter(Boolean).join(" ");
+  };
+  if (r.covered_stalls != null) parts.push(count(r.covered_stalls, "stall") + " covered" +
+    (more || r.covered_seconds == null ? "" : ` (${duration(r.covered_seconds)})`));
+  if (r.covered_seconds != null && (more || r.covered_stalls == null)) parts.push(duration(r.covered_seconds) + " covered");
+  if (r.failovers != null) parts.push(count(r.failovers, "failover"));
+  if (r.minimum_reserve_seconds != null) parts.push(`Lowest observed reserve ${duration(r.minimum_reserve_seconds)}`);
   if (more) {
     if (r.reserve_exhaustions != null) parts.push(count(r.reserve_exhaustions, "reserve exhaustion"));
     if (r.recoveries != null) parts.push(count(r.recoveries, "recovery", "recoveries"));
-  } else {
-    if (r.covered_stalls != null) parts.push(count(r.covered_stalls, "stall") + " covered" +
-      (r.covered_seconds == null ? "" : ` (${r.covered_seconds} s)`));
-    if (r.failovers != null) parts.push(count(r.failovers, "failover"));
-    if (r.minimum_reserve_seconds != null) parts.push(`Lowest observed reserve ${r.minimum_reserve_seconds} s`);
   }
   return parts.join(" · ");
 }
 function recoveryHtml(x) {
   return `<details class="small recovery" data-channel="${esc(x.channel_id)}" style="overflow-wrap:anywhere">
     <summary style="cursor:pointer">${esc(recoveryText(x.recovery, false) || "Stream recovery")}</summary>
-    <div>${esc(recoveryText(x.recovery, true))}</div>
+    <strong>Current session</strong>
+    <div>${esc(recoveryText(x.recovery, true) || "No measurements yet.")}</div>
     ${x.game ? "" : '<strong>Channel recovery history</strong><section aria-live="polite"></section>'}
   </details>`;
 }
 async function loadRecovery() {
   const list = this.querySelector("section");
-  if (!this.open || !list) return;
+  if (!list) return;
+  if (!this.open) { list.request = null; return; }
   const request = list.request = {};
-  list.textContent = "Loading…";
+  const current = () => this.isConnected && this.open && list.request === request;
+  if (!list.textContent) list.textContent = "Loading…";
   try {
     const rows = await api.recovery(this.dataset.channel);
-    if (list.request !== request) return;
-    list.innerHTML = rows.map(({ t, complete, recovery }) => {
+    if (!current()) return;
+    const html = rows.map(({ t, complete, recovery }) => {
       const text = [new Date(t * 1000).toLocaleString(), complete ? "Complete" : "Incomplete",
-        recoveryText(recovery, false), recoveryText(recovery, true)].filter(Boolean).join(" · ");
+        recoveryText(recovery, true)].filter(Boolean).join(" · ");
       return `<p>${esc(text)}</p>`;
     }).join("") || "No saved sessions yet.";
+    if (list.innerHTML !== html) list.innerHTML = html;
   } catch {
-    if (list.request === request) list.textContent = "Could not load channel history.";
+    if (current()) list.textContent = "Could not load channel history.";
+  } finally {
+    if (list.request === request) list.request = null;
   }
 }
 function tcBadge(x) {
