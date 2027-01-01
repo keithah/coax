@@ -170,12 +170,25 @@ class HistoryTests(unittest.TestCase):
         device = {"id": "one", "name": "TV"}
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
-            for wall, mono, state in [(5000, 5, "p"), (5630, 35, "e")]:
+            for wall, mono, state in [(5000, 5, "p"), (5630, 35, "p"), (4900, 45, "e")]:
                 with mock.patch.object(time, "time", return_value=wall), mock.patch.object(time, "monotonic", return_value=mono):
                     plays.note("Sam", device, "127.0.0.1", ("channel", "3"), "News", playing.read(report(state), str))
-            saved = plays.history(device, 5630, 1)[0]
-            self.assertEqual((saved["started"], saved["watched_s"]), (5000, 30))
+                if state == "p":
+                    self.assertEqual(plays.history(device, wall, 1), [])
+            saved = plays.history(device, 4900, 1)[0]
+            self.assertEqual((saved["started"], saved["watched_s"]), (5000, 40))
 
+
+    def test_delayed_database_write_cannot_reopen_an_ended_play(self):
+        device = {"id": "one", "name": "TV"}
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            args = ("Sam", device, "127.0.0.1", ("channel", "3"), "News")
+            with mock.patch.object(plays, "_remember") as pending:
+                plays.note(*args, playing.read(report("p"), str))
+            plays.note(*args, playing.read(report("e", elapsed=60), str))
+            plays._remember(*pending.call_args.args)
+            self.assertEqual(plays.history(device, time.time(), 1)[0]["watched_s"], 60)
 
     def test_reports_after_restart_keep_or_correct_the_stored_start(self):
         device = {"id": "one", "name": "TV"}

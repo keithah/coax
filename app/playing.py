@@ -63,9 +63,10 @@ class Plays:
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
         that such a report does not bring it back."""
-        who, now = device["id"] if device else ip, time.monotonic()
+        who = device["id"] if device else ip
         key = (user, who, report["play"])
         with self._lock:
+            now = time.monotonic()
             self._drop_silent(now)
             old = self._plays.get(key)
             if old and old["state"] == "ended":
@@ -86,7 +87,7 @@ class Plays:
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
         if device and self.history_path:
-            self._remember(row)
+            self._remember(key, row)
         return row["failed"] and not same.get("failed")
 
     @staticmethod
@@ -97,9 +98,9 @@ class Plays:
             PRIMARY KEY(device, play))""")
         db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
 
-    def _remember(self, row):
+    def _remember(self, key, row):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
-        now = row["wall_seen"]
+        now = time.time() - (time.monotonic() - row["seen"])
         duration = max(0, row["seen"] - row["started"])
         # Only an explicit elapsed time may correct the start saved before a server restart.
         corrected = "elapsed" in row
@@ -107,16 +108,21 @@ class Plays:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                 self._setup(db)
                 db.execute("DELETE FROM plays WHERE seen < ?", (now - 365 * 86400,))
+                # The DELETE holds the SQLite writer lock. A later report may have reached
+                # disk first, even if the system clock moved backwards. Never overwrite it.
+                with self._lock:
+                    if self._plays.get(key) is not row:
+                        return
                 db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen,
                     started=CASE WHEN ? THEN excluded.started ELSE plays.started END,
                     finished=excluded.finished,
                     watched_s=CASE WHEN ? THEN excluded.watched_s
-                                   ELSE max(plays.watched_s, round(excluded.seen - plays.started)) END,
-                    title=coalesce(excluded.title, plays.title)
-                    WHERE excluded.seen >= plays.seen""",
-                    (row["device_id"], row["play"], now - duration, now, row["state"] == "ended",
-                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), round(duration), corrected, corrected))
+                                   ELSE max(plays.watched_s, round(? - plays.started)) END,
+                    title=coalesce(excluded.title, plays.title)""",
+                    (row["device_id"], row["play"], row["wall_seen"] - duration, now, row["state"] == "ended",
+                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), round(duration),
+                     corrected, corrected, row["wall_seen"]))
         except sqlite3.Error as exc:
             logging.getLogger("coax.playing").warning("Cannot save device history: %s", exc)
 
