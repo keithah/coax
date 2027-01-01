@@ -269,6 +269,22 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertIsNone(stream.bridge_time(viewer=xr))
             self.assertIsNone(stream._sync)
 
+    def test_plain_clock_outlives_arrival_keyframe(self):
+        from tests.test_adbreaks import picture, tables
+
+        stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+        xr = share.Viewer(stream.session, {}, "xr", "app")
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+            stream._keep(tables() + b"".join(picture(i) for i in range(50, 55)))
+            self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+            stream.add(xr)
+            self.assertTrue(stream.align(xr, ("xr",)))
+            now.return_value = stream._pictures.joiners[xr]
+            stream._keep(picture(64))
+            self.assertEqual(stream.bridge_time(viewer=xr), 64 - share.START - 1)
+            self.assertFalse(xr.join_clock)
+            self.assertIsNone(xr.join_start)
+
     def test_arrival_starts_at_buffered_picture_before_fresh_peer(self):
         from tests.test_adbreaks import picture, tables
 

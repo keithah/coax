@@ -535,6 +535,9 @@ class Share:
                     if viewer is not None:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
+                        if now >= self._pictures.joiners.get(viewer, 0):
+                            viewer.join_clock = False
+                            viewer.join_start = None
                         if pictures:
                             if frames is not None:
                                 viewer.join_clock = False
@@ -550,7 +553,7 @@ class Share:
                             max_depth = depth + .5 / adbreaks.admarks.TICKS
                         # Until the first frame sample, a plain read can be a
                         # retry of a lost startup response.
-                        if viewer.join_clock and position is None and now < self._pictures.joiners.get(viewer, 0):
+                        if viewer.join_clock and position is None:
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
                             if playing is not None and (edge - playing) % quality.WR <= max_depth:
