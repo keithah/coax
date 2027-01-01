@@ -165,6 +165,7 @@ class Marks:
         self.lost = False       # that ad went on for MOST: its end was missed
         self.ads = []           # of the SCTE 35 track: [start, end or None, id, kind], clock readings
         self.pmt = self.video = self.cues = None      # PIDs
+        self.video_run = 0  # outgoing scan, including breaks after the last picture
         self.parts = {}
         self.now = None
         self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it,
@@ -376,10 +377,12 @@ class Marks:
     def pictures(self, data, *, outgoing=False):
         """Walk whole packets for both the engine and the server. Only the engine consumes splice cues."""
         for i in range(0, len(data), 188):
-            if outgoing and (data[i] != 0x47 or (not data[i + 1] & 0x40 and not self.parts)):
+            if outgoing and (data[i] != 0x47 or (not data[i + 1] & 0x40 and not self.parts and not data[i + 3] & 0x20)):
                 continue
             pid = (data[i + 1] & 31) << 8 | data[i + 2]
             if pid == self.video:
+                if outgoing and data[i + 3] & 0x20 and data[i + 4] and data[i + 5] & 0x80:
+                    self.video_run += 1
                 if not data[i + 1] & 0x40:
                     continue
                 p = data[i:i + 188]
@@ -390,7 +393,12 @@ class Marks:
                 head, cut = self._head(data, i, o + 9 + p[o + 8], outgoing)
                 yield i, p, o, at, head, cut
             elif pid in (0, self.pmt) or (not outgoing and pid == self.cues):
+                pmt, video = self.pmt, self.video
                 self._table(pid, data[i:i + 188])
+                if outgoing and pmt != self.pmt:
+                    self.video = None  # wait for the replacement program map
+                if outgoing and video is not None and video != self.video:
+                    self.video_run += 1
 
     @staticmethod
     def keyframe(p, head, *, through_slice=False):

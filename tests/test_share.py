@@ -30,6 +30,32 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertFalse(stream.align(share.Viewer(stream.session, {}, "xr", "app"), ("xr",)))
             self.assertFalse(stream.handoff(("xr",), None, arrival=True))
 
+    def test_video_discontinuity_between_pictures_requires_new_buffer(self):
+        from tests.test_adbreaks import picture, tables
+
+        def replacement(kind, pid):
+            pmt = bytearray(tables()[188:])
+            section = 6 + pmt[4]
+            pmt[section + 5] += 2  # next version
+            pmt[section + 12] = kind
+            pmt[section + 14] = pid
+            pmt[-4:] = share.adbreaks.admarks.aslots._crc(pmt[section:-4]).to_bytes(4, "big")
+            return bytes(pmt)
+
+        discontinuity = picture(0)[:1] + b"\x01\x00\x20\xb7\x80" + b"\xff" * 182
+        for event in (discontinuity, replacement(0x24, 0), replacement(0x1B, 2)):
+            with self.subTest(event=event[:6]):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+                stream._keep(tables() + b"".join(picture(i) for i in range(4)))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                stream._keep(event)
+                self.assertFalse(stream.align(share.Viewer(stream.session, {}, "xr", "app"), ("xr",)))
+                self.assertFalse(stream.handoff(("xr",), None, arrival=True))
+                stream._keep(tables() + picture(4))
+                self.assertFalse(stream.handoff(("xr",), None, arrival=True))
+                stream._keep(picture(5) + picture(6))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+
     def test_alignment_rechecks_appended_video_on_the_same_feed(self):
         from tests.test_adbreaks import picture, tables
 

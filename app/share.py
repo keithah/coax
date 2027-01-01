@@ -26,10 +26,9 @@ FRESH = 3.0               # a stream nobody pulled from for this long (its one v
 VIDEO = (0x01, 0x02, 0x10, 0x1B, 0x24)
 
 
-def _splice(packet, pts, previous):
-    # B pictures can reorder timestamps. A splice or a gap cannot count as buffered video.
-    return (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
-            or previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1)
+def _gap(pts, previous):
+    # B pictures can reorder timestamps.
+    return previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1
 
 
 def _payload(pkt):
@@ -177,8 +176,10 @@ class Share:
             whole = data[first:first + (len(data) - first) // 188 * 188]
             latest_pts = None
             scanner = marks.Marks()
+            run = scanner.video_run
             for i, packet, _, pts, head, cut in scanner.pictures(whole, outgoing=True):
-                if _splice(packet, pts, latest_pts):
+                if run != scanner.video_run or _gap(pts, latest_pts):
+                    run = scanner.video_run
                     candidates.clear()
                     timed = False
                     untimed.clear()
@@ -205,6 +206,8 @@ class Share:
                     untimed.append((base + first + i, pts))
                 elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
+            if run != scanner.video_run:  # no picture yet since the break
+                return False
             # Some bridges mark ads without an end time. Only during a dated source break,
             # require four seconds of confirmed ad ahead. A conflicting countdown must
             # never fall back to this path.
@@ -311,10 +314,13 @@ class Share:
                         break
                 end = self.end - self.end % 188
             data = b"".join(reversed(tail))[offset - base:end - base]
-            for _, packet, _, pts, _, _ in scanner.pictures(data, outgoing=True):
-                if _splice(packet, pts, previous):
+            run = scanner.video_run
+            for _, _, _, pts, _, _ in scanner.pictures(data, outgoing=True):
+                if _gap(pts, previous):
                     return False
                 previous = pts
+            if run != scanner.video_run:
+                return False
             offset = end
 
     def start_join_clock(self, viewer, *, project=False, start=None):
