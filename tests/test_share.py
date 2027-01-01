@@ -38,10 +38,25 @@ class ConcurrentJoinTests(unittest.TestCase):
                     self.assertTrue(joining)
                     self.assertFalse(advance)
                     self.assertAlmostEqual(pts, 90 + at - (.20993, .145, .22104)[i])
-                    if at < 10.68:
-                        self.assertAlmostEqual(at + remaining, 10.68)
+                    start = 10.68 + (.6611, 1.3104, 0)[i]
+                    if at < start:
+                        self.assertAlmostEqual(at + remaining, start)
                     else:
                         self.assertIsNone(remaining)
+
+            clock = stream._pictures
+            player = players[0]
+            clock.pending = (at, {player: .04})
+            clock.joiners[player] = 20
+            player.join_clock = True
+            pts, _, advance, remaining = stream.bridge_reply(
+                player, None, True, (99, ages), True, .145, reset=True)
+            self.assertEqual((pts, advance, remaining), (99, False, None))
+            self.assertEqual(clock.samples[player][1], 99)
+            self.assertFalse(player.join_clock)
+            self.assertNotIn(player, clock.joiners)
+            self.assertIsNone(clock.pending)
+            self.assertEqual(set(clock.targets), set(players[1:]))
 
     def test_concurrent_joins_adjust_only_the_late_player_in_either_order(self):
         from tests.test_adbreaks import adbreaks, picture, tables

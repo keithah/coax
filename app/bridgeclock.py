@@ -41,7 +41,7 @@ class Pictures:
         self.samples = {}
         self.recent = {}
         self.targets = {}
-        self.start = 0
+        self.starts = {}
         self.delivered = set()
         self.next_check = 0
         self.joiners = {}  # viewer -> end of its fast polling window
@@ -73,6 +73,7 @@ class Pictures:
 
     def _retire(self, viewer):
         if self.targets.pop(viewer, None):
+            self.starts.pop(viewer, None)
             self.advancing.discard(viewer)
             self.delivered.discard(viewer)
             self.next_check = max((end for _, end in self.targets.values()), default=0)
@@ -96,6 +97,7 @@ class Pictures:
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
+        self.starts = {v: t for v, t in self.starts.items() if v in self.targets}
         self.advancing.intersection_update(self.targets)
         self.delivered.intersection_update(self.targets)
         # A wait can mean the player is still adjusting. A fresh report
@@ -107,12 +109,14 @@ class Pictures:
             # At normal speed again after an interruption, a player cannot
             # resume a slowdown at or below its entry threshold. Measure anew.
             step = self.minimum.get(viewer, 0)
-            threshold = step - (0.008 if step <= 0.040 else 0.010)
+            threshold = .025
+            if viewer not in self.advancing:
+                threshold = max(threshold, step - (0.008 if step <= 0.040 else 0.010))
             valid = len(frames) >= 5 and (edge - position) % wrap <= history
             # Overshooting a slowdown cannot authorize a speed increase.
             remaining = abs(error) if viewer in self.advancing else error
-            settled = (valid and viewer in self.delivered and now >= self.start
-                       and remaining <= max(.025, threshold) + 1e-9)
+            settled = (valid and viewer in self.delivered and now >= self.starts.get(viewer, 0)
+                       and remaining <= threshold + 1e-9)
             if settled or (viewer in self.advancing and not self.can_adjust.get(viewer)):
                 self._retire(viewer)
         # A burst of new packets can put one member outside the rolling
@@ -186,6 +190,7 @@ class Pictures:
             return
         self.pending = None
         targets = {}
+        starts = self._starts(lead, now) if margin else {}
         for v, seconds in lead.items():
             seconds += margin
             if seconds <= 0.030:
@@ -194,14 +199,25 @@ class Pictures:
             origin = position - stamp - seconds
             if (edge - (origin + now)) % wrap > history:
                 return
-            targets[v] = origin, now + 5 + min(0.5, seconds) / 0.04 + max(0, seconds - 0.5) / 0.1
+            targets[v] = origin, starts.get(v, now) + 5 + min(0.5, seconds) / 0.04 + max(0, seconds - 0.5) / 0.1
         # Allow a full fast poll plus transit before everyone slows.
         # Only the rate change waits. The projected clock keeps running.
-        self.start = now + 0.420 if margin else 0
+        self.starts = starts
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())
-        self.fast_until = now + 2.6
+        self.fast_until = max(starts.values(), default=now) + 2.6
+
+    def _starts(self, lead, now):
+        # A costly rate switch loses about 55 ms on entry. If a trailing
+        # player pays that cost, let leaders shed their extra lead first
+        # at 0.90x. The shared margin cancels in the difference.
+        start = now + .420
+        if not any(d == 0 and self.minimum[v] >= .135 for v, d in lead.items()):
+            return dict.fromkeys(lead, start)
+        weights = {v: d - (.055 if self.minimum[v] >= .135 else 0) for v, d in lead.items()}
+        largest = max(weights.values())
+        return {v: start + min(1.55, (largest - w) / .1) for v, w in weights.items()}
 
     def _margin(self, lead):
         # Leave the last player alone whenever every leader can correct.
@@ -232,7 +248,7 @@ class Pictures:
             if (edge - (origin + now)) % wrap > history:
                 return False
             targets[v] = origin, now + 3
-        self.start = 0
+        self.starts = {}
         self.next_check = now + 3
         self.targets = targets
         self.advancing = {v for v in targets if delays[v] > anchor}

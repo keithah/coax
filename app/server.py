@@ -3204,7 +3204,8 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise bad_request("invalid frame timing")
             pts, joining, advance, start_in = self.app.hub.bridge_time(
-                found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1", minimum)
+                found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1",
+                minimum, self.query.get("reset") == "1")
             reply = {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
             if start_in is not None:
                 reply["start_in"] = start_in

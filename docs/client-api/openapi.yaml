@@ -800,6 +800,14 @@ paths:
           in: query
           description: During a handoff only, a buffered player can opt into a brief speed increase for a confirmed picture offset.
           schema: {type: integer, enum: [1]}
+        - name: reset
+          in: query
+          description: |
+            Send with the first real frame report after a seek, external timeline revision
+            or item replacement. Retry until HTTP success. This clears the viewer's previous
+            samples and correction before matching, without restarting the handoff window.
+            Ignored on wait and without X-Coax-Frames.
+          schema: {type: integer, enum: [1]}
         - name: min_step_ms
           in: query
           description: |
@@ -871,7 +879,7 @@ paths:
                     type: number
                     exclusiveMinimum: 0
                     description: |
-                      Seconds from the request midpoint to the common slowdown start.
+                      Seconds from the request midpoint to this viewer's scheduled slowdown start.
                       Present only while a shared delay is pending. Continue at normal
                       speed until then. Project pts from the midpoint as usual.
                   pts:

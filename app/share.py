@@ -349,17 +349,22 @@ class Share:
         with self.cond:
             return self._pictures.fast_poll(time.monotonic())
 
-    def bridge_reply(self, viewer, position, pictures, frames, catch_up, minimum):
+    def bridge_reply(self, viewer, position, pictures, frames, catch_up, minimum, reset=False):
         """Sample the target, polling flags and countdown under one lock at one instant."""
         with self.cond:
             now = time.monotonic()
+            if reset and pictures and frames is not None:
+                # Forget the old timeline even if no fresh edge is available.
+                self._pictures.remove(viewer)
+                viewer.join_clock = False
             pts = self.bridge_time(position, viewer=viewer, pictures=pictures, frames=frames,
                                    catch_up=catch_up, minimum=minimum, now=now)
             clock = self._pictures
             joining = pts is not None and clock.fast_poll(now)
             advance = joining and catch_up and viewer in clock.advancing and now < clock.next_check
-            scheduled = pictures and pts is not None and viewer in clock.targets and now < clock.start
-            return pts, joining, advance, clock.start - now if scheduled else None
+            start = clock.starts.get(viewer, 0)
+            scheduled = pictures and pts is not None and viewer in clock.targets and now < start
+            return pts, joining, advance, start - now if scheduled else None
 
     def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False,
                     minimum=0, now=None):

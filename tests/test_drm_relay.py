@@ -1963,15 +1963,14 @@ class StatusTests(RelayCase):
             self.assertEqual(sample.call_args.kwargs["minimum"], .165)
             stream = hub._sessions[0].share
             with stream.cond:
-                stream._pictures.start = time.monotonic() + 5
-                stream._pictures.targets[stream.live[0]] = (0, stream._pictures.start + 10)
+                stream._pictures.starts[stream.live[0]] = time.monotonic() + 5
+                stream._pictures.targets[stream.live[0]] = (0, stream._pictures.starts[stream.live[0]] + 10)
             reply = self.ask("GET", clock, self.other, **header)[1]
             self.assertTrue(0 < reply["start_in"] <= 5)
             self.assertEqual(reply["pts"], 123.25)
             self.assertNotIn("start_in", self.ask("GET", clock, self.other)[1])
-            with stream.cond:
-                stream._pictures.targets.clear()
-                stream._pictures.start = 0
+            self.assertNotIn("start_in", self.ask("GET", clock + "&reset=1", self.other, **header)[1])
+            self.assertFalse(stream._pictures.targets)
             self.assertNotIn("start_in", self.ask("GET", clock, self.other, **header)[1])
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=165", self.other, **header)[0], 200)
             self.assertEqual(sample.call_args.kwargs["minimum"], .145)

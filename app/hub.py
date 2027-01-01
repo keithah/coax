@@ -1724,7 +1724,7 @@ class Hub:
             self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
             return choice
 
-    def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0):
+    def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
         """Only the device already reading this shared channel may follow its clock."""
         with self._lock:
             matches = [(s.share, v) for s in self._sessions if s.share for v in s.share.live
@@ -1732,7 +1732,7 @@ class Hub:
         if len(matches) != 1:
             return None, False, False, None
         stream, device = matches[0]
-        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum)
+        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset)
 
     def bridge_handoff(self, channel_id, feed, viewer, left, play=None):
         """Check the picture without holding the tuner lock while reading video."""

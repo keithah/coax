@@ -52,6 +52,52 @@ class PictureTests(unittest.TestCase):
         self.report("peer", 99)
         self.assertFalse(clock.targets)
 
+    def test_advance_does_not_retire_at_slowdown_threshold(self):
+        clock = self.clock
+        clock.targets["xr"] = (90, 13)
+        clock.advancing.add("xr")
+        clock.can_adjust["xr"] = True
+        clock.delivered.add("xr")
+        clock.minimum["xr"] = .145
+        self.report("xr", 100 - .060)
+        self.assertIn("xr", clock.targets)
+        self.report("xr", 101 - .025, now=11)
+        self.assertNotIn("xr", clock.targets)
+
+    def test_staggered_slowdowns_limit_transient_spread(self):
+        for delays, starts, costs in (
+            ((.004342, 0, .048155), (0, 0, 0), ((46.6, 49.3), (47.83, 49.65), (6, 24))),
+            ((.01111, .07604, 0), (.6611, 1.3104, 0), ((37.7, 54.16), (83.43, 48.91), (13.76, 9.89))),
+            ((.086, 0, .086), (.86, 0, .31), ((46.6, 49.3), (46.66, 57.05), (7.57, 22.2))),
+        ):
+            clock = self.clock = bridgeclock.Pictures()
+            for now in (10, 10.25):
+                for i, delay in enumerate(delays):
+                    self.report(i, 90 + now, delay, now, minimum=.040 if i == 2 else .145)
+            self.assertTrue(clock.fast_poll(max(clock.starts.values()) + 2.59))
+            tracks = []
+            for i, (entry, exit_cost) in enumerate(costs):
+                wait = clock.starts[i] - 10.67
+                self.assertAlmostEqual(wait, starts[i])
+                remaining = (90 - clock.targets[i][0]) * 1000
+                track = [remaining]
+                # Each 50 ms tick loses 5 ms at 0.90x plus any time
+                # spent switching rates, up to the duration of the tick.
+                slowing = True
+                for tick in range(70):
+                    if tick >= round(wait / .05):
+                        if slowing and remaining <= (22.5 if i == 2 else 52.5):
+                            entry += exit_cost
+                            slowing = False
+                        lost = min(entry, 45 if slowing else 50)
+                        entry -= lost
+                        remaining -= lost + (5 if slowing else 0)
+                    track.append(remaining)
+                tracks.append(track)
+            spreads = [max(row) - min(row) for row in zip(*tracks)]
+            self.assertLess(max(spreads), 90)
+            self.assertLess(max(spreads[55:]), 33.37)
+
     def test_minimum_step_is_bounded(self):
         for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .165), ("999", .145)):
             self.assertEqual(bridgeclock.minimum_step(value), expected)
@@ -89,7 +135,8 @@ class PictureTests(unittest.TestCase):
         self.assertEqual(set(clock.targets), {"tv", "mac"})
         self.assertTrue(clock.fast_poll(12.35))
         self.assertTrue(clock.fast_poll(14))
-        self.assertFalse(clock.fast_poll(15))
+        self.assertTrue(clock.fast_poll(15))
+        self.assertFalse(clock.fast_poll(15.13))
         self.assertFalse(clock.joiners)
         self.assertFalse(clock.advancing)
 
