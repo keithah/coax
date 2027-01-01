@@ -146,6 +146,20 @@ class PictureTests(unittest.TestCase):
             self.report("mac", 91 + tick, .086, tick + 1, edge=93 + tick, minimum=.040)
         self.assertAlmostEqual(self.clock.targets["xr"][0], 90 - .165)
         self.assertAlmostEqual(self.clock.targets["mac"][0], 90 - .079)
+        self.assertFalse(self.clock.starts)
+
+    def test_small_leader_leaves_room_for_exit_error_only_after_confirmed_drift(self):
+        for floor in (.145, bridgeclock.minimum_step(None)):
+            for lead, spread, count in ((.029, .029, 0), (.018, .231, 1), (.029, .231, 3)):
+                clock = self.clock = bridgeclock.Pictures()
+                for tick in (10, 10.25):
+                    self.report("tv", 90 + tick, spread - lead, tick, minimum=floor)
+                    self.report("xr", 90 + tick, 0, tick, minimum=.145)
+                    self.report("mac", 90 + tick, spread, tick, minimum=.040)
+                self.assertEqual(len(clock.targets), count)
+                if count == 3:
+                    self.assertAlmostEqual(90 - clock.targets["tv"][0], floor)
+                    self.assertEqual(bool(clock.starts), floor == .145)
 
     def test_third_viewer_gets_peer_clock_four_seconds_after_correction(self):
         clock = self.clock

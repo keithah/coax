@@ -3207,6 +3207,8 @@ class Handler(BaseHTTPRequestHandler):
                 found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1",
                 minimum, self.query.get("reset") == "1")
             reply = {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
+            if frames is not None and "min_step_ms" in self.query:
+                reply["step_aware"] = True
             if start_in is not None:
                 reply["start_in"] = start_in
             return reply

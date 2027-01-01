@@ -1966,6 +1966,7 @@ class StatusTests(RelayCase):
                 stream._pictures.starts[stream.live[0]] = time.monotonic() + 5
                 stream._pictures.targets[stream.live[0]] = (0, stream._pictures.starts[stream.live[0]] + 10)
             reply = self.ask("GET", clock, self.other, **header)[1]
+            self.assertNotIn("step_aware", reply)
             self.assertTrue(0 < reply["start_in"] <= 5)
             self.assertEqual(reply["pts"], 123.25)
             self.assertNotIn("start_in", self.ask("GET", clock, self.other)[1])
@@ -1974,7 +1975,11 @@ class StatusTests(RelayCase):
             self.assertNotIn("start_in", self.ask("GET", clock, self.other, **header)[1])
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=165", self.other, **header)[0], 200)
             self.assertEqual(sample.call_args.kwargs["minimum"], .145)
-            self.assertEqual(self.ask("GET", clock + "&min_step_ms=40", self.other, **header)[0], 200)
+            declared = clock + "&min_step_ms=40"
+            self.assertNotIn("step_aware", self.ask("GET", declared, self.other)[1])
+            wait = {"X-Coax-Frames": "wait"}
+            self.assertNotIn("step_aware", self.ask("GET", declared, self.other, **wait)[1])
+            self.assertIs(self.ask("GET", declared, self.other, **header)[1]["step_aware"], True)
             self.assertEqual(sample.call_args.kwargs["minimum"], .040)
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **header)[0], 400)
             self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **{"X-Coax-Frames": "wait"})[0], 200)

@@ -3,11 +3,13 @@
 import math
 import statistics
 
+LEGACY_STEP = .165  # Above the cap on declared steps.
+
 
 def minimum_step(value):
     """Optional slowdown cost in milliseconds. Bound a single device's influence."""
     if value is None:
-        return 0.165  # Older players do not report their rate transition cost.
+        return LEGACY_STEP  # Older players do not report their rate transition cost.
     if not value or not value.isascii() or not value.isdecimal():
         raise ValueError
     return min(int(value), 145) / 1000
@@ -212,6 +214,9 @@ class Pictures:
         # A costly rate switch loses about 55 ms on entry. If a trailing
         # player pays that cost, let leaders shed their extra lead first
         # at 0.90x. The shared margin cancels in the difference.
+        # A player without a declared step may ignore the countdown.
+        if any(self.minimum[v] == LEGACY_STEP for v in lead):
+            return {}
         start = now + .420
         if not any(d == 0 and self.minimum[v] >= .135 for v, d in lead.items()):
             return dict.fromkeys(lead, start)
@@ -223,7 +228,9 @@ class Pictures:
         # Leave the last player alone whenever every leader can correct.
         # Otherwise everyone moves, including the last player. A margin in
         # its dead band would leave the group apart by that much again.
-        if all(d <= 0.030 or d >= self.minimum[v] for v, d in lead.items()):
+        # Reserve room for rate switch error beside an untouched leader.
+        # The group has already confirmed more than 30 ms of spread.
+        if all(d <= .018 + 1e-9 or d >= self.minimum[v] for v, d in lead.items()):
             return 0
         return max(max(0.031, self.minimum[v]) - d for v, d in lead.items())
 
