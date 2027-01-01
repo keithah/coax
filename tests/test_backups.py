@@ -138,6 +138,21 @@ class FeedTests(unittest.TestCase):
                     result, = backups.suggest(self.c, {"p": self.cat})
                     self.assertEqual((result["sure"], result["reason"]), (False, reason))
 
+    def test_mixed_labels_preserve_same_name_feed_variants(self):
+        self.a["feed"] = dict(language="English, Klingon")
+        station = dict(name="Metro News", number=3, ids=[("5", "")])
+        separate = {"p": {"streams": [self.a]}, "q": {"streams": [self.b]}}
+        for language, sure in (("Spanish, Klingon", False), ("eng, Klingon", True)):
+            with self.subTest(language=language):
+                self.b["feed"] = dict(language=language)
+                matches = backups.suggest(channel("Metro News"), {"p": self.cat})
+                self.assertEqual([m["sure"] for m in matches], [sure, sure])
+                lineup, = backups.for_lineup([station], separate)
+                self.assertEqual(len(lineup["sure"]), 2 if sure else 0)
+                if not sure:
+                    for results in (matches, lineup["doubt"]):
+                        self.assertEqual([m["reason"] for m in results], ["Multiple feed variants"] * 2)
+
     def test_unknown_tokens_alone_do_not_establish_a_conflict(self):
         self.a["feed"] = dict(language="English", country="US")
         for language, country in (("Klingon", "PR"), ("Klingon / eng", "PR; USA,")):
