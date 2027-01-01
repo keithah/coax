@@ -2006,6 +2006,38 @@ class StatusTests(RelayCase):
             self.assertTrue(reply["joining"])
             self.assertFalse(self.ask("GET", clock, self.other)[1]["joining"])
 
+    def test_delayed_bridge_arrival_cannot_replace_a_matched_ad_picture(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        cfg = self.store.get()
+        channel = next(c for c in cfg["channels"] if c["id"] == 3)
+        provider = next(p for p in cfg["providers"] if p["id"] == "fc1")
+        feed = ("fc1", "9")
+        pins = {}
+
+        def scan(key, left, arrival=False):
+            if arrival:
+                self.assertTrue(hub.bridge_handoff(3, feed, "tv", 4))
+            pins[key] = left
+            return True
+
+        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
+        session = types.SimpleNamespace(cur_key=feed, closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
+        with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
+            self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv"), "warming")
+            self.assertIs(hub.bridge_view("u3", "tv", "ip", "app"), join.return_value)
+            self.assertEqual(pins[join.call_args.args[-1]], 4)
+
+            def direct(key, left):
+                self.assertEqual(hub.bridge_choice(channel, provider, {"stream_id": "10"}, {}, "tv"), "direct")
+                return True
+
+            stream.handoff = direct
+            self.assertFalse(hub.bridge_handoff(3, feed, "tv", 4))
+            self.assertNotIn("tv", hub._bridge_plans)
+
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))

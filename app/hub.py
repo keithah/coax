@@ -1282,7 +1282,8 @@ class Hub:
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
         self._break_retries = {}  # viewer -> (feed, last poll, retries)
-        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, align, play)
+        self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
+        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1682,9 +1683,23 @@ class Hub:
             self._break_retries[viewer] = (feed, now, count)
             return count <= self.BREAK_RETRIES
 
+    def _bridge_check_locked(self, viewer):
+        """Invalidate earlier decisions before leaving the lock to inspect the route or picture."""
+        now = time.monotonic()
+        self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
+        self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
+        check = (now + self.BRIDGE_PLAN, object())
+        self._bridge_checks[viewer] = check
+        return check
+
+    def _current_check_locked(self, viewer, check):
+        return self._bridge_checks.get(viewer) is check and time.monotonic() < check[0]
+
     def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
+        with self._lock:
+            check = self._bridge_check_locked(viewer)
         sid = str(ref["stream_id"])
         provider = fastchannels.TuneSnapshot(provider)
         if sid not in fastchannels.bridged(provider) or self._blocked(channel["id"], (ref, provider)) \
@@ -1697,14 +1712,15 @@ class Hub:
         feed = (provider["id"], sid)
         key = (channel["id"], feed)
         with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return "warming"
             now = time.monotonic()
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
             sessions = self._bridges_locked(feed)
-            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), False, play)
+                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), None, play)
                     return "ready"
             if playing and sessions:
                 return "warming"
@@ -1722,18 +1738,20 @@ class Hub:
                         and self._bridge_room_locked(provider, ref, viewer)[0]:
                     choice = "start"
                 if choice == "start":
-                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, False, play)
+                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, None, play)
                 self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
                 return choice
 
         # Check the local video outside the tuner lock. A direct player must
         # instead go through bridge_handoff and match its ad break.
-        if not empty.share.handoff(viewer, None, arrival=True):
+        if not empty.share.handoff(check, None, arrival=True):
             return "warming"
         with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return "warming"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), True, play)
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), check, play)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
@@ -1749,15 +1767,18 @@ class Hub:
     def bridge_handoff(self, channel_id, feed, viewer, left, play=None):
         """Check the picture without holding the tuner lock while reading video."""
         with self._lock:
+            check = self._bridge_check_locked(viewer)
             session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
-        if not session or not session.share.handoff(viewer, left):
+        if not session or not session.share.handoff(check, left):
             log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
             return False
         with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return False
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._break_retries.pop(viewer, None)
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), True, play)
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None):
@@ -1788,7 +1809,7 @@ class Hub:
         if expected is not None:
             with self._lock:
                 session = next((s for s in self._sessions if id(s) == expected), None)
-            joined = session and self._join((session, feed), channel, ip, agent, viewer if align else None)
+            joined = session and self._join((session, feed), channel, ip, agent, align)
             if joined and not align:
                 session.share.start_join_clock(joined)
             return joined or refused("session or picture changed")
