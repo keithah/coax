@@ -275,7 +275,7 @@ function blankLine(i, type) { return { name: `Line ${i}`, username: "", password
 function bridgeRefreshNeeded(previous, next) {
   if (!previous || !next?.bridges) return false;
   const old = previous.bridges || [];
-  return previous.server !== next.server || old.length !== next.bridges.length ||
+  return previous.server !== next.server || (previous.external_token || "") !== next.external_token || old.length !== next.bridges.length ||
     old.some((row, i) => row.url !== next.bridges[i].url || row.format !== next.bridges[i].format);
 }
 
@@ -312,6 +312,9 @@ function editModal(p) {
         <div class="field"><label for="fName">Name</label><input class="input" id="fName" value="${esc(d.name)}" placeholder="My provider" required autofocus></div>
         <div class="field" data-xf data-need="admin"><label for="fServer">Server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="fServer" value="${esc(d.server)}" placeholder="${serverHint(d.type)}"><span class="hint" data-fc>The address of your FastChannels. coax turns channels on there as you use them, and no sign-in is needed.</span><span class="hint" data-hd>The address of your HDHomeRun tuner on your network. coax reads its channels. Channels DVR plays its own tuner itself; every other player gets the channel from coax, converted to H.264, with failover.</span></div>
         <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
+          <div class="field"><label for="fExternalToken">External tuner token (optional)</label>
+            <input class="input mono" type="password" id="fExternalToken" autocomplete="new-password" value="${esc(d.external_token || "")}">
+            <span class="hint">Use a separate provider for live DRM. A token limits this provider to the external tuner feed and disables channel sync and bridges. Leave blank for normal routing.</span></div>
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
           <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS-only streams without an extension or with an Xtream /live/ path.</span>
@@ -400,7 +403,7 @@ function editModal(p) {
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked, transcode_input: $("#fTcInput", el).checked,
-      ...(d.type === "fastchannels" ? { bridges: $$("[data-bridge]", el).map((row) => ({
+      ...(d.type === "fastchannels" ? { external_token: $("#fExternalToken", el).value.trim(), bridges: $$("[data-bridge]", el).map((row) => ({
         url: $("[data-url]", row).value.trim(), max_streams: Number($("[data-tunes]", row).value), format: $("[data-format]", row).value,
       })) } : {}),
       // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.

@@ -102,7 +102,7 @@ def user_agent(provider):
 def secrets_of(provider):
     """Every credential configured on the provider (line usernames and passwords, plus any
     username/password/token in its M3U address), for redaction."""
-    out = []
+    out = [provider["external_token"]] if provider.get("external_token") else []
     for line in provider.get("lines") or []:
         out += [line.get("password") or "", line.get("username") or ""]
     try:

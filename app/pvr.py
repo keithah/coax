@@ -103,6 +103,16 @@ def relay_drm(provider, entry):
     fields when one manifest carries both. FastChannels names a certificate only
     for a channel with a FairPlay variant, which is always HLS, also when the captured manifest is DASH."""
     fastchannels = importlib.import_module("app.providers.fastchannels")
+    if provider.get("external_token"):
+        # v1 advertises systems only. Disney TVE uses HLS and after_scheme.
+        out = {}
+        for system in entry.get("systems", ()):
+            wire = {"key_system": KEY_SYSTEMS[system]}
+            tune = entry.get("tune", {})
+            if system == "fairplay":
+                wire["content_id"] = tune.get("content_id", "{SKD-ID}")
+            out[system] = (tune.get("kind", "hls"), wire)
+        return out
     stored = str(entry.get("license_type") or "").strip().lower()
     out = {}
     sources = {s: entry for s in {"fairplay": ("fairplay",), "widevine": ("fairplay", "widevine")}.get(stored, ())}
@@ -126,6 +136,13 @@ def drm_sources(cfg, ch, fc_states=None):
     for place, ref in enumerate(refs):
         provider = providers[ref["provider"]]
         if provider.get("type") != "fastchannels":
+            continue
+        if provider.get("external_token"):
+            from app.providers import catalog
+            sid = str(ref.get("stream_id"))
+            entry = (catalog.find_stream(provider["id"], sid) or {}).get("external") or {}
+            out.extend((place, (provider["id"], sid), system, provider, entry)
+                       for system in relay_drm(provider, entry))
             continue
         if provider["id"] not in fc_states:
             fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
@@ -154,6 +171,8 @@ def _drm_only(provider, ref, catalog_lookup, fc_states):
     """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear, and so is one a bridge
     lists that FastChannels has not flagged: tuning it moves it there (fastchannels.mark_drm)."""
     if provider.get("type") == "fastchannels":
+        if provider.get("external_token"):
+            return True
         fastchannels, sid = importlib.import_module("app.providers.fastchannels"), str(ref.get("stream_id"))
         if sid in fastchannels.bridged(provider) or sid in fastchannels.spare(provider, fc_states[provider["id"]]):
             return False
@@ -190,8 +209,8 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         drm["license_url"] = relay + "license"
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
         fastchannels = importlib.import_module("app.providers.fastchannels")
-        state = fc_states[provider["id"]]
-        seconds = fastchannels.rewind_seconds(state, provider, entry, system)
+        state = fc_states.get(provider["id"])
+        seconds = 0 if provider.get("external_token") else fastchannels.rewind_seconds(state, provider, entry, system)
         if seconds:
             drm["rewind_seconds"] = seconds
         if system == "fairplay" and seconds != 0 and fastchannels.rewind_mark(provider, entry) in state["rewind"]:
@@ -627,7 +646,15 @@ def capabilities(cfg, catalogs=None):
 
 def _has_drm(cfg, ch, lookup):
     """Whether one of the channel's streams, its ref's DRM fields merged in, is complete."""
-    return any(_complete_drm(_merge_ref(ref, lookup)) is not None for ref in _refs(cfg, ch)[0])
+    refs, providers = _refs(cfg, ch)
+    for ref in refs:
+        stream = _merge_ref(ref, lookup)
+        if providers[ref["provider"]].get("external_token"):
+            if stream.get("external"):
+                return True
+        elif _complete_drm(stream) is not None:
+            return True
+    return False
 
 
 def _game_drm(cfg, lookup):

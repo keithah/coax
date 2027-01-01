@@ -116,6 +116,8 @@ def reconcile(provider, cfg, gen=None, current=None):
     gen = fastchannels.resets(pid) if gen is None else gen
     wanted = desired(cfg, pid)
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
+    if provider.get("external_token"):
+        return sync  # the selected feed owns this catalog, no admin writes or preview probes
     errors = []
     new_owned = None
     capture_cursor = None   # loaded from the saved state below; saved back only when loaded/advanced

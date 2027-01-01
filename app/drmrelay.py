@@ -91,6 +91,8 @@ def addresses(provider, entry, system):
     A source with both systems has its Widevine stream, license included, under "widevine". Without that the one stored
     address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
     from app.providers import fastchannels
+    if provider.get("external_token"):
+        return entry.get("tune")
     if entry.get("widevine"):
         entry = entry["widevine"] if system == "widevine" else {k: v for k, v in entry.items() if k != "widevine"}
     found = pvr.relay_drm(provider, entry)
@@ -508,21 +510,23 @@ class Relay:
         self._clocks = {}         # a source's clock address -> (when asked, source time minus monotonic time or None, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
-        self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
+        self._sources = {}        # (user, device id or address, channel, system) -> (until, stream, in-memory tune)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
     def source(self, play, sources, starts):
-        """Which of the streams in `sources` a play gets: the first when it starts, then always the same. None when that
-        one is gone: the app starts again."""
+        """Return the pinned stream and its tune slot. A missing stream requires a restart."""
         now = time.monotonic()
         with self._lock:
             self._sources = {k: v for k, v in self._sources.items() if v[0] > now}
             kept = None if starts else self._sources.get(play)
             source = kept[1] if kept else next(iter(sources), None)
             if source not in sources:
-                return None
-            self._sources[play] = (now + SOURCE_FOR, source)
-            return source
+                return None, None
+            # A new manifest replaces this slot. An overlapping earlier resolution
+            # writes only its own slot, never the current play's addresses.
+            slot = kept[2] if kept else {}
+            self._sources[play] = (now + SOURCE_FOR, source, slot)
+            return source, slot
 
     def is_news(self, line):
         """Whether the log has not had this line in the last minute: a player asks again every few seconds."""
@@ -542,6 +546,8 @@ class Relay:
         if at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
+                if found.get("kind") == "hls":
+                    raise RelayError("manifest: external HLS needs a redirect to a public playlist")
                 if not _stands_alone(provider, url, history):
                     raise RelayError("manifest: FastChannels answered HTTP 200")
                 return url
@@ -550,6 +556,8 @@ class Relay:
         return url
 
     def certificate(self, provider, entry, found):
+        if provider.get("external_token"):
+            return _ask("certificate", "GET", provider, found["certificate"])
         if not found["certificate"]:
             try:
                 return base64.b64decode(found["inline"])

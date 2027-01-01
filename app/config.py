@@ -727,6 +727,9 @@ def validate(cfg):
         _str(provider.get("name"), label + ": name")
         _require(provider["name"].strip() != "", label + ": name is required")
         _require(provider.get("type") in PROVIDER_TYPES, label + ": unknown provider type")
+        token = provider.get("external_token", "")
+        _require(isinstance(token, str) and (not token or (provider["type"] == "fastchannels"
+                 and re.fullmatch(r"[!-~]{1,4096}", token))), label + ": invalid external tuner token")
         _require(provider.get("format") in STREAM_FORMATS, label + ": format must be hls or ts")
         if provider["type"] in ("xtream", "fastchannels", "hdhomerun", "dvrhdhr"):
             _url(provider.get("server", ""), label + ": server", required=True)
@@ -945,6 +948,8 @@ def mask(cfg):
     empty)."""
     out = copy.deepcopy(cfg)
     for provider in out.get("providers") or []:
+        if provider.get("external_token"):
+            provider["external_token"] = MASK
         for line in provider.get("lines") or []:
             if line.get("password"):
                 line["password"] = MASK
@@ -1030,10 +1035,19 @@ def mail_moved(new, stored):
     return any(k in new and new[k] != stored.get(k) for k in ("host", "port", "user"))
 
 
+def restore_external_token(provider, stored):
+    if not stored or not stored.get("external_token") or stored.get("server") != provider.get("server"):
+        raise ConfigError("Enter the external tuner token again for this server")
+    provider["external_token"] = stored["external_token"]
+
+
 def unmask(new_cfg, old_cfg):
     """Replace MASK passwords in new_cfg with the stored value for the same provider and line (in place)."""
     old = _line_index(old_cfg)
     for provider in new_cfg.get("providers") or []:
+        if provider.get("external_token") == MASK:
+            restore_external_token(provider, next((p for p in old_cfg.get("providers") or []
+                                                   if p.get("id") == provider.get("id")), None))
         for line in provider.get("lines") or []:
             if line.get("password") == MASK:
                 previous = old.get((provider.get("id"), line.get("id")))

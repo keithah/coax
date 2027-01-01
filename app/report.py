@@ -69,6 +69,7 @@ def _words(cfg):
     for p in cfg.get("providers") or []:
         if p.get("type") not in NAMED:
             names.add(str(p.get("name") or ""))
+        found.add(str(p.get("external_token") or ""))
         lines = p.get("lines") or []
         for url in [p.get(k) for k in ("server", "m3u_url", "xmltv_url")] + [line.get("server") for line in lines]:
             url = str(url or "")

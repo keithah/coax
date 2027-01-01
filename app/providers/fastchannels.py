@@ -218,6 +218,116 @@ def _get_json(provider, path, label, params=None, deadline=None):
         raise ProviderError("%s did not answer JSON; is the address a FastChannels server?" % label)
 
 
+EXTERNAL_API = "/api/external-player/v1/"
+PLAYBACK_ERRORS = {400: ("bad_request",), 404: ("not_available",), 409: ("drm_not_available",),
+                   410: ("retired",), 502: ("sign_in_needed", "not_in_plan", "provider_error")}
+
+
+class PlaybackError(ProviderError):
+    def __init__(self, status=502, code="provider_error"):
+        super().__init__("FastChannels external tuner: %s (HTTP %d)" % (code, status))
+        self.status, self.code = status, code
+
+
+def _external(provider, endpoint, body=None):
+    """Bearer auth only on these fixed endpoints, never on a redirect or a player URL."""
+    label = "FastChannels external tuner"
+    end = time.monotonic() + (20 if body else 120)
+    try:
+        with send("POST" if body else "GET", base(provider) + EXTERNAL_API + endpoint, provider,
+                  headers={"Authorization": "Bearer " + provider["external_token"]}, json_body=body,
+                  follow=False, stream=True, deadline=end, label=label) as resp:
+            status = resp.status_code
+            if status in (401, 503):
+                raise PlaybackError(status, "invalid_token" if status == 401 else "api_disabled")
+            data = read_json(resp, end, label, 65536 if body else 64 << 20)
+    except PlaybackError:
+        raise
+    except (ProviderError, OSError, ValueError, urllib3.exceptions.HTTPError):
+        raise PlaybackError() from None
+    if not isinstance(data, dict):
+        raise PlaybackError()
+    if status != 200:
+        code = data.get("code")
+        if code in PLAYBACK_ERRORS.get(status, ()):
+            raise PlaybackError(status, code)
+        raise PlaybackError()
+    if data.get("version") != 1:
+        raise PlaybackError()
+    return data
+
+
+def external_catalog(provider):
+    features = _external(provider, "capabilities").get("capabilities")
+    if not isinstance(features, list) or "playback" not in features:
+        raise ProviderError("FastChannels does not advertise external tuner playback")
+    rows = _external(provider, "channels").get("channels")
+    if not isinstance(rows, list):
+        raise PlaybackError()
+    groups, streams = [], []
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get("drm"), list)
+                or any(row.get(key) is not None and not isinstance(row[key], str)
+                       for key in ("group", "name", "tvg_id", "logo_url"))):
+            raise PlaybackError()
+        systems = [s for s in ("fairplay", "widevine") if s in row["drm"]]
+        if not systems:
+            continue
+        source, cid = row.get("source"), row.get("channel_id")
+        if not all(isinstance(x, str) and x for x in (source, cid)):
+            raise PlaybackError()
+        group = row.get("group") or source
+        if group not in groups:
+            groups.append(group)
+        streams.append({"stream_id": "external:%s:%s" % (quote(source, safe=""), quote(cid, safe="")),
+                        "name": row.get("name") or cid, "group": group, "num": str(row.get("number") or ""),
+                        "logo": _abs_url(base(provider), row.get("logo_url")), "tvg_id": row.get("tvg_id") or "",
+                        "station_id": str(row.get("gracenote_id") or ""), "url": "", "fc_state": "",
+                        "external": {"source": source, "channel_id": cid, "systems": systems}})
+    return {"groups": groups, "streams": streams}
+
+
+def content_template(rule):
+    if rule == "after_scheme":
+        return "{SKD-ID}"
+    if rule == "key_uri":
+        return "{SKD}"
+    if isinstance(rule, str) and re.fullmatch(r"query:[A-Za-z0-9_.~-]+", rule):
+        return "{SKD-PARAM:%s}" % rule[6:]
+    raise PlaybackError()
+
+
+def playback(provider, entry, system):
+    """Only validated player addresses and client metadata live for the duration of the tune."""
+    from app import drmrelay
+    data = _external(provider, "playback", {"source": entry["source"], "channel_id": entry["channel_id"],
+                                            "drm": system})
+    drm, kind = data.get("drm"), data.get("stream_type")
+    if not isinstance(drm, dict) or drm.get("type") != system or kind not in ("hls", "dash"):
+        raise PlaybackError()
+
+    def address(value, manifest=False):
+        if not isinstance(value, str) or not value or not value.isascii() or any(ord(c) <= 32 for c in value):
+            raise PlaybackError()
+        try:
+            parts = urlsplit(value)
+            if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or "\\" in value:
+                raise PlaybackError()
+            if drmrelay.at_fastchannels(provider, value) or (manifest and drmrelay.public(value)):
+                return value
+        except ValueError:
+            pass
+        raise PlaybackError()
+
+    result = {"manifest": address(data.get("stream_url"), True), "kind": kind,
+              "license": address(drm.get("license_url")), "headers": {}}
+    if system == "fairplay":
+        if kind != "hls":
+            raise PlaybackError()
+        result.update(certificate=address(drm.get("certificate_url")), content_id=content_template(drm.get("content_id")))
+    return result
+
+
 def list_channels(provider):
     """Every channel FC knows, all pages. A channel coax found DRM-protected (mark_drm) and FC has not flagged reads as
     FC's own DRM flag, so the catalog and the syncer treat it as DRM."""
@@ -800,6 +910,8 @@ def failure_reason(provider, fc_id):
     request, no retries. FC's log knows a channel by its source's name and its id there, which the guide id of a
     resolved channel is made of ("<source>.<id>", and no source name holds a dot). A bridged channel is never
     asked for: FC's log has no request of coax's for it."""
+    if provider.get("external_token"):
+        return ""
     fc_id = str(fc_id)
     if fc_id in bridged(provider):
         return ""
@@ -942,6 +1054,10 @@ def fetch_catalog(provider, save=True, pending=None):
     """{"groups", "streams"}, "source_errors" (see source_names) when FC has any, and with bridge playlists "bridged"
     (total routed) and "bridge_error" (per-tuner errors).
     save=False (a Test) leaves the state as it is."""
+    if provider.get("external_token"):
+        if pending is not None:
+            pending.update(bridged={}, bridge_lines={}, bridge_spare={})
+        return external_catalog(provider)
     channels = list_channels(provider)
     try:
         names, source_errors = source_names(provider)
@@ -1364,6 +1480,8 @@ def _widevine_beside(provider, path):
 def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
+    if provider.get("external_token"):
+        raise ProviderError("External tuner streams need a DRM player")
     fc_id = str(fc_id)
     try:
         _path = "/api/channels/%s/preview" % quote(fc_id, safe="")
@@ -1512,6 +1630,8 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
 def stream_url(provider, stream_id, line=None):
     """The playable address of one channel on one line; resolves it first when coax has not yet (briefly, see
     TUNE_DEADLINE). A bridged channel plays only on its assigned tuner (line_serves)."""
+    if provider.get("external_token"):
+        raise ProviderError("External tuner streams need a DRM player")
     routes = bridged(provider)
     if line is not None and not _serves(routes, line, str(stream_id)):
         raise ProviderError("FastChannels channel %s does not play on line %s" % (stream_id, line.get("id")))

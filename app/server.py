@@ -1040,6 +1040,7 @@ ADMIN_SETTINGS = {"channels_dvr": ("url",), "server": ("base_url", "port"),
 
 def hide_logins(provider):
     """A provider (in place) as an account below admin sees it: no login, and of each address only the host."""
+    provider.pop("external_token", None)
     for line in provider.get("lines") or []:
         for key in LINE_LOGIN:
             line.pop(key, None)
@@ -3527,12 +3528,25 @@ class Handler(BaseHTTPRequestHandler):
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
                 raise ApiError(409, recorder.SOURCE_FULL)
-        source = self.app.drm.source(play, [row[1] for row in sources], starts)
+        source, slot = self.app.drm.source(play, [row[1] for row in sources], starts)
         if source is None:
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
         self._drm_stream = source   # what _drm_play counts
         provider, entry = next(row[3:] for row in sources if row[1] == source)
+        if provider.get("external_token"):
+            fc = lazy("app.providers.fastchannels")
+            generation = (fc.base(provider), fc.resets(provider["id"]))
+            if starts:
+                with self._drm_starting():
+                    try:
+                        answer = fc.playback(provider, entry, system)
+                    except fc.PlaybackError as exc:
+                        raise ApiError(exc.status, str(exc), {"code": exc.code}) from None
+                    slot.update(generation=generation, answer=answer)
+            if slot.get("generation") != generation:
+                raise ApiError(409, "Start the manifest again for this tune")
+            entry = dict(entry, tune=slot["answer"])
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
     def _drm_addresses(self, name, provider, entry, system, step):
@@ -3613,6 +3627,8 @@ class Handler(BaseHTTPRequestHandler):
             log.info("[%s] %s %s ready for %s", self._log_name(name), system, step, self._log_viewer())
 
     def _remember_rewind(self, provider, entry, system, states, kept, early=False):
+        if provider.get("external_token"):
+            return
         seconds = kept[0] if kept else None
         if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
             fc = lazy("app.providers.fastchannels")
@@ -3650,8 +3666,18 @@ class Handler(BaseHTTPRequestHandler):
             token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
             url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
         if "as" in self.query:   # for a client that cannot read where a redirect leads
-            return {"location": url}
-        self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+            return self._manifest_location(url, found)
+        self._manifest_redirect(url, found)
+
+    @staticmethod
+    def _manifest_location(url, found):
+        return dict(location=url, **{key: found[key] for key in ("kind", "content_id") if key in found})
+
+    def _manifest_redirect(self, url, found):
+        headers = {"Location": url, "Cache-Control": "no-store"}
+        if found.get("content_id"):
+            headers["X-Coax-Content-ID"] = found["content_id"]
+        self._send_bytes(302, b"", "text/plain", headers)
 
     def _ads_in(self, uid, provider, url, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
@@ -3696,8 +3722,8 @@ class Handler(BaseHTTPRequestHandler):
             url = drmrelay.at_fastchannels(provider, found["manifest"])
         url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
         if "as" in self.query:
-            return {"location": url}
-        self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+            return self._manifest_location(url, found)
+        self._manifest_redirect(url, found)
 
     def _drm_playlist(self, uid, system, provider, url, way, ending="m3u8"):
         """coax's own address of the playlist or DASH manifest at url, of the channel's way "warp" or "live"."""
@@ -3827,6 +3853,11 @@ class Handler(BaseHTTPRequestHandler):
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
+        if provider.get("external_token") and system == "fairplay":
+            uri = self.headers.get("X-FC-Key-URI", "")
+            if not re.fullmatch(r"skd://[!-~]{1,8192}", uri, re.I):
+                raise bad_request("Send the full skd:// URI in X-FC-Key-URI")
+            found = dict(found, headers={"X-FC-Key-URI": uri})
         with self._drm_step(name, system, "license"):
             try:
                 return self.app.drm.license(provider, found, key_request)
@@ -3925,7 +3956,7 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
         channel, name = found
-        rows = pvr.drm_sources(cfg, channel)
+        rows = [row for row in pvr.drm_sources(cfg, channel) if not row[3].get("external_token")]
         if not rows or rows[0][0]:   # the main stream only, or the next the relay plays while its source is full
             raise ApiError(409, recorder.NO_COPY)
         program = self._program_on_now(cfg, uid, now)
@@ -5503,6 +5534,18 @@ class Handler(BaseHTTPRequestHandler):
         for line in provider.get("lines") or []:
             if isinstance(line, dict) and isinstance(line.get("server"), str):
                 line["server"] = fix_url(line["server"])
+        if provider.get("type") != "fastchannels":
+            provider.pop("external_token", None)
+        elif self.is_admin and ("external_token" in body or provider.get("external_token")):
+            token = body.get("external_token", configmod.MASK)
+            if not isinstance(token, str) or (token and not re.fullmatch(r"[!-~]{1,4096}", token)):
+                raise bad_request("invalid external tuner token")
+            if token == configmod.MASK:
+                configmod.restore_external_token(provider, existing)
+            elif token:
+                provider["external_token"] = token
+            else:
+                provider.pop("external_token", None)
         if provider.get("type") in ("m3u", "fastchannels", "hdhomerun", "dvrhdhr") and not provider.get("lines"):
             provider["lines"] = [dict(configmod.default_line(), name="Default", max_streams=0)]
         if provider.get("type") == "fastchannels":
@@ -5626,7 +5669,9 @@ class Handler(BaseHTTPRequestHandler):
             if provider.get("type") == "fastchannels":
                 from app.providers import fastchannels
                 changed = fastchannels.bridge_settings(before) != fastchannels.bridge_settings(provider)
-                moved = before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider)
+                moved = before.get("type") == "fastchannels" and (
+                    fastchannels.base(before) != fastchannels.base(provider)
+                    or before.get("external_token") != provider.get("external_token"))
                 if moved:
                     # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
                     # or resolved there means nothing here; keeping it could turn off a channel the user turned on.

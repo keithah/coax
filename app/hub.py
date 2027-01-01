@@ -167,6 +167,8 @@ def _learn_secrets(cfg):
         return
     found = set()
     for provider in cfg.get("providers") or []:
+        if provider.get("external_token"):
+            found.add(provider["external_token"])
         for line in provider.get("lines") or []:
             for key in ("username", "password"):
                 value = str((line or {}).get(key) or "")
