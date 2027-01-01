@@ -150,7 +150,7 @@ def default_config():
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
         # remote_discovery: register a public HTTPS address for six-digit Away from home codes.
         # collect_captions: keep the captions coax's apps send, to build the search for ads on (app/captionlog.py).
-        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False, "remote_discovery": False},
+        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False, "remote_discovery": False, "remote_url": ""},
         # Settings > Access: the mail server (app/mail.py). password is masked like a line's; tested is the digest
         # of the settings the last passed test ran with.
         "mail": default_mail(),
@@ -609,6 +609,24 @@ def _zap_postal(lineup):
     return zap2it.clean_postal(lineup.get("country"), lineup.get("postal")) == lineup.get("postal")
 
 
+def remote_origin(value):
+    """Canonical HTTPS origin for the pairing directory, or empty if unsuitable."""
+    if not isinstance(value, str) or not value.isascii():
+        return ""
+    match = re.fullmatch(r"https://([a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59}))(?::([1-9][0-9]{0,4}))?/?",
+                         value.lower())
+    if not match:
+        return ""
+    host, port = match.groups()
+    if len(host) > 253 or host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
+        return ""
+    if any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in host.split(".")):
+        return ""
+    if port and int(port) > 65535:
+        return ""
+    return "https://" + host + (f":{port}" if port and port != "443" else "")
+
+
 def validate(cfg):
     """Raise ConfigError with a readable message when cfg is not usable."""
     _require(isinstance(cfg, dict), "config must be a JSON object")
@@ -669,6 +687,9 @@ def validate(cfg):
              "access.require_signin_at_home must be true or false")
     _require(isinstance(cfg["access"].get("home_device_admin"), bool), "access.home_device_admin must be true or false")
     _require(isinstance(cfg["access"].get("remote_discovery"), bool), "access.remote_discovery must be true or false")
+    address = cfg["access"].get("remote_url")
+    _require(address == "" or remote_origin(address),
+             "Enter a public HTTPS address such as https://tv.example.org without a path, or leave it blank for the tunnel.")
     _require(isinstance(cfg["access"].get("collect_captions"), bool), "access.collect_captions must be true or false")
     block = cfg.get("mail")
     _require(isinstance(block, dict), "mail must be an object")

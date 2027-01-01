@@ -94,7 +94,7 @@ async function start() {
       if (status?.remember) {
         $("rememberServer").href = status.remember;
         $("rememberServer").hidden = false;
-      } else if (status?.enabled && !status.active) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or COAX_REMOTE_URL, then reload this page.");
+      } else if (status?.enabled && !status.active) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or the public HTTPS address in Settings > Access, then reload this page.");
     }
     if (filled && !away) show("linkNote", "Link this TV only if its screen shows this code. It works for 10 minutes.");
     else form.elements.code.focus();

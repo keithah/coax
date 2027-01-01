@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
-from app import auth, discovery
+from app import auth, config, discovery
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD, ClientApiCase
 
@@ -343,20 +343,36 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
             status, answer = self.approve("123456", "Sam")
             self.assertEqual(status, 503)
-            self.assertIn("COAX_REMOTE_URL", answer["error"])
+            self.assertIn("the public HTTPS address in Settings > Access", answer["error"])
             self.linked()
             post.assert_not_called()
+
+    def test_remote_settings_are_admin_only(self):
+        url = "https://tv.example.org"
+        access = {"remote_discovery": True, "remote_url": url}
+        self.assertEqual(self.request("PUT", "/api/config", {"access": {"remote_discovery": "yes"}})[0], 400)
+        self.assertEqual(self.request("PUT", "/api/config", {"access": access})[0], 200)
+        cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Mia")))
+        with remote():
+            for method, body in (("GET", None), ("PUT", {"access": {"remote_discovery": False, "remote_url": ""}})):
+                status, result = self.request(method, "/api/config", body, headers={"Cookie": cookie})[:2]
+                self.assertEqual(status, 200)
+                self.assertNotIn(url, str(result))
+        for key, value in access.items():
+            self.assertEqual(self.store.get()["access"][key], value)
 
     def test_invalid_remote_address_is_never_sent_to_discovery(self):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         with mock.patch.object(self.app.discovery, "call") as call:
             for url in ("http://tv.example.org", "https://user:pass@tv.example.org", "https://tv.example.org/?t=secret",
-                        "https://tv.local", "https://tv.example.org/private", "https://tv.example.org:invalid"):
-                with mock.patch.dict(os.environ, COAX_REMOTE_URL=url):
-                    self.app.discovery.sync()
-            call.assert_not_called()
-            with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://TV.example.org:443/"):
+                        "https://tv.local", "https://127.0.0.1", "https://tv..example.org", "https://tv.example.org:65536", "https://tv.example.org/private", "https://tv.example.org:invalid"):
+                status, result = self.request("PUT", "/api/config", {"access": {"remote_url": url}})[:2]
+                self.assertEqual(status, 400)
+                self.assertNotIn(url, str(result))
                 self.app.discovery.sync()
+            call.assert_not_called()
+            self.store.update(lambda c: c["access"].update(remote_url="https://TV.example.org:443/"))
+            self.app.discovery.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
 
     def test_discovery_http_responses(self):
@@ -392,11 +408,10 @@ class LinkApiTests(ClientApiCase):
 
     def discovery(self):
         service = self.app.discovery
-        self.store.update(lambda c: c["access"].update(remote_discovery=True))
-        for patch in (mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"),
-                      mock.patch.object(service, "call")):
-            patch.start()
-            self.addCleanup(patch.stop)
+        self.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url="https://tv.example.org"))
+        patch = mock.patch.object(service, "call")
+        patch.start()
+        self.addCleanup(patch.stop)
         service.sync()
         service.call.reset_mock()
         service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
@@ -434,7 +449,7 @@ class LinkApiTests(ClientApiCase):
 
     def test_punycode_top_level_domain(self):
         url = "https://tv.example.xn--p1ai"
-        self.assertEqual(discovery.Discovery.fixed_address(url), url)
+        self.assertEqual(config.remote_origin(url), url)
 
     def test_lost_registration_refunds_the_attempt_and_requests_renewal(self):
         service = self.discovery()
@@ -518,12 +533,13 @@ class LinkApiTests(ClientApiCase):
         local = self.linked()
         for sync in (False, True):
             self.assertEqual(self.approve("123456", "Sam")[0], 200)
-            with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://other.example.org"):
-                if sync:
-                    service.sync()
-                    service.call.assert_called_with("/register", id=self.app.identity["id"], url=service.address())
-                else:
-                    self.assertEqual(self.poll(link)[1]["status"], "expired")
+            self.store.update(lambda c: c["access"].update(remote_url="https://other.example.org"))
+            if sync:
+                service.sync()
+                service.call.assert_called_with("/register", id=self.app.identity["id"], url=service.address())
+            else:
+                self.assertEqual(self.poll(link)[1]["status"], "expired")
+            self.store.update(lambda c: c["access"].update(remote_url="https://tv.example.org"))
             service.sync()
             self.assertEqual(self.poll(link)[1]["status"], "expired")
         self.assertIn("token", self.poll(local)[1])
@@ -545,7 +561,7 @@ class LinkApiTests(ClientApiCase):
         service = self.app.discovery
         secret = "a" * 64
         proof = hashlib.sha256(secret.encode()).hexdigest()
-        with mock.patch.dict(os.environ, COAX_REMOTE_URL=""), mock.patch.object(self.app, "tunnel") as tunnel, \
+        with mock.patch.object(self.app, "tunnel") as tunnel, \
                 mock.patch.object(service, "call") as call:
             tunnel.status.return_value = {"state": "connected", "url": "https://tv.example.org"}
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
@@ -561,9 +577,8 @@ class LinkApiTests(ClientApiCase):
         secret = "a" * 64
         proof = hashlib.sha256(secret.encode()).hexdigest()
         service = self.app.discovery
-        with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"), \
-                mock.patch.object(service, "call", return_value={"proof": proof}) as call:
-            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with mock.patch.object(service, "call", return_value={"proof": proof}) as call:
+            self.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url="https://tv.example.org"))
             service.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
             self.assertEqual(self.approve("123456", away=True)[0], 403)
@@ -586,8 +601,8 @@ class LinkApiTests(ClientApiCase):
 
     def test_signed_in_phone_and_home_browser_can_approve_away_codes(self):
         service = self.app.discovery
-        with mock.patch.dict(os.environ, COAX_REMOTE_URL="https://tv.example.org"), mock.patch.object(service, "call") as call:
-            self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with mock.patch.object(service, "call") as call:
+            self.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url="https://tv.example.org"))
             service.sync()
             phone = self.login("Sam")[1]["token"]
             self.assertEqual(self.approve("012 345", token=phone, role="manager")[0], 403)

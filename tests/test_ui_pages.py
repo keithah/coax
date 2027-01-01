@@ -161,7 +161,7 @@ setTimeout(async () => {
                           els.linkRole.value = "viewer"; els.linkRole.on.change();
                           more.push([els.linkBtn.disabled, els.linkPinField.hidden, els.linkNote.textContent]);
                         }""")
-        self.assertIn("COAX_REMOTE_URL", got["more"][0])
+        self.assertIn("the public HTTPS address in Settings > Access", got["more"][0])
         self.assertTrue(got["more"][1])
         self.assertEqual(got["more"][2:], [[True, True, "Open the remote address and sign in to approve this TV."],
                                       [False, False, ""]])
@@ -1929,7 +1929,9 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
 const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
      [saved(true), { signin_home: false }, saved(false)],
-     [{}, { discovery: true }, { access: { remote_discovery: true } }]]) {
+     [{}, { discovery: true }, { access: { remote_discovery: true } }],
+     [{}, { remote_url: " https://tv.example.org " }, { access: { remote_url: "https://tv.example.org" } }],
+     [{access: {remote_url: "https://tv.example.org"}}, {remote_url: ""}, {}]]) {
   let cfg = shown;
   const d = Object.assign(accessOf(cfg), click);
   for (let i = 0; i < 2; i++) {
@@ -1938,12 +1940,14 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
     cfg = answer;
     %s
   }
-  out.push(Object.values(boxes).map((b) => b.checked));
+  out.push(Object.values(boxes).filter(b => "checked" in b).map((b) => b.checked));
 }
 console.log(JSON.stringify(out));""" % (before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
         self.assertEqual(got, [{}, {}, [True, False, False], on, {}, [True, False, False], off, {}, [False, False, True],
-                               {"remote_discovery": True}, {}, [False, True, False]])
+                               {"remote_discovery": True}, {}, [False, True, False],
+                               {"remote_url": "https://tv.example.org"}, {}, [False, False, False],
+                               {"remote_url": ""}, {}, [False, False, False]])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")

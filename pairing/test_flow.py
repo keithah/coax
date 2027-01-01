@@ -1,6 +1,5 @@
 """Run from the repository root with the local Worker on port 18743."""
 import hashlib
-import os
 import secrets
 import unittest
 from unittest.mock import patch
@@ -35,8 +34,8 @@ class Pairing(unittest.TestCase):
         ticket = pair["ticket"]
         self.assertEqual(worker("/poll", ticket=ticket).json(), {})
         service = case.app.discovery
-        with patch.dict(os.environ, COAX_REMOTE_URL=url), patch.object(discovery.requests, "post", local):
-            case.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with patch.object(discovery.requests, "post", local):
+            case.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url=url))
             service.sync()
             self.assertEqual(case.request("GET", "/api/discovery")[1]["remember"], "")
             session = case.app.sessions.create(case.app.users.id_of("Keith"))

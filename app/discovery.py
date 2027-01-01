@@ -4,16 +4,16 @@ never the server key, account password, TV secret or resulting device token.
 import hashlib
 import hmac
 import logging
-import os
 import re
 import threading
 import time
-from urllib.parse import urlsplit
 
 import requests
 
+from app.config import remote_origin
+
 log = logging.getLogger("coax.discovery")
-SERVICE = os.environ.get("COAX_PAIR_SERVICE", "https://pair.streams.media").rstrip("/")
+SERVICE = "https://pair.streams.media"
 
 
 class Unavailable(Exception):
@@ -34,36 +34,15 @@ class Discovery:
         self.remove_until = 0
         self.wake = threading.Event()
         self.stopped = False
-        self.invalid_address = False
 
     def address(self):
-        if not self.app.store.get()["access"].get("remote_discovery") or self.app.users.none_made():
+        access = self.app.store.get()["access"]
+        if not access["remote_discovery"] or self.app.users.none_made():
             return ""
-        fixed = os.getenv("COAX_REMOTE_URL", "").rstrip("/")
-        if fixed:
-            url = self.fixed_address(fixed)
-            if not url and not self.invalid_address:
-                log.warning("Remote discovery needs a public HTTPS origin in COAX_REMOTE_URL.")
-            self.invalid_address = not url
-            return url
+        if access["remote_url"]:
+            return remote_origin(access["remote_url"])
         state = self.app.tunnel.status() if self.app.tunnel else {}
-        return state.get("url", "") if state.get("state") == "connected" else ""
-
-    @staticmethod
-    def fixed_address(fixed):
-        # Reject credentials, paths and query strings before any registration leaves coax.
-        try:
-            parts = urlsplit(fixed)
-            host, port = parts.hostname, parts.port
-        except ValueError:
-            return ""
-        if not host or not re.fullmatch(r"[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59})", host):
-            return ""
-        if host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
-            return ""
-        if fixed.lower() != "https://" + host + (f":{port}" if port else ""):
-            return ""
-        return "https://" + host + (f":{port}" if port and port != 443 else "")
+        return remote_origin(state.get("url")) if state.get("state") == "connected" else ""
 
     def call(self, path, **body):
         if not SERVICE.startswith("https://"):

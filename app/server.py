@@ -3983,7 +3983,7 @@ class Handler(BaseHTTPRequestHandler):
                     fails.refund(address)
                     if not self.app.store.get()["access"]["remote_discovery"]:
                         raise ApiError(503, "Remote discovery is off. Ask an admin to enable it in Settings > Access or connect manually.")
-                    raise ApiError(503, "Remote discovery is waiting for registration. Check the tunnel or COAX_REMOTE_URL and try the same code again.")
+                    raise ApiError(503, "Remote discovery is waiting for registration. Check the tunnel or the public HTTPS address in Settings > Access and try the same code again.")
                 proof = service.claim(code)
                 if service.active_url() != approved_url:
                     raise lazy("app.discovery").Unavailable("remote address changed")
@@ -4984,6 +4984,7 @@ class Handler(BaseHTTPRequestHandler):
             for lineup in cfg["lineups"]:
                 rename_groups(lineup, label)
             cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
+            cfg["access"].pop("remote_url", None)
             cfg.pop("mail", None)   # only an admin's
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
