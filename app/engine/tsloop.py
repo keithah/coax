@@ -833,6 +833,7 @@ def beat():
     n = 0
     h0 = dict(hc)
     while run:
+        INPUT.report_reserve()
         save()
         time.sleep(1)
         n += 1
@@ -1356,6 +1357,7 @@ def writer():
                     RQ.append((now, qs))
                 if it is None:
                     Qs[0] = 0.0
+            INPUT.reserve(now, qs if it is not None else 0.0, lead)
             if now - dt >= 1:
                 dt = now
                 dh.append((now, qs + max(lead, 0.0)))

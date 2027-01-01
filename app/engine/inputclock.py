@@ -6,6 +6,9 @@ class InputClock:
         self.log = log
         self.revision = self.forwarded = 0
         self.primed = False
+        self.playing = None
+        self.filled = False
+        self.low = None
         self.previous = None
         self.sequence = 0
 
@@ -28,6 +31,29 @@ class InputClock:
         if revision == self.revision and revision != self.forwarded:
             self.forwarded = revision
             self.log("@output %d" % revision)
+        if revision == self.revision:
+            self.playing = revision
+
+    def reserve(self, now, queued, lead):
+        """Writer only. Keep the low point even if input resumes before beat()."""
+        revision = self.revision
+        if self.playing != revision:
+            return
+        seconds = max(0, queued) + max(0, lead)
+        # A short queue can have most of its initial fill in client lead.
+        if not self.filled:
+            if not self.primed and seconds < 2:
+                return
+            self.filled = True
+        low = self.low
+        if low is None or low[0] != revision or seconds < low[2]:
+            self.low = (revision, now, seconds)
+
+    def report_reserve(self):
+        """Only the one-second heartbeat writes samples to stderr."""
+        low, self.low = self.low, None
+        if low is not None and low[0] == self.revision:
+            self.log("@reserve %d %.6f %.3f" % low)
 
     def pause(self):
         # Backpressure intentionally stops the fetcher.

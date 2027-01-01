@@ -1336,6 +1336,7 @@ def save():
 
 def beat():
     while run:
+        INPUT.report_reserve()
         save()
         time.sleep(1)
 bt = threading.Thread(target=beat, daemon=True)
@@ -2077,6 +2078,8 @@ def writer():
                     Qs[0] = 0.0
             # A short depletion and refill can both fall between stat() polls.
             if ns:
+                if not SEGSTORE:
+                    INPUT.reserve(now, qs if it is not None else 0.0, lead)
                 reserve.observe(qs if it is not None else 0.0, lead, dep or 3 * tgt)
             if it is None:
                 time.sleep(0.05)

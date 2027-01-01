@@ -249,6 +249,67 @@ class EngineFilesTest(unittest.TestCase):
 
 
 class InputClockTest(unittest.TestCase):
+    def test_reserve_needs_output_and_initial_fill_and_follows_handoff(self):
+        records = []
+        clock = InputClock(records.append)
+        first = types.SimpleNamespace(source_revision=0)
+        clock.reserve(1, 10, 0)
+        clock.sent(first)
+        clock.reserve(2, 0, 0)
+        clock.report_reserve()
+        self.assertEqual(records, [])
+        clock.reserve(3, 0.1, 2.5)
+        clock.report_reserve()
+        clock.reserve(4, 0, 0)
+        clock.switch()
+        clock.report_reserve()
+        clock.sent(first)
+        clock.reserve(5, 0, 0)
+        clock.report_reserve()
+        clock.sent(types.SimpleNamespace(source_revision=1))
+        clock.reserve(6, 1, -1)
+        clock.report_reserve()
+        self.assertEqual(records, ["@reserve 0 3.000000 2.600", "@handoff 1",
+                                   "@output 1", "@reserve 1 6.000000 1.000"])
+
+    def test_writer_low_water_reported_only_by_heartbeat(self):
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                records = []
+                clock = InputClock(records.append)
+                clock.sent(types.SimpleNamespace(source_revision=0))
+                ns = dict(INPUT=clock, ns=1, SEGSTORE=False, reserve=mock.Mock(), dep=10,
+                          hc={}, save=mock.Mock(), run=True)
+                ns["time"] = types.SimpleNamespace(sleep=lambda _: ns.update(run=False))
+                beat = extract(name, {"beat"}, ns)["beat"]
+                tree = ast.parse(engine_source(name))
+                writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "writer")
+                loop = next(n for n in writer.body if isinstance(n, ast.While))
+                branch = next(n for n in loop.body[0].body if "INPUT.reserve(" in ast.unparse(n))
+                observe = compile(ast.Module(body=[branch], type_ignores=[]), name, "exec")
+
+                def sample(now, queued, lead):
+                    ns.update(now=now, qs=queued, it=True if queued else None, lead=lead)
+                    exec(observe, ns)
+
+                sample(10, 8, 2)
+                sample(10.25, 7, 2.25)
+                sample(10.5, 12, 2)
+                self.assertEqual(records, [])
+                beat()
+                self.assertEqual(records, ["@reserve 0 10.250000 9.250"])
+                ns["run"] = True
+                sample(18, 0, 0.4)
+                sample(18.4, 0, 0)
+                sample(18.6, 12, 0)
+                beat()
+                self.assertEqual(records[1:], ["@reserve 0 18.400000 0.000"])
+                if name == "hlsloop":
+                    ns.update(SEGSTORE=True, run=True)
+                    sample(20, 8, 2)
+                    beat()
+                    self.assertEqual(len(records), 2)
+
     def test_input_clock_at_queue_cap_and_video_acceptance(self):
         # Run the fetch loop branches in a one-iteration loop so skipped
         # segments and a disconnect during backpressure can use continue.
