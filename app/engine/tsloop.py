@@ -735,7 +735,7 @@ oprim = None
 
 def manual_depth(state, edge_time):
     # TS state reports only queued video, excluding the player's lead.
-    queued = max(0.0, state.get("res", 0.0))
+    queued = max(0.0, state.get("unsent", state.get("res", 0.0)))
     age = state.get("input_age", state.get("gage"))
     # Measure to the replacement edge observation, including restart time.
     # A missing input clock (e.g. backpressure) gives no evidence of a stall.
@@ -749,13 +749,18 @@ def replay_start(state, now, wall):
     # switch. The retry timer (got) still starts fresh for each feed.
     if state is None:
         return now
-    return now - manual_depth(dict(state, res=0), wall)
+    return now - manual_depth(dict(state, unsent=0), wall)
 
-def replay_fields(start, now, primary, previous):
+def replay_fields(start, now, primary, previous, pending=None):
     # A dead intermediate feed has no primary PID of its own. Keep the
     # last output PID so the next engine can still reconstruct qend.
-    return {"input_age": None if start is None else now - start,
-            "oprim": primary if primary is not None else previous}
+    fields = {"input_age": None if start is None else now - start,
+              "oprim": primary if primary is not None else previous}
+    # A replacement that never delivered has an empty reserve. Carry the
+    # original queue separately until the first advance on any feed.
+    if pending is not None:
+        fields["unsent"] = pending.get("unsent", pending.get("res", 0.0))
+    return fields
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -827,7 +832,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({**replay_fields(replay, mono(), prim, oprim), "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
+                json.dump({**replay_fields(replay, mono(), prim, oprim, switch_state), "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1546,7 +1551,7 @@ def conn(r):
     lmin = None
 
     def emit(pk):
-        global replay, last, qend, got, prim, stalled, ph, gap, dlv, lv
+        global replay, switch_state, last, qend, got, prim, stalled, ph, gap, dlv, lv
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0
@@ -1665,6 +1670,7 @@ def conn(r):
         if adv > 0:
             got = mono()
             replay = got
+            switch_state = None
             INPUT.accepted(got, STALL, Qs[0])
             lv = got
             media += adv

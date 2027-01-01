@@ -25,5 +25,23 @@ class SwitchAge(unittest.TestCase):
         self.assertEqual(paused["oprim"], 257)
         self.assertEqual(self.depth(paused, 115), 12)
         start = self.start(paused, 40, 115)
-        dead = dict(self.fields(start, 48, None, 257), t=123, res=0)
-        self.assertEqual(self.depth(dead, 124), 9)
+        dead = dict(self.fields(start, 48, None, 257, paused), t=123, res=0)
+        self.assertEqual(self.depth(dead, 124), 21)
+
+    def test_dead_replacements_keep_queue_outside_age_cap_until_input(self):
+        state = dict(input_age=5, t=100, res=12, prim=256)
+        for wall in (102, 112):
+            start = self.start(state, 20, wall)
+            state = dict(self.fields(start, 28, None, 256, state), t=wall + 8, res=0)
+            self.assertEqual(state["unsent"], 12)
+            self.assertEqual(state["input_age"], wall + 8 - 100 + 5)
+            self.assertEqual(self.depth(state, 200), 72)
+        self.assertEqual(self.depth(state, 121), 38)
+
+        # After input advances, a pause removes the clock but the new
+        # queue is still the only unsent video on the next switch.
+        paused = dict(self.fields(None, 35, 257, 256, None), t=127, res=4)
+        self.assertEqual(self.depth(paused, 140), 4)
+        start = self.start(paused, 50, 140)
+        dead = dict(self.fields(start, 52, None, 257, paused), t=142, res=0)
+        self.assertEqual(self.depth(dead, 143), 7)
