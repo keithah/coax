@@ -993,12 +993,13 @@ class Devices:
 
 
 class Links:
-    """TVs waiting to be linked, in memory only: a restart drops them. The TV shows the user code and keeps the device
-    code, which is what collects the token once somebody signed in has typed the user code."""
+    """A restart drops all waiting TVs. Local links start with the TV's address and displayed code.
+    Approval adds the user, cap and linked_by. Remote links already have an approving user, no
+    address and code=None. Poll checks their registered URL and waits until they are ready."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.items = {}   # {device code: link}; an approved link has a "user", a "cap" and a "linked_by"
+        self.items = {}   # Local links by device code, remote links by "remote:" + proof.
 
     def _live(self):
         now = time.monotonic()

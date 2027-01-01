@@ -398,6 +398,28 @@ class App:
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
 
+    def approve_remote(self, code, url, user, cap, linked_by, still, pin, top, profile):
+        """Keep the approval bound to the same address through both calls to the pairing service."""
+        service = self.discovery
+        proof = service.claim(code)
+        if service.active_url() != url:
+            raise lazy("app.discovery").Unavailable("remote address changed")
+        if not proof:
+            return None
+        pending = self.links.remote(proof, url, user, cap, linked_by, still, pin, top, profile)
+        if not pending:
+            return None
+        device = None
+        try:
+            service.call("/ready", code=code, proof=proof)
+            if service.active_url() != url:
+                raise lazy("app.discovery").Unavailable("remote address changed")
+            device = self.links.finish_remote(proof, pending, still)
+            return device
+        finally:
+            if not device:
+                self.links.cancel_remote(proof, pending)
+
     def _lineup_grants(self, old, new):
         """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
         again and a new lineup must not be theirs."""
@@ -3976,35 +3998,21 @@ class Handler(BaseHTTPRequestHandler):
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
         if away:
-            service = self.app.discovery
+            discovery = lazy("app.discovery")
             try:
-                approved_url = service.active_url()
+                approved_url = self.app.discovery.active_url()
                 if not approved_url:
                     fails.refund(address)
                     if not self.app.store.get()["access"]["remote_discovery"]:
                         raise ApiError(503, "Remote discovery is off. Ask an admin to enable it in Settings > Access or connect manually.")
                     raise ApiError(503, "Remote discovery is waiting for registration. Check the tunnel or the public HTTPS address in Settings > Access and try the same code again.")
-                proof = service.claim(code)
-                if service.active_url() != approved_url:
-                    raise lazy("app.discovery").Unavailable("remote address changed")
-                links = self.app.links
-                pending = proof and links.remote(proof, approved_url, user, cap, linked_by, still, pin, pin and role, profile)
-                device = None
-                if pending:
-                    try:
-                        service.call("/ready", code=code, proof=proof)
-                        if service.active_url() != approved_url:
-                            raise lazy("app.discovery").Unavailable("remote address changed")
-                        device = links.finish_remote(proof, pending, still)
-                    finally:
-                        if not device:
-                            links.cancel_remote(proof, pending)
-            except lazy("app.discovery").Unavailable as exc:
+                device = self.app.approve_remote(code, approved_url, user, cap, linked_by, still, pin, pin and role, profile)
+            except discovery.Unavailable as exc:
                 log.warning("Remote TV approval unavailable (%s).", exc)
                 fails.refund(address)
-                if isinstance(exc, lazy("app.discovery").ClaimLimited):
+                if isinstance(exc, discovery.ClaimLimited):
                     raise ApiError(429, "Too many remote pairing attempts. Wait a minute and try the same code again.") from None
-                if isinstance(exc, lazy("app.discovery").LostRegistration):
+                if isinstance(exc, discovery.LostRegistration):
                     raise ApiError(503, "Renewing remote discovery. Try the same code again in a few seconds.") from None
                 raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None
         else:
