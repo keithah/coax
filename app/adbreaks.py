@@ -505,13 +505,22 @@ class Ads:
         self._sources = {}      # drmrelay.Relay.viewer() -> what its player was sent to, below
         self._plays = {}        # (viewer, the app's id of the play) -> [last asked, Talk]
 
-    def sent(self, viewer, uid, provider, url, proxies=None, play=None):
+    def sent(self, viewer, uid, provider, url, proxies=None, play=None, *, refresh=False):
         """The viewer's player was sent to this manifest (bytes: DASH, which coax passes on). A device plays one channel at
         a time."""
         now = time.monotonic()
         with self._lock:
-            self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
-            previous = self._sources.pop(viewer, None)
+            if refresh:
+                # A redirected MPD belongs only to the play that requested it.
+                previous = self._sources.get(viewer)
+                if not previous or previous["uid"] != uid or previous["play"] is not play:
+                    return
+                if previous.get("url") == url:
+                    previous["at"] = now
+                    return
+            else:
+                self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
+                previous = self._sources.pop(viewer, None)
             # A refreshed manifest may have slid past the only cue we saw. Carry
             # that evidence, never the previous manifest's spans or clock.
             marked = bool(previous and previous["uid"] == uid and previous["marked"])
@@ -583,6 +592,9 @@ class Ads:
         asked = time.monotonic()
         # A redirected MPD can acquire cues after the first read. Relayed MPDs use dash_update.
         spans = self._announced(source) if "url" in source and not (source.get("dash") and source["marked"]) else []
+        with self._lock:
+            if self._sources.get(viewer) is not source:  # the address changed during the read
+                return False, None
         if source.get("failed"):
             return False, None
         if not source["marked"]:

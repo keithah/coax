@@ -347,6 +347,40 @@ class RelayTests(RelayCase):
             update.assert_not_called()
         self.assertEqual(relay.audience(3, play["source"]), {viewer})
 
+    def test_mpd_redirect_checks_each_new_address_and_keeps_cues(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        viewer, = self.app.ads._sources
+        play = self.app.drm.current(viewer)
+        marked = MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>')
+        for suffix, body, allowed in (("1", MPD, True), ("2", marked, False), ("3", MPD, False)):
+            target = DASH + suffix
+            self.fake.set("/play/src/9.mpd", (302, {"Location": target}, b""))
+            self.assertEqual(self.get(location)[0], 302)
+            self.assertIs(self.app.ads._sources[viewer]["play"], play)
+            with mock.patch.object(renditions, "read", return_value=(200, body, target, None)) as read:
+                self.assertEqual(self.app.ads.handoff(viewer, 3, None), (allowed, None))
+                self.assertEqual(read.call_args.args[1], target)
+
+    def test_delayed_mpd_redirect_cannot_replace_a_new_play_after_refresh(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        viewer, = self.app.ads._sources
+        refresh = self.app.drm.refresh
+
+        def delayed(*args):
+            self.assertTrue(refresh(*args))
+            self.self_served(MPD)
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+            return True
+
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        with mock.patch.object(self.app.drm, "refresh", delayed):
+            self.assertEqual(self.get(location)[0], 302)
+        source = self.app.ads._sources[viewer]
+        self.assertIs(source["play"], self.app.drm.current(viewer))
+        self.assertNotIn("url", source)
+
     def test_delayed_license_cannot_renew_a_replacement_mpd(self):
         self.self_served(MPD)
         self.drm("/3/widevine/manifest")

@@ -3503,8 +3503,11 @@ class Handler(BaseHTTPRequestHandler):
             if self._drm_noted is not None:
                 self._ads_in(uid, provider, body, warp_token or self._drm_noted, self._warp() if warp_token else None)
         elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token):
+            identity = play.get("warp_token") or play
             if isinstance(body, bytes):
-                self.app.ads.dash_update(viewer, int(uid), body, play.get("warp_token") or play)
+                self.app.ads.dash_update(viewer, int(uid), body, identity)
+            else:
+                self.app.ads.sent(viewer, int(uid), provider, body, play=identity, refresh=True)
 
     def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
