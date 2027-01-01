@@ -243,7 +243,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             self.assertEqual(rename.get_attribute("aria-disabled"), "true")
             clients[0]["hostname"] = "Saved"
             pending[0].fulfill(json={})
-            page.locator('[data-dvrclient="a"]').get_by_text("Saved", exact=True).wait_for()
+            page.locator('[data-dvrstats="a"]:text-is("Saved")').wait_for()
             self.assertEqual(alias.input_value(), "Later edit")
             self.assert_focused(alias)
             with page.expect_request("**/api/dvr/clients/rename?*"):
@@ -272,7 +272,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             page.locator('[data-dvrf="key"]').wait_for()
             page.locator('[data-dvrf="alias"]').focus()
             pending[0].fulfill(json={"ok": True})
-            page.locator('[data-dvrclient="a"]').get_by_text("After", exact=True).wait_for()
+            page.locator('[data-dvrstats="a"]:text-is("After")').wait_for()
             self.assertEqual(page.locator("[data-dvrclienteditor]").count(), 0)
             self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
 
@@ -321,12 +321,24 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             with self.subTest(action="rename"):
                 page.locator('[data-dvrf="alias"]').fill("Renamed")
                 rename = activate("rename", "clients/rename")
-                page.locator('[data-dvrclient="a"]').get_by_text("Renamed", exact=True).wait_for()
+                page.locator('[data-dvrstats="a"]:text-is("Renamed")').wait_for()
                 self.assert_focused(rename)
             with self.subTest(action="remove"):
                 activate("remove", "clients/remove", confirm=True)
                 page.locator('[data-dvrclient="a"]').wait_for(state="detached")
                 self.assert_focused(page.locator('[data-dvradmin-refresh="clients"]'))
+
+    def test_dvr_stats_link_tracks_the_client_when_its_name_changes(self):
+        with chromium() as browser:
+            names = iter(["Den", "Room 1"])
+            page, refresh = self.dvr_outputs(browser, clients=lambda: {
+                "clients": [{"id": "a", "hostname": next(names), "connected": True}]})
+            link = page.locator('[data-dvrstats="a"]')
+            link.focus()
+            refresh("clients")
+            page.locator('[data-dvrstats="a"]:text-is("Room 1")').wait_for()
+            self.assert_focused(link)
+            self.assertEqual(link.get_attribute("href"), "#/dvr?device=Room%201")
 
     def test_dvr_settings_keep_client_focus_and_selected_backup_after_redraw(self):
         with chromium() as browser:
@@ -340,6 +352,12 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     page.click("#dvrAdminClients summary")
                     page.keyboard.press("Tab")
                     page.keyboard.press("Tab")
+                    self.assert_focused(page.locator('[data-dvrclient="a"]'))
+                    page.keyboard.press("Tab")
+                    stats = page.locator('[data-dvrstats="b"]')
+                    self.assert_focused(stats)
+                    self.assertEqual(stats.get_attribute("href"), "#/dvr?device=Two")
+                    page.keyboard.press("Tab")
                     second = page.locator('[data-dvrclient="b"]')
                     self.assert_focused(second)
                     page.keyboard.press("Enter")
@@ -351,14 +369,14 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     alias.evaluate("input => input.setSelectionRange(1, 4, 'backward')")
                     # Trigger both redraws without moving keyboard focus onto the refresh button.
                     refresh("clients")
-                    second.get_by_text("Updated", exact=True).wait_for()
+                    page.locator('[data-dvrstats="b"]:text-is("Updated")').wait_for()
                     self.assertEqual(alias.input_value(), "Unsaved")
                     self.assert_focused(alias)
                     self.assertEqual(alias.evaluate("s => [s.selectionStart, s.selectionEnd, s.selectionDirection]"),
                                      [1, 4, "backward"])
                     button = page.locator('[data-dvradmin-refresh="clients"]')
                     button.press("Enter")
-                    second.get_by_text("Refreshed", exact=True).wait_for()
+                    page.locator('[data-dvrstats="b"]:text-is("Refreshed")').wait_for()
                     self.assert_focused(button)
                     self.assertEqual(alias.input_value(), "Unsaved")
                     # Move into search before the pending response replaces the card.
@@ -370,7 +388,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                         input.dispatchEvent(new Event("input", {bubbles: true}));
                         input.setSelectionRange(1, 2);
                     }""")
-                    second.get_by_text("Refreshing", exact=True).wait_for()
+                    page.locator('[data-dvrstats="b"]:text-is("Refreshing")').wait_for()
                     search = page.locator("#dvrAdminClientSearch")
                     self.assertEqual(search.evaluate("s => [s === document.activeElement, s.value, s.selectionStart, s.selectionEnd]"),
                                      [True, "Ref", 1, 2])

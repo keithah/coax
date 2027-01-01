@@ -354,7 +354,7 @@ function dvrAdminClientRowHtml(c, editorHtml) {
   const cid = dvrAdminClientId(c);
   const name = dvrAdminClientName(c);
   const host = dvrAdminField(c, "hostname");
-  const title = host ? `<a class="dvr-device-link" href="#/dvr?device=${encodeURIComponent(host)}">${esc(name)}</a>` : esc(name);
+  const title = host ? `<a class="dvr-device-link" data-dvrstats="${esc(cid)}" href="#/dvr?device=${encodeURIComponent(host)}">${esc(name)}</a>` : esc(name);
   const sub = [dvrAdminField(c, "device"), dvrAdminField(c, "platform")].filter(Boolean).join(" · ");
   const seen = dvrAdminClientSeen(c);
   const conn = c && c.connected ? `<span class="badge badge-ok"><span class="dot"></span>Connected</span>` : `<span class="badge">Not connected</span>`;
@@ -536,7 +536,7 @@ function replaceDvrSection(el, html, section = el) {
     return;
   }
   // Client rows and editor fields have their own restoration after the disclosure opens.
-  if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
+  if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient], [data-dvrstats]")) return;
   let next;
   if (active.matches("[data-dvrclientq]")) {
     next = el.querySelector("[data-dvrclientq]");
@@ -581,14 +581,15 @@ function replaceDvrClients(el, html) {
   // Search results and read errors temporarily remove the disclosure.
   if (previous) dvrAdminAwayOpen = previous.open;
   const current = el.ownerDocument.activeElement;
-  const focused = current && el.contains(current) && current.dataset.dvrclient;
+  const field = current?.dataset?.dvrstats ? "dvrstats" : "dvrclient";
+  const focused = current && el.contains(current) && current.dataset[field];
   replaceDvrSection(el, html);
   const away = el.querySelector("details");
   // Reveal an editor entering this group, but respect a collapse around the same editor.
   const editor = editorId(away);
   if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
-    const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
+    const row = [...el.querySelectorAll(`[data-${field}]`)].find((r) => r.dataset[field] === focused);
     if (row && away?.contains(row)) away.open = true;
     if (row) row.focus({ preventScroll: true });
     else focusDvrRefresh(root?.querySelector("#dvrAdminClients"));
