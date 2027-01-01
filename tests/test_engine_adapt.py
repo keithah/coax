@@ -1228,11 +1228,11 @@ class HandSwitchOutputEndTest(unittest.TestCase):
 
             def _exit(code):
                 raise Exit(code)
-            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+            ns.update(killall=lambda: calls.append("killall"), save=lambda final=False: calls.append(("save", final)),
                       sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
             with self.assertRaises(Exit):
                 ns["stop"](15, None)
-            self.assertEqual(calls, ["killall", "save"], name)
+            self.assertEqual(calls, ["killall", ("save", name == "hlsloop")], name)
 
     def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
         for name in ("hlsloop", "tsloop"):
@@ -1245,7 +1245,7 @@ class HandSwitchOutputEndTest(unittest.TestCase):
             def _exit(code):
                 raise Exit(code)
             sl = threading.Lock()
-            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+            ns.update(killall=lambda: calls.append("killall"), save=lambda final=False: calls.append(("save", final)),
                       sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
             with sl:   # the signal arrived while the main thread was saving (a handoff)
                 with self.assertRaises(Exit):
