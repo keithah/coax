@@ -622,7 +622,8 @@ paths:
     post:
       summary: Check for approval and collect the device token once.
       description: |
-        Remote polls can return pending while the server confirms readiness with the pairing service.
+        Remote polls return `pending` while the server confirms readiness with the pairing service
+        or registration has lapsed at the same address. Keep polling while the approval is valid.
         If the approved HTTPS address changes or discovery stops before redemption, the grant expires.
         Get a new code on the TV to approve the new address.
       security: []
@@ -709,7 +710,10 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
-          description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+          description: |
+            Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+            For "Too many remote pairing attempts", the service has not consumed the code.
+            Wait one minute and retry the same code if it is still valid.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -717,7 +721,7 @@ paths:
           description: |
             For "Remote discovery is off", ask an admin to enable it in Settings > Access
             or connect manually. For "Remote discovery is waiting for registration", check
-            the tunnel or COAX_REMOTE_URL and retry the same code while it is valid.
+            the tunnel or Public HTTPS address in Settings > Access and retry the same code while it is valid.
             If the error says "Renewing remote discovery", the code is unused.
             Retry the same code in a few seconds. For "Remote discovery is unavailable",
             get a new code on the TV or connect manually. A claim may already have consumed the code.

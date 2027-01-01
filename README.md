@@ -188,8 +188,6 @@ services:
       - 7782:7782 # The same over https, for Settings > Access > Secure address at home. Nothing listens there while that is off. coax gives out addresses with this port, so it cannot be another one: if something else here uses 7782, remove this line
       - 65001:65001/udp # HDHomeRun discovery for an app given coax's address. For apps that find coax by themselves, add docker-compose.discovery.yml (Linux). Apps always ask on 65001, so leave as is
     environment:
-      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
-      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
@@ -273,11 +271,6 @@ HOST_DIR=
 # Examples: America/New_York, America/Chicago, America/Denver, America/Los_Angeles, Europe/London
 # Default: Etc/UTC
 TZ=
-
-# Optional for Away from home pairing. Leave blank to use the connected tunnel.
-COAX_REMOTE_URL=
-# Change only for TV apps built for a different pairing service.
-COAX_PAIR_SERVICE=https://pair.streams.media
 
 
 # ----- GPU_DEVICE (Intel or AMD graphics) ------------------------------------------------------------
@@ -533,8 +526,6 @@ services:
     devices:
       - ${GPU_DEVICE:-/dev/null} # GPU transcoding on Intel or AMD only. Set GPU_DEVICE=/dev/dri. The default /dev/null always exists and does nothing
     environment:
-      - COAX_REMOTE_URL=${COAX_REMOTE_URL:-} # Optional public HTTPS origin for Away from home
-      - COAX_PAIR_SERVICE=${COAX_PAIR_SERVICE:-https://pair.streams.media} # Must match the TV apps
       - TZ=${TZ:-Etc/UTC} # Your timezone, for log timestamps and the daily backup, for example America/New_York
       - NVIDIA_VISIBLE_DEVICES=${NVIDIA_VISIBLE_DEVICES:-all} # NVIDIA only. all, or one GPU's UUID. Does nothing unless DOCKER_RUNTIME=nvidia
       - NVIDIA_DRIVER_CAPABILITIES=${NVIDIA_DRIVER_CAPABILITIES:-compute,video,utility} # NVIDIA only. Leave at the default
@@ -617,11 +608,6 @@ HOST_DIR=
 # Examples: America/New_York, America/Chicago, America/Denver, America/Los_Angeles, Europe/London
 # Default: Etc/UTC
 TZ=
-
-# Optional for Away from home pairing. Leave blank to use the connected tunnel.
-COAX_REMOTE_URL=
-# Change only for TV apps built for a different pairing service.
-COAX_PAIR_SERVICE=https://pair.streams.media
 
 
 # ----- GPU_DEVICE (Intel or AMD graphics) ------------------------------------------------------------
@@ -1647,7 +1633,7 @@ saved in `data/config.json`.
 | Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
-| Access | Remote discovery | Off by default. Enable to pair a TV using a six-digit code. Requires an account and a public HTTPS address. |
+| Access | Remote discovery | Off by default. Enable to pair a TV using a six-digit code. Requires an account. Leave **Public HTTPS address** blank for the connected tunnel or enter your reverse proxy’s HTTPS address. |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. To find the ads of protected channels, the apps send their captions to coax also with this off: it then writes none down, and holds the last words in memory only while the channel plays. With it on, the channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
@@ -3196,10 +3182,14 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
 **Remote discovery is off by default.** Local discovery and **Connect manually**
 work without the pairing service. Enabling a tunnel does not enable discovery.
 
-1. Add a coax account and connect a tunnel. For an existing reverse proxy, set
-   `COAX_REMOTE_URL` in the container to its HTTPS origin. Check that the remote
-   address requires sign-in.
-2. In **Settings > Access > Remote discovery**, enable pairing and save.
+1. Create an admin account on the **Users** page. In **Settings > Access**,
+   connect a **Tunnel** or use your existing reverse proxy. Check that opening
+   the public HTTPS address in a private browser window requires sign-in.
+2. Under **Remote discovery**, leave **Public HTTPS address** blank to use the
+   connected tunnel. For a reverse proxy, enter its public address, such as
+   `https://tv.example.org`, without a path. This takes precedence over the
+   tunnel. Turn on **Enable Away from home pairing** and save. Open **Link a TV**
+   to check registration.
 3. On the TV choose **Away from home > Pair with a code**. Leave the six digits
    on screen while you approve the TV. They expire in ten minutes.
 4. On the same Wi-Fi, open the signed-in coax app on your iPhone or Android
@@ -3217,23 +3207,36 @@ Some guest networks prevent devices from finding each other.
   and choose a role. This also works on separate networks.
 - Scan the QR code or visit `pair.streams.media` on your phone. Enter the code
   and your server's HTTPS address. Sign in on your own server if asked.
-- To skip address entry next time, sign in as an admin in that browser, even
-  at home. While discovery is active, open **Link a TV** on your server and
-  choose **Remember this server for Away from home**. Confirm the address.
-  This replaces the previous server in that browser.
+- To skip address entry next time, open the public HTTPS address in your
+  phone browser and sign in as an admin. While discovery is active, open
+  **Link a TV**, choose **Remember this server for Away from home** and
+  confirm the address. This replaces the previous server in that browser.
 
-If discovery is off, ask an admin to enable it or connect manually. If coax
-is waiting for registration, check the tunnel or `COAX_REMOTE_URL` and retry
-the same code before it expires. If coax is renewing discovery, wait a few
-seconds and try the same code. If discovery is unavailable, get a new code
-on the TV or choose **Connect manually**.
+Automatic access at your home address skips account sign-in. To approve a
+six-digit code or remember a server there, first turn on **Settings > Access >
+Require sign-in at home** and sign in. You can also use the public HTTPS
+address without changing home access.
+
+**If pairing stalls**
+
+- If discovery is off, ask an admin to enable it or connect manually.
+- If registration is pending, check **Logs** and the tunnel or public address
+  in **Settings > Access**. Reload **Link a TV** and retry the same code.
+- If coax is renewing discovery, wait a few seconds. For **Too many remote
+  pairing attempts**, wait a minute. In either case, retry the same code
+  before it expires.
+- If discovery is unavailable or the code has expired, get a new code on
+  the TV or choose **Connect manually**.
 
 While enabled, coax registers its server ID and remote address with the
 [pairing service](pairing/README.md). There is no public list. The browser
 remembers a private lookup link. Anyone with that link can look up the address.
 Passwords, device tokens and video stay out of the pairing service.
 
-Turning discovery off cancels uncollected approvals and requests removal.
+If registration lapses, the TV can keep waiting for the same address to
+register again while the approval is valid. Changing or removing the address
+cancels uncollected approvals. Get a new code to approve a new address.
+Turning discovery off also cancels uncollected approvals and requests removal.
 If removal fails, coax retries. The registration expires within five minutes
 without renewal. Already linked devices keep their access
 until revoked or expired. If a temporary tunnel changes address, pair again

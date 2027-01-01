@@ -2,8 +2,14 @@
 
 This Cloudflare Worker serves the phone page and the temporary directory at
 `pair.streams.media`. The server and both TV apps must use the same HTTPS origin.
-The server reads `COAX_PAIR_SERVICE` at startup. For a different deployment change
-`PAIR_SERVICE` in Android and `pairingService` in Swift before building the clients.
+For a different deployment change `SERVICE` in `app/discovery.py` and the
+corresponding origin in both TV apps before building them.
+
+Discovery is off by default. In **Settings > Access > Remote discovery**, leave
+**Public HTTPS address** blank to register the connected tunnel or specify a
+reverse proxy's public HTTPS origin. Enable pairing and save. Open **Link a TV**
+to check registration. For an admin browser session, sign in through the public
+address or enable **Require sign-in at home** before signing in locally.
 
 ## Local checks
 
@@ -29,9 +35,10 @@ The QR query contains a short-lived code. Do not cache any responses.
 All API calls use JSON POST. The server derives a separate registration key from
 its persistent secret. The handle is the SHA-256 hex digest of that key. Only
 the key can register, update, claim, publish or remove entries for that handle.
-While discovery is active, coax returns the lookup link in `GET /api/discovery`
-only to a signed-in admin browser session. Home network access alone leaves
-`remember` empty. Any signed-in viewer can still approve a TV.
+`GET /api/discovery` reports the saved switch in `enabled` and a live registration
+in `active`. Only browser sessions have a non-null `signed_role`. Only a signed-in
+admin browser session receives the lookup link in `remember` while discovery is
+active. Home network access alone and device tokens leave `remember` empty. Any signed-in viewer can still approve a TV.
 The browser saves a handle from the fragment after explicit confirmation. Anyone
 with that handle can resolve the server's current HTTPS address. It grants no
 account access. The Worker is trusted to route pairing requests.
@@ -52,11 +59,16 @@ exchange. The Worker never receives the TV secret or coax device token.
 
 If /claim returns 410, the registration has expired and the code is unused.
 coax tells the user to retry that code in a few seconds while it renews the
-registration. A successful claim consumes the code even if the response is
+registration. HTTP 429 from /claim also leaves the code unused. Wait one minute
+and retry the same code if still valid. A successful claim consumes the code even if the response is
 lost. In that case, restart pairing on the TV. A retry cannot transfer an
 outstanding approval to a different person using the same server.
 
 The server renews a five-minute lease every two minutes and checks for a changed
-tunnel every 15 seconds. Disabling discovery requests removal. Failed removal
-leaves the lease to expire. A scheduled task deletes expired records every five
+tunnel every 15 seconds. During a lapse at the same address, /poll returns
+an empty object for a live ticket and coax returns `pending` for an outstanding
+approval. Renewal can resume pairing before expiry. Changing or removing the
+address cancels outstanding approvals. An expired ticket returns HTTP 410
+from /poll. Start again on the TV. Disabling discovery requests removal.
+coax retries failed removal until the lease expires. A scheduled task deletes expired records every five
 minutes. D1 retention and any infrastructure backups are separate from active lookup.
