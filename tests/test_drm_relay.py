@@ -5,6 +5,7 @@ import http.client
 import json
 import socket
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -2154,7 +2155,7 @@ class StatusTests(RelayCase):
         hub, relay = self.app.hub, self.app.drm
         (who, *_), = relay.held()
         play = relay.current(who)
-        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic())
+        stream = types.SimpleNamespace(cond=threading.Condition(), _marked=False, live=[1], ended=False, pulled=time.monotonic())
         session = types.SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         headers = {"Authorization": "Bearer " + self.token}
@@ -2200,7 +2201,7 @@ class StatusTests(RelayCase):
             pins[key] = left
             return True
 
-        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
+        stream = types.SimpleNamespace(cond=threading.Condition(), live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
         session = types.SimpleNamespace(cur_key=feed, closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:

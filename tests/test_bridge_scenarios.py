@@ -79,7 +79,7 @@ class BridgeScenarios(relay.RelayCase):
 
     def ready_session(self):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
-                                 handoff=mock.Mock(return_value=True))
+                                 cond=threading.Condition(), _marked=False, handoff=mock.Mock(return_value=True))
         session = SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
                                   no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         return session
@@ -113,6 +113,36 @@ class BridgeScenarios(relay.RelayCase):
                     joined.close.assert_called_once_with()
                     self.assertIs(drm.current(who), play)
                     self.assertNotIn(who, hub._bridge_plans)
+
+    def test_bridge_changes_while_waiting_for_playlist_guard(self):
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, drm = self.app.hub, self.app.drm
+        (who, *_), = drm.held()
+        play = drm.current(who)
+        for field, value in (("ended", True), ("_marked", True), ("pulled", 0)):
+            with self.subTest(field=field), ThreadPoolExecutor(1) as pool:
+                session = self.ready_session()
+                stream = session.share
+                joined = mock.Mock(session=session, dropped=False)
+                stream.live.append(joined)
+                waiting, changed = threading.Event(), threading.Event()
+
+                def guard(switch):
+                    waiting.set()
+                    self.assertTrue(changed.wait(5))
+                    return switch()
+
+                with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", return_value=joined):
+                    check = hub.begin_bridge_check(who)
+                    self.assertTrue(hub.bridge_handoff(3, session.cur_key, who, None, play, check=check, guard=guard))
+                    result = pool.submit(hub.bridge_view, "u3", who, "127.0.0.1", "test", play, relay=drm)
+                    self.assertTrue(waiting.wait(5))
+                    with stream.cond:
+                        setattr(stream, field, value)
+                    changed.set()
+                    self.assertIsNone(result.result(timeout=5))
+                    joined.close.assert_called_once_with()
+                    self.assertIs(drm.current(who), play)
 
     def test_unmarked_playlist_can_join_without_a_break(self):
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)

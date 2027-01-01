@@ -1283,7 +1283,7 @@ class Hub:
         self._sessions = []
         self._break_retries = {}  # viewer -> (feed, last poll, retries)
         self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
-        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play, arrival, playlist guard)
+        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play, arrival, playlist guard, unmarked)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1722,7 +1722,7 @@ class Hub:
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(session), None, play, True, None)
+                        self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(session), None, play, True, None, False)
                     return "ready"
             if playing and sessions:
                 return "warming"
@@ -1742,7 +1742,7 @@ class Hub:
                         return "direct"
                     choice = "start"
                 if choice == "start":
-                    self._bridge_plans[viewer] = (check[0], channel["id"], feed, None, None, play, True, None)
+                    self._bridge_plans[viewer] = (check[0], channel["id"], feed, None, None, play, True, None, False)
                 self._arrivals[viewer] = (key, choice, check[0])
                 return choice
 
@@ -1757,7 +1757,7 @@ class Hub:
                 return "direct"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(empty), check, play, True, None)
+            self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(empty), check, play, True, None, False)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
@@ -1785,7 +1785,7 @@ class Hub:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._break_retries.pop(viewer, None)
-            self._bridge_plans[viewer] = (check[0], channel_id, feed, id(session), check, play, False, guard)
+            self._bridge_plans[viewer] = (check[0], channel_id, feed, id(session), check, play, False, guard, left is None)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
@@ -1814,7 +1814,7 @@ class Hub:
 
         if not plan or not channel or not channel.get("enabled", True):
             return refused("missing plan or disabled channel")
-        until, cid, feed, expected, align, original, arrival, guard = plan
+        until, cid, feed, expected, align, original, arrival, guard, unmarked = plan
         if original is not play or until <= time.monotonic() or channel["id"] != cid:
             return refused("expired plan or different play or channel")
         ref, provider = pvr.primary_feed(cfg, channel)
@@ -1838,21 +1838,26 @@ class Hub:
             return (check and self._current_check_locked(viewer, check) and time.monotonic() < until
                     and (align is None or align is check))
 
-        def switch():
-            return relay is None or relay.switched(viewer, play, until=until, **match)
-
         def accept(joined):
             if not joined:
                 return refused("session or picture changed")
-            # The scan runs unlocked. A newer decision must win even if it chose direct.
+
+            def switch():
+                # The playlist guard may have waited for the ads cache. Take cond
+                # last, only for the final checks and in-memory relay retirement.
+                with session.share.cond:
+                    if (not current_locked() or joined.session is not session
+                            or not any(s is session for s in self._sessions) or session.cur_key != feed
+                            or session.closed or session.share.ended or joined.dropped or joined not in session.share.live
+                            or unmarked and session.share._marked):
+                        return False
+                    # A new engine has no video until its first viewer starts reading.
+                    if expected is not None and not self._takes(session, handoff=align is not None and not unmarked):
+                        return False
+                    return relay is None or relay.switched(viewer, play, until=until, **match)
+
             with self._lock:
-                if (current_locked() and joined.session is session
-                        and any(s is session for s in self._sessions) and session.cur_key == feed
-                        and not session.closed and not session.share.ended
-                        and not joined.dropped and joined in session.share.live
-                        # A new engine has no video until its first viewer starts reading.
-                        and (expected is None or self._takes(session, handoff=align is not None))
-                        and (guard(switch) if guard else switch())):
+                if (guard(switch) if guard else switch()):
                     return joined
             joined.close()
             return refused("decision expired or play changed")
