@@ -3,6 +3,14 @@ main = "worker.mjs"
 compatibility_date = "2025-07-30"
 workers_dev = false
 routes = [{ pattern = "pair.streams.media", custom_domain = true }]
+# Defaults for a pilot. Set zero to stop new admissions without breaking
+# existing registrations or stopping already-issued tickets from finishing.
+[vars]
+MAX_NETWORK_PAIRS = "30"
+MAX_ACTIVE_PAIRS = "10000"
+MAX_NETWORK_SERVERS = "100"
+MAX_ACTIVE_SERVERS = "20000"
+MAX_CLAIMS_PER_MINUTE = "1000"
 [triggers]
 crons = ["*/5 * * * *"]
 [[d1_databases]]
@@ -18,9 +26,14 @@ simple = { limit = 10, period = 60 }
 type = "ratelimit"
 name = "POLL_LIMIT"
 namespace_id = "1025"
-simple = { limit = 120, period = 60 }
+simple = { limit = 600, period = 60 }
 [[unsafe.bindings]]
 type = "ratelimit"
 name = "PREFIX_LIMIT"
 namespace_id = "1026"
 simple = { limit = 60, period = 60 }
+[[unsafe.bindings]]
+type = "ratelimit"
+name = "TICKET_POLL_LIMIT"
+namespace_id = "1027"
+simple = { limit = 20, period = 60 }

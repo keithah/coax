@@ -22,7 +22,7 @@ class PairWorkerTests(unittest.TestCase):
             CREATE INDEX claim_failures ON claim_attempts(bucket,expires) WHERE bucket IS NOT NULL;
         """)
         db.executescript((PAIRING / "schema.sql").read_text())
-        # Old and new Workers can both write while the deployment rolls out.
+        # Preserve legacy attempts from before the coordinated v2 cutover.
         db.executescript("""
             INSERT INTO claim_attempts VALUES ('b','h',NULL,unixepoch()+60);
             INSERT INTO claim_attempts VALUES ('a','h','network',unixepoch()+60);

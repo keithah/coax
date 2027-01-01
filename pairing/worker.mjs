@@ -3,8 +3,23 @@
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 const digest = async value => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
 const valid = s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
-const reply = (body = {}, status = 200) => Response.json(body, {status, headers: {"Cache-Control": "no-store"}});
+const reply = (body = {}, status = 200) => Response.json(body, {status, headers: {
+  "Cache-Control": "no-store", ...(status === 429 ? {"Retry-After": "60"} : {})
+}});
 const invalid = () => reply({}, 400);
+const limited = () => reply({}, 429);
+const expired = () => reply({}, 410);
+const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const v2 = b => b.version === 2;
+const validCode = code => typeof code === "string" && /^[0-9A-HJKMNP-TV-Z]{8}$/.test(code);
+
+// Operator ceilings. Explicit zero disables new admissions, not renewals or
+// completion of issued sessions. Invalid configuration fails closed.
+function ceiling(env, name, fallback) {
+  const value = env[name] ?? fallback;
+  const n = Number(value);
+  return /^\d+$/.test(String(value)) && Number.isSafeInteger(n) ? n : 0;
+}
 
 function origin(url) {
   try {
@@ -14,62 +29,114 @@ function origin(url) {
   } catch { return false; }
 }
 
-// Keep IPv4 intact. Group Cloudflare's IPv6 address by /64 at the edge and
-// by /48 for starts, registrations and claims. Use whole 16-bit words.
+// Only use Cloudflare's connecting IP, not a client-supplied forwarded header.
+// Reject missing/malformed values; canonicalize IPv4-mapped IPv6 as IPv4.
 function clientNetwork(ip, bits) {
-  if (!ip?.includes(":")) return ip;
-  const [left, right] = ip.split("::");
-  const start = left ? left.split(":") : [];
-  const end = right ? right.split(":") : [];
-  const words = [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill("0"), ...end];
-  return words.slice(0, bits / 16).map(word => parseInt(word, 16).toString(16)).join(":") + "::/" + bits;
+  if (typeof ip !== "string") return null;
+  const ipv4 = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+  if (!ip.includes(":")) return ipv4.test(ip) && ip.split(".").every(n => Number(n) <= 255) ? ip : null;
+  if (!/^[0-9a-fA-F:.]+$/.test(ip)) return null;
+  try {
+    const [left, right] = new URL("http://[" + ip + "]").hostname.slice(1, -1).split("::");
+    const start = left ? left.split(":") : [];
+    const end = right ? right.split(":") : [];
+    const words = [...start, ...Array(8 - start.length - end.length).fill("0"), ...end].map(n => parseInt(n, 16));
+    if (words.slice(0, 5).every(n => n === 0) && words[5] === 65535) {
+      return [words[6] >> 8, words[6] & 255, words[7] >> 8, words[7] & 255].join(".");
+    }
+    return words.slice(0, bits / 16).map(word => word.toString(16)).join(":") + "::/" + bits;
+  } catch { return null; }
 }
 
-async function api(path, b, db, ip) {
-  const now = Math.floor(Date.now() / 1000);
+async function api(path, b, env, network) {
+  const db = env.DB;
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
-  if (path === "/start" && valid(b.proof)) {
+  if (path === "/start" && v2(b) && valid(b.proof)) {
     const ticket = hex(crypto.getRandomValues(new Uint8Array(32)));
     const hash = await digest(ticket);
+    const bucket = await digest("network:" + network);
+    const each = ceiling(env, "MAX_NETWORK_PAIRS", 30);
+    const total = ceiling(env, "MAX_ACTIVE_PAIRS", 10000);
+    const capacity = `(SELECT count(*) FROM pairs_v2 WHERE expires>unixepoch() AND bucket=?) < ?
+                  AND (SELECT count(*) FROM pairs_v2 WHERE expires>unixepoch()) < ?`;
     for (let i = 0; i < 5; i++) {
-      const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
-      const row = await query("INSERT OR IGNORE INTO pairs(code,ticket,proof,expires) VALUES(?,?,?,?) RETURNING code",
-        code, hash, b.proof, now + 600).first();
-      if (row) return reply({code, ticket});
+      // 32 symbols: the low 5 bits of each uniform random byte are unbiased.
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n & 31]).join("");
+      const [admission, created] = await db.batch([
+        query("SELECT " + capacity + " AS allowed", bucket, each, total),
+        query("INSERT OR IGNORE INTO pairs_v2(code,ticket,proof,bucket,expires) SELECT ?,?,?,?,unixepoch()+600 WHERE "
+          + capacity + " RETURNING code", code, hash, b.proof, bucket, bucket, each, total)
+      ]);
+      // At a one-second expiry boundary the insert can see newly opened
+      // capacity. Never discard a successfully issued ticket.
+      if (created.results.length) return reply({code, ticket});
+      if (!admission.results[0].allowed) return limited();
     }
     return reply({}, 409);
   }
   if (path === "/poll" && valid(b.ticket)) {
-    const row = await query("SELECT p.ready,s.id,s.url FROM pairs p LEFT JOIN servers s ON p.handle=s.handle AND s.expires>? WHERE ticket=? AND p.expires>?",
-      now, await digest(b.ticket), now).first();
-    if (!row) return reply({}, 410);
+    const hash = await digest(b.ticket);
+    if (!(await env.TICKET_POLL_LIMIT.limit({key: hash})).success) return limited();
+    const row = await query(`SELECT p.ready,s.id,s.url FROM pairs_v2 p
+      LEFT JOIN servers s ON p.handle=s.handle AND s.expires>unixepoch()
+      WHERE ticket=? AND p.expires>unixepoch() AND p.ready>=0`, hash).first();
+    if (!row) return expired();
     return reply(row.ready && row.url ? {id: row.id, url: row.url} : {});
   }
+  if (path === "/cancel" && valid(b.ticket)) {
+    // A cancellation and final redemption are competing conditional writes.
+    const row = await query(`UPDATE pairs_v2 SET ready=-1,handle=NULL
+      WHERE ticket=? AND expires>unixepoch() AND ready>=0 RETURNING code`, await digest(b.ticket)).first();
+    return row ? reply() : expired();
+  }
   if (path === "/resolve" && valid(b.handle)) {
-    const row = await query("SELECT url FROM servers WHERE handle=? AND expires>?", b.handle, now).first();
+    const row = await query("SELECT url FROM servers WHERE handle=? AND expires>unixepoch()", b.handle).first();
     return row ? reply(row) : reply({}, 404);
   }
   if (!valid(b.key)) return invalid();
   const handle = await digest(b.key);
   if (path === "/register" && origin(b.url) && typeof b.id === "string" && /^[a-f0-9-]{36}$/.test(b.id)) {
-    // A renewal may keep approvals only for the same registered address.
+    const bucket = await digest("network:" + network);
+    // Existing handles may renew even if ceilings are reached. Preserve the
+    // original bucket until removal/cleanup. Address OR ID changes retire pairs.
+    const [, registration] = await db.batch([
+      query(`UPDATE pairs_v2 SET ready=-1,handle=NULL WHERE handle=?
+        AND NOT EXISTS (SELECT 1 FROM servers WHERE handle=? AND url=? AND id=?)`, handle, handle, b.url, b.id),
+      query(`INSERT INTO servers(handle,id,url,expires)
+        SELECT ?,?,?,unixepoch()+300 WHERE EXISTS (SELECT 1 FROM servers WHERE handle=?)
+          OR ((SELECT count(*) FROM servers) < ?
+            AND (SELECT count(*) FROM server_networks WHERE bucket=?) < ?)
+        ON CONFLICT(handle) DO UPDATE SET id=excluded.id,url=excluded.url,expires=excluded.expires RETURNING handle`,
+        handle, b.id, b.url, handle, ceiling(env, "MAX_ACTIVE_SERVERS", 20000),
+        bucket, ceiling(env, "MAX_NETWORK_SERVERS", 100)),
+      query(`INSERT OR IGNORE INTO server_networks(handle,bucket)
+        SELECT ?,? WHERE EXISTS (SELECT 1 FROM servers WHERE handle=?)`, handle, bucket, handle)
+    ]);
+    return registration.results.length ? reply() : limited();
+  }
+  if (path === "/remove") {
     await db.batch([
-      query("DELETE FROM pairs WHERE handle=? AND NOT EXISTS (SELECT 1 FROM servers WHERE handle=? AND url=?)",
-        handle, handle, b.url),
-      query("INSERT OR REPLACE INTO servers VALUES(?,?,?,?)", handle, b.id, b.url, now + 300)
+      query("UPDATE pairs_v2 SET ready=-1,handle=NULL WHERE handle=?", handle),
+      query("DELETE FROM servers WHERE handle=?", handle),
+      query("DELETE FROM server_networks WHERE handle=?", handle)
     ]);
     return reply();
   }
-  if (path === "/remove") {
-    await db.batch([query("DELETE FROM pairs WHERE handle=?", handle), query("DELETE FROM servers WHERE handle=?", handle)]);
-    return reply();
+  if (path === "/redeem" && v2(b) && valid(b.proof)) {
+    // The Coax server calls this before issuing a token, so a TV that already
+    // received the origin still cannot redeem a cancelled directory attempt.
+    const row = await query(`UPDATE pairs_v2 SET ready=-1,handle=NULL
+      WHERE handle=? AND proof=? AND expires>unixepoch() AND ready=1
+        AND EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch())
+      RETURNING code`, handle, b.proof, handle).first();
+    return row ? reply() : expired();
   }
-  if (typeof b.code !== "string" || !/^\d{6}$/.test(b.code)) return invalid();
+  if (!v2(b) || !validCode(b.code)) return invalid();
   if (path === "/claim") {
     // D1 runs a batch as one transaction. Only an admitted attempt checks
     // the code. Its unique id gates consumption even across simultaneous claims.
     const attempt = crypto.randomUUID();
-    const bucket = await digest("network:" + clientNetwork(ip, 48));
+    const bucket = await digest("network:" + network);
     const [lease, admission, claim] = await db.batch([
       query("SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch()", handle),
       query(`INSERT INTO claim_attempts(id,handle,bucket,expires)
@@ -77,17 +144,21 @@ async function api(path, b, db, ip) {
         WHERE EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch())
           AND (SELECT count(*) FROM claim_attempts WHERE handle=? AND expires>unixepoch()) < 5
           AND (SELECT count(*) FROM claim_attempts WHERE bucket=? AND expires>unixepoch()) < 10
-        RETURNING id`, attempt, handle, bucket, handle, handle, bucket),
-      query(`UPDATE pairs SET handle=?
+          AND (SELECT count(*) FROM claim_attempts WHERE expires>unixepoch()) < ?
+        RETURNING id`, attempt, handle, bucket, handle, handle, bucket, ceiling(env, "MAX_CLAIMS_PER_MINUTE", 1000)),
+      query(`UPDATE pairs_v2 SET handle=?
         WHERE code=(SELECT ? FROM claim_attempts WHERE id=?)
-          AND handle IS NULL AND expires>unixepoch() RETURNING proof`, handle, b.code, attempt)
+          AND handle IS NULL AND ready=0 AND expires>unixepoch()
+        RETURNING proof, expires-unixepoch() AS remaining`, handle, b.code, attempt)
     ]);
-    if (!admission.results.length) return reply({}, lease.results.length ? 429 : 410);
+    if (!admission.results.length) return lease.results.length ? limited() : expired();
     return claim.results.length ? reply(claim.results[0]) : invalid();
   }
   if (path === "/ready" && valid(b.proof)) {
-    const row = await query("UPDATE pairs SET ready=1 WHERE code=? AND handle=? AND proof=? AND expires>? AND ready=0 RETURNING code",
-      b.code, handle, b.proof, now).first();
+    const row = await query(`UPDATE pairs_v2 SET ready=1 WHERE code=? AND handle=? AND proof=?
+      AND expires>unixepoch() AND ready=0
+      AND EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch()) RETURNING code`,
+      b.code, handle, b.proof, handle).first();
     return row ? reply() : invalid();
   }
   return invalid();
@@ -96,10 +167,13 @@ async function api(path, b, db, ip) {
 export default {
   async scheduled(_, env) {
     // Keep the old address for renewal checks while a claimed ticket is live.
+    // Legacy pairs cannot be polled or claimed by this Worker.
     await env.DB.batch([
       env.DB.prepare("DELETE FROM claim_attempts WHERE expires<=unixepoch()"),
       env.DB.prepare("DELETE FROM pairs WHERE expires<=unixepoch()"),
-      env.DB.prepare("DELETE FROM servers WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM pairs WHERE pairs.handle=servers.handle)")
+      env.DB.prepare("DELETE FROM pairs_v2 WHERE expires<=unixepoch()"),
+      env.DB.prepare("DELETE FROM servers WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM pairs_v2 WHERE pairs_v2.handle=servers.handle)"),
+      env.DB.prepare("DELETE FROM server_networks WHERE NOT EXISTS (SELECT 1 FROM servers WHERE servers.handle=server_networks.handle)")
     ]);
   },
   async fetch(req, env) {
@@ -111,18 +185,18 @@ export default {
     const length = req.headers.get("content-length");
     if (req.method !== "POST" || req.headers.get("content-type")?.split(";")[0] !== "application/json"
         || !/^\d+$/.test(length) || Number(length) > 2048) return invalid();
-    if (!["/poll", "/start", "/resolve", "/register", "/remove", "/claim", "/ready"].includes(u.pathname)) return invalid();
+    if (!["/poll", "/cancel", "/start", "/resolve", "/register", "/remove", "/claim", "/ready", "/redeem"].includes(u.pathname)) return invalid();
     const ip = req.headers.get("cf-connecting-ip");
-    const key = u.pathname + ":" + clientNetwork(ip, 64);
+    const edge = clientNetwork(ip, 64), network = clientNetwork(ip, 48);
+    if (!edge || !network) return invalid();
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
-    if (!(await limiter.limit({key})).success) return reply({}, 429);
+    if (!(await limiter.limit({key: u.pathname + ":" + edge})).success) return limited();
     // Keep the /64 limit and cap allocations across rotating subnets too.
-    if ((u.pathname === "/start" || u.pathname === "/register") && ip?.includes(":")) {
-      const prefix = u.pathname + ":" + clientNetwork(ip, 48);
-      if (!(await env.PREFIX_LIMIT.limit({key: prefix})).success) return reply({}, 429);
+    if ((u.pathname === "/start" || u.pathname === "/register") && network.includes(":")) {
+      if (!(await env.PREFIX_LIMIT.limit({key: u.pathname + ":" + network})).success) return limited();
     }
     const b = await req.json().catch(() => null);
-    return b && typeof b === "object" ? api(u.pathname, b, env.DB, ip) : invalid();
+    return b && typeof b === "object" && !Array.isArray(b) ? api(u.pathname, b, env, network) : invalid();
   }
 };
 
@@ -140,7 +214,7 @@ button:disabled{opacity:.6;cursor:wait}
 p{overflow-wrap:anywhere;color:#c7d4e4;font-size:1rem;margin:.5rem 0 1rem}
 </style>
 <strong>coax</strong><h1>Link a TV</h1>
-<form method="post"><label>Code on your TV<input name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required></label>
+<form method="post"><label>Code on your TV<input name="code" inputmode="text" autocapitalize="characters" spellcheck="false" maxlength="9" placeholder="1234-5678" autocomplete="one-time-code" required></label>
 <label id="address">Server address<input name="server" inputmode="url" autocapitalize="none" autocomplete="off" spellcheck="false" placeholder="coax.example.com" required></label>
 <p id="note" role="status"></p>
 <button id="go" disabled>Continue to coax</button></form>
@@ -151,7 +225,11 @@ const form = document.querySelector("form"), note = document.querySelector("#not
 const forget = document.querySelector("#forget"), go = document.querySelector("#go");
 const address = document.querySelector("#address"), server = form.elements.server, code = form.elements.code;
 const scanned = new URLSearchParams(location.search).get("code");
-if (/^[0-9]{6}$/.test(scanned)) code.value = scanned;
+function normalized(value) {
+  const text = String(value || "").toUpperCase();
+  return /^[0-9A-HJKMNP-TV-Z]{4}[- ]?[0-9A-HJKMNP-TV-Z]{4}$/.test(text) ? text.replace(/[- ]/, "") : "";
+}
+if (normalized(scanned)) code.value = normalized(scanned);
 const incoming = location.hash.slice(1);
 history.replaceState(null,"","/");
 let target = "";
@@ -176,12 +254,17 @@ forget.onclick = () => {
 };
 form.onsubmit = e => {
   e.preventDefault();
+  const entered = normalized(code.value);
+  if (!entered) {
+    note.textContent = "Enter the eight-character code shown on your TV.";
+    return;
+  }
   const typed = server.value.trim();
   try {
     const url = new URL(target || (typed.includes("://") ? typed : "https://" + typed));
     if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" ||
         url.search || url.hash || !url.hostname.includes(".") || url.origin === location.origin) throw Error();
-    location.assign(url.origin + "/link.html?away=" + code.value);
+    location.assign(url.origin + "/link.html?away=" + entered);
   } catch {
     manual("Enter a remote HTTPS address without a path, username or password.");
     server.focus();
