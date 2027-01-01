@@ -1267,8 +1267,10 @@ class StatusAndLog(ApiTestCase):
             {"ip": "192.168.1.10", "channel_id": 2, "channel": "Two"}, {"ip": "192.168.1.31", "channel_id": 3, "channel": "Three"}]}]
         den, loft = ({"name": n, "ip": "", "device": "", "platform": ""} for n in ("Den", "Loft"))
         with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value={1: [den], 2: [loft]}), \
-                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}):
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}), \
+                unittest.mock.patch.object(servermod.Handler, "_dvr_registry", return_value=({"Den": "Room 1"}, {})):
             rows = self.request("GET", "/api/status")[1]["sessions"][0]["watchers"]
+        self.assertEqual(rows[0]["alias"], "Room 1")
         self.assertEqual([(r.get("name") or r["ip"], r.get("channel")) for r in rows],
                          [("Den", None), ("192.168.1.30", None), ("Loft", "Two"), ("192.168.1.31", "Three")])
 

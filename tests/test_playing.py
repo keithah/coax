@@ -208,7 +208,6 @@ class HistoryTests(unittest.TestCase):
                 plays.prune()
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
-            os.remove(plays.history_path + ".pending")
             ident, _ = devices.create("Sam", "TV", "tv", "viewer")
             plays.prune()
             with sqlite3.connect(plays.history_path) as db:
@@ -217,11 +216,26 @@ class HistoryTests(unittest.TestCase):
             with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("busy")), \
                     self.assertLogs("coax.playing", "WARNING"):
                 devices.revoke(ident)
+            self.assertTrue(any(".pending.damaged-" in name for name in os.listdir(folder)))
             self.assertTrue(os.path.exists(plays.history_path + ".pending"))
             playing.Plays(plays.history_path).prune()
             self.assertFalse(os.path.exists(plays.history_path + ".pending"))
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
+
+    def test_deferred_write_cannot_restore_history_after_revocation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            devices = auth.Devices(folder)
+            plays = playing.Plays(os.path.join(folder, "history.db"), devices.registered)
+            devices.on_removed = plays.prune
+            ident, token = devices.create("Sam", "TV", "tv", "viewer")
+            device, writes = devices.lookup(token), []
+            plays.note("Sam", device, "127.0.0.1", ("channel", "3"), "News",
+                       playing.read(report(elapsed=60), str), defer=writes)
+            self.assertFalse(os.path.exists(plays.history_path))
+            devices.revoke(ident)
+            writes[0]()
+            self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
     def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
         with tempfile.TemporaryDirectory() as folder:

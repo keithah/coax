@@ -862,6 +862,10 @@ class Sessions:
 PLATFORMS = ("iOS", "iPadOS", "tvOS", "macOS", "Android", "Android TV", "Fire TV", "Windows", "Linux", "Web TV", "LG", "Samsung", "Kodi")
 
 
+def viewer_label(user, home):
+    return "home-user" if home else user
+
+
 def platform_label(device):
     return device.get("platform") or {"tv": "TV", "home": "Home device"}.get(device["kind"], "App")
 

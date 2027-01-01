@@ -1626,6 +1626,9 @@ For Channels devices, an admin can use **Rename** to save the name in Channels D
 original hostname. Devices with identical hostnames share stats. Use Settings > Outputs to rename those individually.
 For registered coax devices, **Rename** updates the device on its account. Its history follows its device ID.
 Coax saves up to a year of app-reported session times, channel names and titles in `device-history.db`.
+Managers and admins can read device viewing history from Status. Only an admin or the account owner can rename a Coax device.
+Removing a device also removes its history. This includes signing out, eviction at the device limit,
+and password or role changes that end a registration. Failed deletions are retried at cleanup.
 Stats start with new playback reports. Sessions shorter than ten seconds are omitted.
 A session spanning multiple known titles counts toward the channel total only.
 Unsigned streams can share a Channels DVR connection. With a DVR configured, use the individual Channels controls for those viewers.

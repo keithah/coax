@@ -861,6 +861,11 @@ paths:
         never let a failed report touch the playback: no retry, the next one says it all. A play without a report for 90
         seconds is over for coax.
 
+        Registered devices keep session times, channel names and program titles on the server for up to a year.
+        Managers and admins can read this history. Removal of the device also removes its history.
+        Send a fresh play ID for each tune. The optional elapsed time corrects the session duration after a restart.
+        Sessions shorter than ten seconds do not appear in statistics. Diagnostic figures stay in memory.
+
         Quality has the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Leave out what the
         player does not know; never send a guess. An unknown field is ignored, and so is a figure that is no number.
         Nothing of it goes to the video's source.

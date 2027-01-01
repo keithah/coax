@@ -292,7 +292,7 @@ function directViewer(x) {
   const drm = x.kind !== "recording" && DRM_NAMES[x.system || x.stream];   // a recording comes from coax
   const badge = drm ? `<span class="badge badge-copper" title="The player gets the video from the source itself, with its ${drm} key through coax. It uses no provider line. ${x.state ? "Its app reports the play every 30 seconds" : "It leaves this page 2 minutes after its last key"}">direct (DRM)</span>` : "";
   return `<div class="viewer-row"><div class="viewer-who">
-      <span>${[esc(x.home_user ? "home-user" : x.user), coaxDevice(x)].filter(Boolean).join(" · ")}</span>
+      <span>${[esc(x.viewer_user || x.user), coaxDevice(x)].filter(Boolean).join(" · ")}</span>
       <span class="row row-wrap viewer-address"><span class="num">${esc(x.client_ip)}</span>
         <span class="faint">${fmtDuration(x.seconds)}</span>
         ${badge}${x.kind === "recording" ? `<span class="badge">recording</span>` : ""}
@@ -350,7 +350,7 @@ function viewerHtml({ c, d }) {
   const ip = c.viewer_ip || c.ip;
   const network = d?.ip && d.ip === c.ip && !c.location ? d : c;
   const channels = !!d || (!!c.name && !c.app);
-  const user = c.app?.home_user ? "home-user" : c.app?.user || c.viewer_user;
+  const user = c.app?.viewer_user || c.app?.user || c.viewer_user;
   const client = channels && (d?.client || c.name);
   const who = channels ? d?.alias || c.alias || client || "Unknown device" : user;
   const name = client ? `<a class="dvr-device-link" href="#/dvr?device=${encodeURIComponent(client)}" title="Viewing stats for ${esc(who)}"><b>${esc(who)}</b></a>` : `<b>${esc(who)}</b>`;

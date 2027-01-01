@@ -281,6 +281,7 @@ class DvrMonitorRoutes(ApiTestCase):
             self.assertEqual(page.locator("#dvrQ").input_value(), "Evening news")
             page.go_back()
             page.wait_for_selector("#dvrLive h2")
+            self.assertEqual(page.locator("#dvrQ").input_value(), "Evening news")
             page.go_back()
             page.locator("a.dvr-device-link", has_text="Room 1 & TV").first.wait_for()
 

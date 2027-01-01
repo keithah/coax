@@ -15,10 +15,11 @@ const KIND = { recording: "Recording", video: "Video", web: "Web player" };
 export async function mount(el) {
   root = el;
   const params = new URLSearchParams(location.hash.split("?")[1]);
+  const previousCoax = view.coax;
   view.coax = params.get("coax") || "";
   const device = view.coax || params.get("device") || "";
   const filtering = !view.coax && filterSearch?.device === device;
-  if (device || view.device || filtering) Object.assign(view, { device, offset: 0, q: filtering ? filterSearch.q : "" });
+  if (device || view.device || filtering) Object.assign(view, { device, offset: 0, q: filtering ? filterSearch.q : previousCoax || view.coax ? "" : view.q });
   filterSearch = null;
   let cfg = null;
   try { if (!view.coax) cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }

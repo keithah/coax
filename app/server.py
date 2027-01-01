@@ -3270,13 +3270,20 @@ class Handler(BaseHTTPRequestHandler):
         report["home_user"] = self._home_user()
         if not self.device:
             report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
-        failed = self.app.playing.note(*me, target, name, report, recording_title, what)
+        # Commit final totals before acknowledging an end so history is immediately available.
+        # A live player need not wait for a disk write on each heartbeat.
+        deferred = []
+        failed = self.app.playing.note(*me, target, name, report, recording_title, what, None if ended else deferred)
         if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
         if failed:
             log.warning("[%s] the player gave up for %s: %s", self._log_name(name), self._log_viewer(),
                         ", ".join(report["quality"].get("ec") or ["no reason given"]))
-        self._send_no_content()
+        try:
+            self._send_no_content()
+        finally:
+            for save in deferred:
+                save()
         if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
             self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
 
@@ -4297,7 +4304,7 @@ class Handler(BaseHTTPRequestHandler):
         session.limit_by(viewer, self.app.limit_of)
         session.device = self.device and self.device["id"]
         if individual:
-            session.viewer_user = "home-user" if self._home_user() else self.user
+            session.viewer_user = authmod.viewer_label(self.user, self._home_user())
             session.viewer_device = self.device and self.device.get("name")
             session.viewer_id = os.urandom(16).hex()
         self.close_connection = True
@@ -6813,7 +6820,7 @@ class Handler(BaseHTTPRequestHandler):
         except playing.HistoryUnavailable as exc:
             raise ApiError(503, "Device history is unavailable. Check device-history.db in the data folder.") from exc
         page = lazy("app.dvrmon").history_page(rows, now, days, "", self.query.get("q") or "", offset, limit, shown)
-        page["coax"] = dict(name=device["name"], user="home-user" if account.get("default") else account["name"],
+        page["coax"] = dict(name=device["name"], user=authmod.viewer_label(account["name"], account.get("default")),
                             platform=authmod.platform_label(device), used=device["used"],
                             rename=self._full_account() and (self.is_admin or self.account["id"] == device["user"]))
         return self._named(page)
@@ -7802,7 +7809,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if getattr(watch, "session", None):
                 watch.session.viewer_platform = "Web Admin" if self.is_admin else "Web"
-                watch.session.viewer_user = "home-user" if self._home_user() else self.user
+                watch.session.viewer_user = authmod.viewer_label(self.user, self._home_user())
             chunks = watch.pipe.chunks()
             first = next(chunks, None)
             starting.set()
@@ -9494,6 +9501,8 @@ class Handler(BaseHTTPRequestHandler):
         devices = {d["id"]: d for d in self.app.devices.list()}
 
         def describe_device(row):
+            if "user" in row:
+                row["viewer_user"] = authmod.viewer_label(row["user"], row.get("home_user"))
             device = devices.get(row.get("device_id") or row.get("coax_device"))
             if device:
                 row.update(coax_device=device["id"], device=device["name"],

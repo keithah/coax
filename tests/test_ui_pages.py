@@ -390,6 +390,14 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertNotIn("10.0.0.1", html)
         self.assertNotIn(">Channels<", html)
 
+    def test_stop_labels_describe_the_affected_stream(self):
+        fn = re.search(r"^function stopChannelButton\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(ui_esc() + fn + """
+            console.log(JSON.stringify([stopChannelButton({}, 1), stopChannelButton({}, 2), stopChannelButton({}, 2, true)]));
+        """)
+        for html, label in zip(got, ("Stop stream", "Stop stream for all", "Stop shared stream")):
+            self.assertIn(">" + label + "</button>", html)
+
     def test_channels_label_and_individual_coax_stop(self):
         js = source("status.js")
         fns = "".join(re.search(r"^(?:async )?function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
@@ -399,7 +407,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
             const confirmDialog = async () => true, api = {stopStream: async b => { sent = b; }};
             let sent;
             const channels = viewerHtml({c:{name:"Den"}});
-            const home = viewerHtml({c:{app:{user:"default 2", home_user:true}}});
+            const home = viewerHtml({c:{app:{user:"default 2", viewer_user:"home-user"}}});
             const named = viewerHtml({c:{viewer_user:"Sam", viewer_id:"abc"}});
             const dataset = Object.fromEntries([...named.matchAll(/data-([a-z]+)="([^"]*)"/g)].map(m => m.slice(1)));
             onStop({dataset}).then(() => console.log(JSON.stringify([channels,home,named,sent])));

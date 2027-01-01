@@ -69,7 +69,7 @@ class Plays:
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
 
-    def note(self, user, device, ip, target, name, report, recording_title=None, reported_id=None):
+    def note(self, user, device, ip, target, name, report, recording_title=None, reported_id=None, defer=None):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
         that such a report does not bring it back."""
@@ -86,6 +86,9 @@ class Plays:
             same = old if old and old["identity"] == identity else {}
             row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip,
                        target=target, identity=identity, channel=name or same.get("channel", ""), seen=now, started=same.get("started", now), program=same.get("program"))
+            # A recording may disappear before its final report reaches disk.
+            recording_title = recording_title or same.get("recording_title")
+            row["recording_title"] = recording_title
             # Anchor wall time once per continuous play. Clock changes must not add viewing time.
             row["wall_seen"] = same["wall_seen"] + (now - same["seen"]) if same else time.time()
             if "elapsed" in report:   # the app's own count: it outlives a coax restart
@@ -99,7 +102,10 @@ class Plays:
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
         if device and self.history_path:
-            self._remember(key, row, recording_title)
+            if defer is None:
+                self._remember(key, row, recording_title)
+            else:
+                defer.append(lambda: self._remember(key, row, recording_title))
         return row["failed"] and not same.get("failed")
 
     @staticmethod
@@ -119,11 +125,11 @@ class Plays:
         try:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
-                if self._registered and not self._registered(row["device_id"]):
-                    return
                 if not db.execute("PRAGMA user_version").fetchone()[0]:
                     self._setup(db)
                     db.execute("PRAGMA user_version=1")
+                if self._registered and not self._registered(row["device_id"]):
+                    return
                 # The transaction holds the SQLite writer lock. A later report may have reached
                 # disk first, even if the system clock moved backwards. Never overwrite it.
                 with self._lock:
@@ -178,9 +184,12 @@ class Plays:
                 pending.clear()
             except (OSError, sqlite3.Error) as exc:
                 log.warning("Cannot prune device-history.db: %s", exc)
-                if pending and readable:
+                if pending:
                     from app.config import atomic_write
                     try:
+                        if not readable:
+                            # Keep damaged data for recovery without blocking later removal attempts.
+                            os.replace(retry, retry + ".damaged-" + os.urandom(6).hex())
                         atomic_write(retry, json.dumps(sorted(pending)).encode())
                     except OSError as error:
                         log.warning("Cannot save pending device removals: %s", error)
@@ -220,7 +229,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}
