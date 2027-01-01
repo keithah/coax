@@ -116,6 +116,26 @@ class BridgeScenarios(relay.RelayCase):
                 self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
                 self.assertEqual(drm.held()[0][-1], "9")
 
+    def test_mpd_after_license_restores_ad_state_for_the_new_hold(self):
+        ads, drm = self.app.ads, self.app.drm
+        marked = relay.MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>')
+        for initial, allowed in ((relay.MPD, True), (marked, False)):
+            with self.subTest(allowed=allowed):
+                relay.RelayTests.self_served(self, initial)
+                location = self.drm("/3/widevine/manifest")[2]
+                (who, *_), = drm.held()
+                old = drm.current(who)
+                old["seen"] -= relay.drmrelay.HELD_FOR
+                self.assertEqual(drm.held(), [])
+                self.assertEqual(self.drm("/3/widevine/license", relay.KEY_REQUEST)[0], 200)
+                play = drm.current(who)
+                self.assertIsNot(play, old)
+                self.assertFalse(ads.prepare_handoff(who, 3, None, play)[0])
+                relay.RelayTests.self_served(self, relay.MPD)
+                self.assertEqual(relay.RelayTests.get(self, location)[0], 200)
+                self.assertIs(ads._sources[who]["play"], play)
+                self.assertEqual(ads.prepare_handoff(who, 3, None, play)[0], allowed)
+
     def test_license_restores_a_missing_hold_until_a_bridge_switch(self):
         drm = self.app.drm
 

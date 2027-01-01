@@ -528,13 +528,20 @@ class Ads:
             # was when the manifest was sent, including for WARP plays.
             feed = play.get("source") if isinstance(play, dict) else play
             if refresh:
-                # A redirected MPD belongs only to the play that requested it.
                 previous = self._sources.get(viewer)
-                if (not previous or previous["uid"] != uid or previous["play"] is not play
-                        or previous["feed"] != feed):
-                    return
-                if previous.get("url") == url:
-                    previous["at"] = now
+                if previous and previous["play"] is play:
+                    if previous["uid"] != uid or previous["feed"] != feed:
+                        return
+                    if isinstance(url, bytes) and previous.get("dash") and "url" not in previous:
+                        previous["marked"] = previous["marked"] or _dash_cues(url)
+                        previous["at"] = now
+                        return
+                    if previous.get("url") == url:
+                        previous["at"] = now
+                        return
+                elif current is None:
+                    # Only a verified current play can restore missing ad state
+                    # when a license renewed the hold before the first MPD.
                     return
             else:
                 self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
@@ -609,7 +616,7 @@ class Ads:
         if not source or source["uid"] != uid:
             return False, None
         asked = time.monotonic()
-        # A redirected MPD can acquire cues after the first read. Relayed MPDs use dash_update.
+        # A redirected MPD can acquire cues after the first read. Relayed MPDs are checked on receipt.
         spans = self._announced(source) if "url" in source and not (source.get("dash") and source["marked"]) else []
         with self._lock:
             if self._sources.get(viewer) is not source:  # the address changed during the read
