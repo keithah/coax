@@ -798,7 +798,7 @@ def _rewrite(obj, users, marker, home_admin):
 class Sessions:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "sessions.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # Links.poll holds this across the final check and mint
         self.load()
 
     def load(self):
@@ -871,7 +871,7 @@ class Devices:
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "devices.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # Links.poll holds this across the final check and mint
         self.load()
 
     def load(self):
@@ -1098,7 +1098,8 @@ class Links:
             return result
 
     def poll(self, device_code, prepare, registration=lambda: ("", False), none_made=lambda: True,
-             credential_alive=lambda credential, user: False, redeem=lambda proof: "expired"):
+             credential_alive=lambda credential, user: False, redeem=lambda proof: "expired",
+             credential_lock=None):
         """Return pending, slow_down, expired or the result of create().
         Remote account reads and directory redemption run outside the links lock.
         Recheck the exact approval, deadline, registration and authorization before
@@ -1132,7 +1133,7 @@ class Links:
                 del self.items[device_code]
                 return made
 
-        if not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
+        if credential_lock is None or not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
             return "expired"
         proof = hashlib.sha256(device_code[7:].encode()).hexdigest()
         key = "remote:" + proof
@@ -1186,14 +1187,19 @@ class Links:
             if not current(approval):
                 return "expired"
             url, active = registration()
-            if not authorized(approval) or approval["url"] != url or not active:
+            # Automatic eviction takes only the credential store lock. Hold it
+            # through insertion, in the same sessions-before-devices order as restore.
+            with credential_lock(approval["credential"]):
+                if not current(approval):
+                    return "expired"
+                if not authorized(approval) or approval["url"] != url:
+                    del self.items[key]
+                    return "expired"
+                if result == "slow_down":
+                    approval["redeeming"] = False
+                    return result if active else "pending"
                 del self.items[key]
-                return "expired"
-            if result == "slow_down":
-                approval["redeeming"] = False
-                return result
-            del self.items[key]
-            return create() if result == "ready" else "expired"
+                return create() if active and result == "ready" else "expired"
 
     def end_user(self, name):
         """Drop what the account approved and no TV has collected yet."""

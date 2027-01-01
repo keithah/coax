@@ -3166,9 +3166,12 @@ class Handler(BaseHTTPRequestHandler):
         def registration():
             return self.app.discovery.registration(check_accounts=False)
 
+        def credential_lock(credential):
+            return self.app.devices.lock if credential[0] == "device" else self.app.sessions.lock
+
         device_code = self._body_object(limit=4096).get("device_code")
         answer = self.app.links.poll(device_code, prepare, registration, self.app.users.none_made,
-                                    self.app.pairing_credential_alive, self.app.discovery.redeem)
+                                    self.app.pairing_credential_alive, self.app.discovery.redeem, credential_lock)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):

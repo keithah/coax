@@ -988,6 +988,56 @@ class LinkApiTests(ClientApiCase):
         self.assertIn("token", self.poll(link)[1])
         self.assertEqual(self.poll(link)[1], {"status": "expired"})
 
+    def test_remote_v2_issuer_cannot_be_evicted_between_check_and_mint(self):
+        self.discovery()
+        devices = self.app.devices
+        original = devices.create
+        for issuer in (devices, self.app.sessions):
+            if issuer is devices:
+                phone = self.login("Sam")[1]["token"]
+                self.assertEqual(self.approve("7K4M9P2D", token=phone)[0], 200)
+            else:
+                self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+            acquired = []
+
+            def try_eviction():
+                acquired.append(issuer.lock.acquire(blocking=False))
+                if acquired[-1]:
+                    issuer.lock.release()
+
+            def create(*args, **kwargs):
+                other = threading.Thread(target=try_eviction)
+                other.start()
+                other.join()
+                return original(*args, **kwargs)
+
+            with mock.patch.object(devices, "create", create):
+                self.assertIn("token", self.poll({"device_code": "remote:" + "a" * 64})[1])
+            self.assertEqual(acquired, [False])
+
+    def test_remote_v2_directory_429_during_renewal_keeps_original_deadline(self):
+        service = self.discovery()
+        service.call.return_value["remaining"] = 10
+        link = {"device_code": "remote:" + "a" * 64}
+
+        def lapse(path, **body):
+            service.until = 0
+            raise discovery.ClaimLimited()
+
+        for retry in (105, 110):
+            with mock.patch.object(auth.time, "monotonic", return_value=100):
+                self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+                service.call.side_effect = lapse
+                self.assertEqual(self.poll(link)[1], {"status": "pending"})
+                service.call.side_effect = None
+                service.sync()
+            with mock.patch.object(auth.time, "monotonic", return_value=retry):
+                answer = self.poll(link)[1]
+                if retry < 110:
+                    self.assertIn("token", answer)
+                else:
+                    self.assertEqual(answer, {"status": "expired"})
+
     def test_remote_v2_enforces_issued_deadline(self):
         service = self.discovery()
         service.call.return_value["remaining"] = 2
