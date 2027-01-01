@@ -141,6 +141,12 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
 
         return page, refresh
 
+    def confirm_with_keyboard(self, page):
+        button = page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]")
+        # Let the modal's first frame set focus before pressing Enter on the confirm button.
+        button.evaluate("() => new Promise(resolve => requestAnimationFrame(() => resolve()))")
+        button.press("Enter")
+
     def assert_focused(self, target):
         self.assertTrue(target.evaluate("el => el === document.activeElement"))
 
@@ -206,7 +212,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                     with page.expect_request(url):
                         button.press("Enter")
                         if action == "upload":
-                            page.locator("#modalRoot [data-ok]").press("Enter")
+                            self.confirm_with_keyboard(page)
                     page.evaluate("""async () => (await import('/pages/settings.js')).redrawSettings()""")
                     self.assertEqual(button.get_attribute("aria-disabled"), "true")
                     button.press("Enter")
@@ -266,7 +272,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
             refresh("backups", "backups", {"last_backup": "Changed", "backups": [{"name": "one.zip"}]})
             page.get_by_text("Changed", exact=True).wait_for()
             with page.expect_request("**/api/dvr/backups/restore?*"):
-                page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]").press("Enter")
+                self.confirm_with_keyboard(page)
             self.assert_focused(restore)
             page.locator('[data-dvrclient="a"]').press("Enter")
             page.locator('[data-dvrf="key"]').wait_for()
@@ -304,7 +310,7 @@ assert.deepEqual(requests, ["KXYZ", "WXYZ", "KABC", "KXYZ"]);
                 with page.expect_request(f"**/api/dvr/{path}?*") as sent:
                     button.press("Enter")
                     if confirm:
-                        page.locator("#modalRoot .modal-backdrop:not(.closing) [data-ok]").press("Enter")
+                        self.confirm_with_keyboard(page)
                 self.assertEqual(sent.value.method, "POST")
                 return button
 
