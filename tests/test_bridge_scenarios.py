@@ -1,0 +1,83 @@
+"""Bridge decisions through the local HTTP server and fake FastChannels."""
+from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
+from types import SimpleNamespace
+from unittest import mock
+
+from tests import test_drm_relay as relay
+
+
+class BridgeScenarios(relay.RelayCase):
+    limit_one = relay.StatusTests.limit_one
+    bridge_choice = relay.StatusTests.bridge_choice
+
+    def setUp(self):
+        super().setUp()
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+
+    def test_three_concurrent_checks_choose_one_starter(self):
+        tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]
+        barrier = threading.Barrier(3, timeout=5)
+        choose = self.app.hub.bridge_choice
+
+        def together(*args, **kwargs):
+            barrier.wait()
+            return choose(*args, **kwargs)
+
+        with mock.patch.object(self.app.hub, "bridge_choice", side_effect=together), ThreadPoolExecutor(3) as pool:
+            choices = list(pool.map(self.bridge_choice, tokens))
+        self.assertCountEqual(choices, ["direct", "start", "warming"])
+        self.assertEqual(len(self.app.hub._bridge_plans), 1)
+
+    def ready_session(self):
+        stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
+                                 handoff=mock.Mock(return_value=True))
+        session = SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
+                                  no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        return session
+
+    def test_lost_bridge_during_ad_join_keeps_direct_play(self):
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, drm = self.app.hub, self.app.drm
+        (who, *_), = drm.held()
+        play = drm.current(who)
+        for loss in ("departure", "failure"):
+            with self.subTest(loss=loss):
+                session = self.ready_session()
+                stream = session.share
+                joined = mock.Mock(session=session, dropped=False)
+
+                def join(*args, **kwargs):
+                    stream.live.append(joined)
+                    if loss == "departure":
+                        joined.dropped = True
+                        stream.live.remove(joined)
+                    else:
+                        stream.ended = True
+                    return joined
+
+                with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", side_effect=join):
+                    check = hub.begin_bridge_check(who)
+                    self.assertTrue(hub.bridge_handoff(3, session.cur_key, who, 4, play, check=check))
+                    stream.handoff.assert_called_once_with(check, 4)
+                    headers = {"Authorization": "Bearer " + self.token}
+                    self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+                    joined.close.assert_called_once_with()
+                    self.assertIs(drm.current(who), play)
+                    self.assertNotIn(who, hub._bridge_plans)
+
+    def test_unmarked_playlist_can_join_without_a_break(self):
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub = self.app.hub
+        (who, *_), = self.app.drm.held()
+        session = self.ready_session()
+        body = b"#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nvideo.ts\n"
+        with mock.patch.object(hub, "_sessions", [session]), \
+                mock.patch.object(relay.renditions, "read", return_value=(200, body, relay.CDN, None)) as read:
+            reply = self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]
+            self.assertEqual(reply["bridge"], "ready")
+            read.assert_called()
+            session.share.handoff.assert_called_once_with(hub._bridge_checks[who], None)
