@@ -640,6 +640,30 @@ class AdsTests(RelayCase):
         self.assertIsNotNone(viewer)
         return viewer
 
+    def test_delayed_backup_answer_invalidates_handoff_before_or_during_join(self):
+        self.media = playlist(12)
+        self.playing_bridge(tables() + picture(50))
+        hub, relay = self.app.hub, self.app.drm
+        who = relay.held()[0][0]
+        play = relay.current(who)
+
+        def answer(sid):
+            with mock.patch.object(relay, "viewer", return_value=who):
+                self.assertIs(relay.note(play["user"], None, "ip", 3, play["channel"], play["system"],
+                                         ("fc1", sid), asked=play["seen"]), play)
+
+        for during in (False, True):
+            answer("9")
+            self.assertEqual(self.bridge(), "ready")
+            if not during:
+                answer("10")
+            joined = mock.Mock()
+            with mock.patch.object(hub, "_join", side_effect=lambda *a, **kw: answer("10") or joined) as join:
+                self.assertIsNone(hub.bridge_view("u3", who, "ip", "app", play, relay=relay))
+                self.assertEqual(join.called, during)
+                self.assertEqual(joined.close.called, during)
+            self.assertIs(relay.current(who), play)
+
     def test_newer_denial_supersedes_a_poll_still_checking_the_break(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))

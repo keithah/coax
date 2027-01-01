@@ -1818,6 +1818,17 @@ class StatusTests(RelayCase):
         [(ref, provider)] = opening.call_args.args[1]
         self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
 
+    def test_non_fastchannels_check_cancels_previous_arrival_but_clock_does_not(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        for query in ("?clock=1", ""):
+            status, body, _ = self.request("GET", "/client/v1/channels/1/bridge" + query,
+                                           headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["bridge"], "direct")
+            self.assertEqual(bool(self.app.hub._bridge_plans), bool(query))
+
     def test_bridge_plan_rejects_another_channel_or_a_changed_primary_feed(self):
         self.limit_one()
         self.groups["10"] = self.groups["9"]  # same priority, so the new first ref wins

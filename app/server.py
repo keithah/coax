@@ -3183,13 +3183,17 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        ref, provider = lazy("app.pvr").primary_feed(cfg, found[0])
-        if not self.app.hub or not provider or provider.get("type") != "fastchannels":
+        if not self.app.hub:
             return {"bridge": "direct"}
-        source = (provider["id"], str(ref["stream_id"]))
         relay = self.app.drm
         viewer = relay.viewer(self.user, self.device, self.client_address[0])
-        if self.query.get("clock") == "1":
+        clock_only = self.query.get("clock") == "1"
+        check = None if clock_only else self.app.hub.begin_bridge_check(viewer)
+        ref, provider = lazy("app.pvr").primary_feed(cfg, found[0])
+        if not provider or provider.get("type") != "fastchannels":
+            return {"bridge": "direct"}
+        source = (provider["id"], str(ref["stream_id"]))
+        if clock_only:
             try:
                 position = float(self.query["position"]) if "position" in self.query else None
             except ValueError:
@@ -3212,7 +3216,6 @@ class Handler(BaseHTTPRequestHandler):
             if start_in is not None:
                 reply["start_in"] = start_in
             return reply
-        check = self.app.hub.begin_bridge_check(viewer)
         play = relay.current(viewer)
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"

@@ -1814,13 +1814,12 @@ class Hub:
         if provider.get("type") != "fastchannels" or \
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
             return refused("route unavailable")
-        arrival_uid = None
-        if arrival:
-            from app.guide import output
-            arrival_uid = pvr.channel_uid(channel, output)
+        from app.guide import output
+        uid = pvr.channel_uid(channel, output)
+        match = {"arrival_uid": uid} if arrival else {"handoff": (uid, feed)}
 
         def eligible():
-            return relay is None or relay.eligible(viewer, play, arrival_uid=arrival_uid, until=until)
+            return relay is None or relay.eligible(viewer, play, until=until, **match)
 
         if not eligible():
             return refused("play changed or needs a handoff")
@@ -1835,7 +1834,7 @@ class Hub:
             # The scan runs unlocked. A newer decision must win even if it chose direct.
             with self._lock:
                 if (current_locked()
-                        and (relay is None or relay.switched(viewer, play, arrival_uid=arrival_uid, until=until))):
+                        and (relay is None or relay.switched(viewer, play, until=until, **match))):
                     return joined
             joined.close()
             return refused("decision expired or play changed")

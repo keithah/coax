@@ -636,20 +636,23 @@ class Relay:
             play["seen"] = time.monotonic()
             return True
 
-    def _eligible_locked(self, viewer, play, arrival_uid, until, now):
+    def _eligible_locked(self, viewer, play, arrival_uid, handoff, until, now):
         # Only explicit handoffs match the ad break. A heartbeat can revive even a backup.
+        # A delayed license answer can update the source on the same play during a join.
+        if handoff is not None and (play is None or (play["uid"], play["source"]) != handoff):
+            return False
         return (self._plays.get(viewer) is play and (until is None or now < until)
                 and (play is None or play["uid"] != arrival_uid or play["seen"] + PLAY_FOR <= now))
 
-    def eligible(self, viewer, play, *, arrival_uid=None, until=None):
+    def eligible(self, viewer, play, *, arrival_uid=None, handoff=None, until=None):
         with self._lock:
-            return self._eligible_locked(viewer, play, arrival_uid, until, time.monotonic())
+            return self._eligible_locked(viewer, play, arrival_uid, handoff, until, time.monotonic())
 
-    def switched(self, viewer, play, *, arrival_uid=None, until=None):
+    def switched(self, viewer, play, *, arrival_uid=None, handoff=None, until=None):
         """A successful bridge tune supersedes pending answers, even if there was no direct play."""
         with self._lock:
             now = time.monotonic()
-            if not self._eligible_locked(viewer, play, arrival_uid, until, now):
+            if not self._eligible_locked(viewer, play, arrival_uid, handoff, until, now):
                 return False
             self._left[viewer] = now
             self._plays.pop(viewer, None)
