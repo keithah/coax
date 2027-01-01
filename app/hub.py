@@ -1795,13 +1795,11 @@ class Hub:
         with self._lock:
             plan = self._bridge_plans.pop(viewer, None)
             check = self._bridge_checks.get(viewer)
-        joined = None
         try:
-            joined = self._tune_bridge(cfg, channel, viewer, ip, agent, play, relay, plan, check)
-            return joined
+            return self._tune_bridge(cfg, channel, viewer, ip, agent, play, relay, plan, check)
         finally:
-            # Keep the starter reserved throughout the tune, even while the lock is free.
-            if joined is None and plan and plan[3] is None:
+            # The reservation covers the tune. A live session counts on its own.
+            if plan and plan[3] is None:
                 with self._lock:
                     if self._bridge_checks.get(viewer) is check:
                         self._arrivals.pop(viewer, None)

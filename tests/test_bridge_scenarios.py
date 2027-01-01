@@ -32,6 +32,20 @@ class BridgeScenarios(relay.RelayCase):
         self.assertCountEqual(choices, ["direct", "start", "warming"])
         self.assertEqual(len(self.app.hub._bridge_plans), 1)
 
+    def test_starter_closes_before_first_read(self):
+        tablet = self.login(device_name="Tablet")[1]["token"]
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        hub = self.app.hub
+        who, = hub._bridge_plans
+        viewer = hub.bridge_view("u3", who, "127.0.0.1", "test")
+        self.assertIsNotNone(viewer)
+        try:
+            self.assertEqual(self.bridge_choice(tablet), "warming")
+        finally:
+            viewer.close()
+        self.assertEqual(self.bridge_choice(tablet), "start")
+
     def test_failed_starter_releases_waiting_device(self):
         tablet = self.login(device_name="Tablet")[1]["token"]
         self.assertEqual(self.bridge_choice(self.token), "direct")
