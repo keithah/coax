@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+from app.engine.inputclock import InputClock
 from app.guide import output
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -316,6 +317,7 @@ class StoreTests(unittest.TestCase):
         def restart():
             ns = load_store(segments)
             ns.update(SEGSTORE=segments, st=state, collections=collections, threading=threading, json=json,
+                      INPUT=InputClock(ns["log"]), mono=lambda: 123.5,
                       admarks=mock.Mock(), src="main", cur="main", RSW=60, RST=True, VIEWER=None, LIMIT=None,
                       AOUT=[()], TRANSCODE=False, DRMS={}, Qs=[0], off=0, xb=0, pk=1, skf=False, tout=0, tgt=6)
             exec(startup, ns)
@@ -323,11 +325,13 @@ class StoreTests(unittest.TestCase):
 
         ns = restart()
         ns["store_seg"](104, 6.0, b"A", "main")
+        ns["INPUT"].accepted(121.0, 4, 0)
         with mock.patch("time.monotonic", return_value=123.5):
             ns["save"]()
         with open(state) as f:
             saved = json.load(f)
         self.assertEqual(saved["store_mono"], 123.5)
+        self.assertEqual(saved["input_age"], 2.5)
         self.assertTrue(saved["store_id"])
         self.assertEqual(saved["store_id"], ns["store_id"][0])
         warm = restart()

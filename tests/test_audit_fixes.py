@@ -76,7 +76,7 @@ class AuditFixes(ApiTestCase):
         self.assertEqual((guide["xmltv_provider"], guide["xmltv_id"]), ("", ""))
 
     def test_deleting_a_provider_drops_its_held_suggestions_and_its_id_is_never_reused(self):
-        self.add_provider()
+        self.refreshed_provider()
         p2 = self.add_provider(name="Provider B")
         self.assertEqual(p2["id"], "p2")
         status, ch, _ = self.request("POST", "/api/channels", {"name": "CNN", "streams": [
