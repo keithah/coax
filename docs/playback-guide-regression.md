@@ -8,6 +8,100 @@ A buffered viewer can be on a different clock from the live engine. A retune can
 
 Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hub tests.test_hlsloop_store tests.test_hlscut`. Include failed transfers, repeated timestamps, reordered pictures, late requests, shared viewers and warm restarts. Run `tests.test_quality_ffmpeg` with the image's FFmpeg to check that decoded audio and video continue across a switch.
 
+### Continuity at the tuner
+
+Run the fast packet, clock and shared reader tests on the host. Run the HTTP checks with Jellyfin FFmpeg
+8.1.3 and ffprobe in the coax image. The default image run covers a short pause and a compatible manual
+switch on each input. The extended run adds two successive outages per input, a recording and automatic
+failover with software transcoding. Allow several minutes for real reserve depletion and recovery.
+A skipped case leaves that check open. Run from the repository root as a non-root user.
+
+```sh
+python3 -m unittest tests.test_playback_continuity.Fast
+image=ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence --entrypoint python3 "$image" -B -m unittest -v tests.test_playback_continuity
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_EXTENDED=1 --entrypoint python3 "$image" \
+  -B -m unittest -v tests.test_playback_continuity
+```
+
+The local feeds share a 25 fps frame counter. A white bar identifies program video, the next bar
+identifies the source and the remaining bars encode the counter. Audio pulses start on whole seconds.
+The uninterrupted opening of each tune supplies its own control with the same codec and rate settings.
+After settling, the pulse offset may differ from the control by one frame and one AAC access unit
+(1,920 + 1,024 samples at 48 kHz). Check decoded presentation times separately from packet decode times.
+At deliberate disconnect the encoder can have sent a reference picture ahead of intervening B frames.
+In one TS capture the final decode time was 3,729,600 ticks and the last two displayed frames had
+timestamps 3,733,200 and 3,740,400. The final backup pair alone may span up to four 25 fps frame
+periods when both are at or beyond the last decode time and the bars and timestamps agree exactly.
+On failure, look under `$out` for the capture directory. Inspect the original HTTP body in `viewer.ts`, `viewer.csv` (monotonic arrival time,
+cumulative bytes, null packets and video starts), `manifest.jsonl` (stages, live segment number,
+reserve, process and session event kinds), `decoder.log` and any completed runs in `offsets.jsonl`.
+The fixture deletes successful captures. Each segment spans 50 frames and the segment number in
+the manifest is the next publication. The backup starts at the fault boundary by default.
+Run `python3 -m unittest tests.test_screen tests.test_hlscut tests.test_drm_relay tests.test_recordings_recorder`
+for screen eligibility, HLS delivery and protected paths.
+
+#### Open follow-up 1. Prevent audio clock reversal on automatic HLS failover
+
+With 720p25 software transcoding, audio DTS moved from 2,951,520 to 2,950,080 ticks
+at takeover, a 16 ms reversal. Run from the repository root as a non-root user.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_EXTENDED=1 --entrypoint python3 \
+  ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
+  -m unittest -v tests.test_playback_continuity.Tuner.test_auto_hls
+```
+
+Close when this case runs without skipping, each track’s unwrapped DTS stays nondecreasing
+through automatic takeover and the same HTTP response carries decodable audio and video
+on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
+
+#### Open follow-up 2. Prevent replay when switching between overlapping live windows
+
+With both sources offering the full 30-second window, a manual switch replayed source time
+from frame 676 to 50 with HLS and from 399 to 350 with TS. Exact frames depend on switch timing.
+Run from the repository root as a non-root user.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_OVERLAP=1 --entrypoint python3 \
+  ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
+  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_hls tests.test_playback_continuity.Tuner.test_switch_ts
+```
+
+Close when both cases run without skipping and decode both sources on one response per tune.
+With the full window still available, the decoded frame counter must never go backwards or
+lose runs outside the injected gap. The primary must never reappear after backup video begins.
+Check the same 2,944-sample pulse tolerance and confirm final disconnect releases the slot.
+
+### Failure screen benchmark
+
+Before changing how coax renders failure messages, run this smoke check from the repository root
+on Linux. It uses synthetic names and reasons alongside a healthy stream.
+
+```sh
+IMAGE_ID=$(docker image inspect ghcr.io/keithah/coax:latest --format '{{.Id}}')
+docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint python3 "$IMAGE_ID" \
+  scripts/benchmark-screens.py --trials 1 --format h264-aac --failures 1 > smoke.json
+```
+
+**Smoke only.** One cold and warm pair on an x86_64 Core i5-11320H with Jellyfin FFmpeg 8.1.3
+(image cb6821fb31c2) took 93.0 ms and 59.3 ms respectively to the first decodable message.
+CPU time was 1.32 s and 1.30 s over the ten-second runs. Neither had a healthy stream gap over 100 ms.
+
+Keep on-demand rendering pending comparative data. One pair cannot establish a p95 improvement.
+For a comparison, run the current code and the proposed change on the same quiet host with the
+same image ID. Replace all script arguments with `--trials 30` and save separate JSON files.
+This covers one and three failures for H.264/AAC, H.264/AC-3 and HD HEVC/AAC.
+Compare cold and warm results separately for median and p95 delay, CPU time, peak memory,
+temporary storage and healthy stream gaps. Include any preparation costs.
+
 ## DVR sync and XMLTV
 
 A sync pass reads the current configuration under the DVR lock before each lineup. A shared XMLTV rebuild writes every lineup, so it must include changes already published by another Add or Sync. Edits also schedule a later pass. Pending guide refreshes stay on the list until they succeed.
