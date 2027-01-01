@@ -1696,7 +1696,7 @@ class Hub:
     def _current_check_locked(self, viewer, check):
         return self._bridge_checks.get(viewer) is check and time.monotonic() < check[0]
 
-    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None, *, check):
+    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None, *, check, can_arrive=None):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
         sid = str(ref["stream_id"])
@@ -1715,7 +1715,7 @@ class Hub:
                 return "warming"
             now = time.monotonic()
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
-            if not playing and viewer in audience:
+            if not playing and (viewer in audience or (can_arrive and not can_arrive())):
                 return "direct"
             sessions = self._bridges_locked(feed)
             for session in sessions:
@@ -1737,6 +1737,8 @@ class Hub:
                 choice = "direct"
                 if not sessions and len(audience) + len(recent) + 1 >= threshold \
                         and self._bridge_room_locked(provider, ref, viewer)[0]:
+                    if can_arrive and not can_arrive():
+                        return "direct"
                     choice = "start"
                 if choice == "start":
                     self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, None, play, True)
@@ -1750,6 +1752,8 @@ class Hub:
         with self._lock:
             if not self._current_check_locked(viewer, check):
                 return "warming"
+            if can_arrive and not can_arrive():
+                return "direct"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
             self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), check, play, True)
@@ -1783,7 +1787,7 @@ class Hub:
             self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play, False)
             return True
 
-    def bridge_view(self, uuid, viewer, ip, agent, play=None, *, switched=None):
+    def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
         """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
         from app.providers import fastchannels
         from app import pvr
@@ -1810,14 +1814,15 @@ class Hub:
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
             return refused("route unavailable")
         arrival_uid = None
-        if arrival and play is not None:
-            # A license or heartbeat can revive the same row during the picture scan.
-            # Only an explicit handoff has checked the direct player's ad break.
-            from app import drmrelay
+        if arrival:
             from app.guide import output
             arrival_uid = pvr.channel_uid(channel, output)
-            if play["uid"] == arrival_uid and play["seen"] + drmrelay.PLAY_FOR > time.monotonic():
-                return refused("direct play needs a handoff")
+
+        def eligible():
+            return relay is None or relay.eligible(viewer, play, arrival_uid=arrival_uid, until=until)
+
+        if not eligible():
+            return refused("play changed or needs a handoff")
 
         def current_locked():
             return (check and self._current_check_locked(viewer, check) and time.monotonic() < until
@@ -1829,7 +1834,7 @@ class Hub:
             # The scan runs unlocked. A newer decision must win even if it chose direct.
             with self._lock:
                 if (current_locked()
-                        and (switched is None or switched(viewer, play, arrival_uid=arrival_uid, until=min(until, check[0])))):
+                        and (relay is None or relay.switched(viewer, play, arrival_uid=arrival_uid, until=min(until, check[0])))):
                     return joined
             joined.close()
             return refused("decision expired or play changed")
@@ -1858,7 +1863,7 @@ class Hub:
 
                 def still_needed():
                     return (current_locked() and not self._bridges_locked(feed)
-                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim)
+                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim and eligible())
 
                 try:
                     if evict(pids, channel.get("name"), owner, lines={victim}, guard=still_needed):

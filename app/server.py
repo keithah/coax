@@ -3218,7 +3218,8 @@ class Handler(BaseHTTPRequestHandler):
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:
             return {"bridge": "direct"}
-        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play, check=check)
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play,
+                                            check=check, can_arrive=lambda: relay.eligible(viewer, play, arrival_uid=int(uid)))
         if playing_now:
             try:
                 date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
@@ -4361,7 +4362,7 @@ class Handler(BaseHTTPRequestHandler):
             who = self.app.drm.viewer(self.user, self.device, self.client_address[0])
             play = self.app.drm.current(who)
             session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""),
-                                      play, switched=self.app.drm.switched)
+                                      play, relay=self.app.drm)
             if session is None:
                 raise ApiError(409, "The shared stream is no longer available.")
             session.bridge_viewer = who

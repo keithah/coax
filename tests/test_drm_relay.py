@@ -1879,6 +1879,38 @@ class StatusTests(RelayCase):
                 attempt.assert_called_once()
                 hold.stop.assert_not_called()
 
+    def test_changed_direct_play_cannot_displace_a_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        play["source"] = ("fc1", "10")
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertNotIn(who, hub._bridge_plans)
+        for change in ("revived", "replaced"):
+            play["seen"] -= drmrelay.PLAY_FOR
+            self.assertEqual(self.bridge_choice(self.token), "start")
+
+            def busy(*args, **kwargs):
+                if change == "revived":
+                    self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+                else:
+                    relay.note("Sam", {"id": who[0], "name": "TV"}, "ip", 4, "Two", "fairplay", ("fc1", "10"))
+                    self.assertIsNot(relay.current(who), play)
+                return None, True
+
+            with mock.patch.object(hub, "_open", side_effect=busy) as attempt:
+                headers = {"Authorization": "Bearer " + self.token}
+                self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+                attempt.assert_called_once()
+                hold.stop.assert_not_called()
+
     def cross_line_watch(self):
         hub = self.app.hub
         provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
@@ -2051,7 +2083,8 @@ class StatusTests(RelayCase):
         session = types.SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", return_value=None) as join:
-            self.assertEqual(self.bridge_choice(self.token), "ready")
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+            self.assertNotIn(who, hub._bridge_plans)
             self.assertIs(relay.current(who), play)
             status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
             self.assertEqual(status, 409)
@@ -2085,15 +2118,15 @@ class StatusTests(RelayCase):
 
                     if race == "active backup":
                         play.update(source=("fc1", "10"), seen=time.monotonic())
-                    else:
-                        play["seen"] -= drmrelay.PLAY_FOR
+                        self.assertEqual(self.bridge_choice(self.token), "direct")
+                        self.assertNotIn(who, hub._bridge_plans)
+                        continue
+                    play["seen"] -= drmrelay.PLAY_FOR
                     self.assertEqual(self.bridge_choice(self.token), "ready")
                     with mock.patch.object(hub, "_join", side_effect=join) as attempt:
                         self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
-                    if race == "active backup":
-                        attempt.assert_not_called()
-                    else:
-                        joined.close.assert_called_once_with()
+                    attempt.assert_called_once()
+                    joined.close.assert_called_once_with()
                     self.assertIs(relay.current(who), play)
 
     def test_delayed_bridge_arrival_cannot_replace_a_matched_ad_picture(self):

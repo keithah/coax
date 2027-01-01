@@ -636,14 +636,20 @@ class Relay:
             play["seen"] = time.monotonic()
             return True
 
+    def _eligible_locked(self, viewer, play, arrival_uid, until, now):
+        # Only explicit handoffs match the ad break. A heartbeat can revive even a backup.
+        return (self._plays.get(viewer) is play and (until is None or now < until)
+                and (play is None or play["uid"] != arrival_uid or play["seen"] + PLAY_FOR <= now))
+
+    def eligible(self, viewer, play, *, arrival_uid=None, until=None):
+        with self._lock:
+            return self._eligible_locked(viewer, play, arrival_uid, until, time.monotonic())
+
     def switched(self, viewer, play, *, arrival_uid=None, until=None):
         """A successful bridge tune supersedes pending answers, even if there was no direct play."""
         with self._lock:
             now = time.monotonic()
-            if self._plays.get(viewer) is not play or (until is not None and now >= until):
-                return False
-            # A heartbeat during the join can revive even a backup on the same channel.
-            if play is not None and play["uid"] == arrival_uid and play["seen"] + PLAY_FOR > now:
+            if not self._eligible_locked(viewer, play, arrival_uid, until, now):
                 return False
             self._left[viewer] = now
             self._plays.pop(viewer, None)
