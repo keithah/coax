@@ -1852,6 +1852,33 @@ class StatusTests(RelayCase):
                 build.assert_called_once()
             holder.stop.assert_called_once()
 
+    def test_stale_bridge_start_cannot_displace_a_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        for change in ("superseded", "expired"):
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            who, = hub._bridge_plans
+            deadline = hub._bridge_plans[who][0]
+
+            def busy(*args, **kwargs):
+                self.assertNotIn(who, hub._bridge_plans)
+                if change == "superseded":
+                    hub.begin_bridge_check(who)
+                else:
+                    clock.monotonic.return_value = deadline
+                return None, True
+
+            with mock.patch.object(hubmod, "time", wraps=hubmod.time) as clock, \
+                    mock.patch.object(hub, "_open", side_effect=busy) as attempt:
+                self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+                attempt.assert_called_once()
+                hold.stop.assert_not_called()
+
     def cross_line_watch(self):
         hub = self.app.hub
         provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")

@@ -1819,12 +1819,16 @@ class Hub:
             if play["uid"] == arrival_uid and play["seen"] + drmrelay.PLAY_FOR > time.monotonic():
                 return refused("direct play needs a handoff")
 
+        def current_locked():
+            return (check and self._current_check_locked(viewer, check) and time.monotonic() < until
+                    and (align is None or align is check))
+
         def accept(joined):
             if not joined:
                 return refused("session or picture changed")
             # The scan runs unlocked. A newer decision must win even if it chose direct.
             with self._lock:
-                if (check and self._current_check_locked(viewer, check) and (align is None or align is check)
+                if (current_locked()
                         and (switched is None or switched(viewer, play, arrival_uid=arrival_uid, until=min(until, check[0])))):
                     return joined
             joined.close()
@@ -1839,6 +1843,9 @@ class Hub:
             return accept(joined)
 
         def start():
+            with self._lock:
+                if not current_locked():
+                    return None, False
             return self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
 
         session, full = start()
@@ -1850,7 +1857,8 @@ class Hub:
                 evict = self._evict_watch if isinstance(victim, WatchSession) else self._evict_hold
 
                 def still_needed():
-                    return not self._bridges_locked(feed) and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim
+                    return (current_locked() and not self._bridges_locked(feed)
+                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim)
 
                 try:
                     if evict(pids, channel.get("name"), owner, lines={victim}, guard=still_needed):
