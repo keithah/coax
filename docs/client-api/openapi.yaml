@@ -683,9 +683,9 @@ paths:
               properties:
                 user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
                 role:
-                  description: The most the TV can do. Defaults to viewer for six digits and the caller's role for local codes.
+                  description: The most the TV can do. Remote codes grant persistent Viewer-only access; remote-paired devices cannot elevate with a profile PIN, manage the account, or approve other devices. Local codes default to the caller's role.
                   $ref: "#/components/schemas/Role"
-                away: {type: boolean, description: "True requires a six-digit code or returns 400. Six-digit codes automatically use remote discovery. A signed-in browser or app can approve. Local codes always contain a letter."}
+                away: {type: boolean, description: "True requires an eight-character Crockford Base32 code or returns 400. Eight-character codes automatically use remote discovery. Legacy six-digit remote codes are rejected. A signed-in browser or app can approve. Local codes always contain a letter."}
                 own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:

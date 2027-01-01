@@ -71,16 +71,16 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
     def test_cancelling_the_away_warning_never_submits(self):
         got = self.run_js("""let warning;
 confirmDialog = async ({ message }) => { warning = message; return false; };
-el("code").value = "012345"; await submit();
+el("code").value = "0A23B45C"; await submit();
 console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
         self.assertIn("Never approve", got[0])
         self.assertEqual(got[1:], [1, False])
 
     def test_away_code_asks_for_viewer_and_shows_the_approved_address(self):
-        got = self.run_js("""el("code").value = "012 345"; await submit();
+        got = self.run_js("""el("code").value = "0A23 B45C"; await submit();
 console.log(JSON.stringify([sent.at(-1)[2], el("codeDone").textContent]));""",
                           approve=(200, {"away": True, "device_name": "Remote TV abc123", "away_url": "https://tv.example.org"}))
-        self.assertEqual(got, [{"user_code": "012 345", "own": True, "role": "viewer"},
+        self.assertEqual(got, [{"user_code": "0A23 B45C", "own": True, "role": "viewer"},
                                "Approved Remote TV abc123. Choose Connect only if the TV shows https://tv.example.org."])
 
     def test_a_wrong_code_says_why(self):

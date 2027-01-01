@@ -65,7 +65,7 @@ $("tvCode").addEventListener("submit", async (e) => {
     if (isAwayCode(body.user_code)) {
       const approved = await confirmDialog({
         title: `Link TV with code ${body.user_code}?`,
-        message: awayWarning,
+        message: `${awayWarning} Approving as ${$("xtreamUser").textContent} at ${location.origin}.`,
         confirm: "Approve",
       });
       if (!approved) {

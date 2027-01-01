@@ -1,7 +1,7 @@
-// Six digits always require a signed-in account and default to viewer access.
+// Eight-character codes always require a signed-in account and grant Viewer access only.
 // The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in it gets the
 // default user, and the page asks for the role without picking one (and for that user's PIN when it has one).
-// QR links use ?code= for local codes and ?away= for six digits. The latter takes precedence
+// QR links use ?code= for local codes and ?away= for eight-character codes. The latter takes precedence
 // and hides the QR code on arrival.
 import { qrcode } from "./vendor/qrcode.mjs";
 
@@ -44,7 +44,7 @@ const ready = () => { $("linkBtn").disabled = busy || needsSignIn || !most || !f
 
 function draw(initial) {
   const top = ROLES.findIndex(([id]) => id === most);
-  const roles = ROLES.slice(0, top + 1).map(([id, label]) => new Option(label, id));
+  const roles = ROLES.slice(0, away ? Math.min(1, top + 1) : top + 1).map(([id, label]) => new Option(label, id));
   form.elements.role.replaceChildren(...(local ? [new Option("Choose", "")] : []), ...roles);
   form.elements.role.value = local ? "" : initial && !away ? most : "viewer";
   ready();
@@ -54,9 +54,10 @@ function draw(initial) {
 function drawQr() {
   if (prefilledAway && awayCode()) { $("linkQr").hidden = true; return; }
   if (/^(localhost|127\..*|\[::1\])$/.test(location.hostname)) return;
-  const code = form.elements.code.value.toLowerCase().replace(/[^a-z0-9]/g, "");
-  const key = /^[0-9]{6}$/.test(code) ? "away" : "code";
-  const address = `${location.origin}/link.html${code ? `?${key}=${code}` : ""}`;
+  const raw = form.elements.code.value.replace(/[\s-]/g, "");
+  const code = /^[a-z0-9]+$/i.test(raw) ? raw.toLowerCase() : "";
+  const key = isAwayCode(code) ? "away" : "code";
+  const address = `${location.origin}/link.html${code ? `?${key}=${key === "away" ? code.toUpperCase() : code}` : ""}`;
   const qr = qrcode(0, "M");   // 0: the smallest size that fits
   qr.addData(address);
   qr.make();
@@ -95,7 +96,7 @@ async function start() {
       needsSignIn = away && local;
       $("linkPinField").hidden = away || !main?.pin;
       draw(initial);
-      show("linkNote", needsSignIn ? discoveryError || guestNote(status) : away ? awayWarning : defaultNote);
+      show("linkNote", needsSignIn ? discoveryError || guestNote(status) : away ? `${awayWarning} Approving as ${me.local ? (status?.signed_user || "your signed-in account") : me.user} at ${location.origin}.` : defaultNote);
     };
     resetAccount();
     if (!filled) {
@@ -125,7 +126,10 @@ form.addEventListener("submit", async (e) => {
   ready();
   try {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
-    if (away) Object.assign(body, { away: true, own: true });
+    if (away) {
+      form.elements.role.value = "viewer";
+      Object.assign(body, { away: true, own: true, role: "viewer" });
+    }
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);
     show("linkDone", approvalMessage(done));

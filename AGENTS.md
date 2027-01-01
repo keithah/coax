@@ -188,7 +188,7 @@ app/
                      is the provider priority (Auto-match order, Smart Standby's top-priority main)
   web/               index.html, app.js (shell, router, bell, IP pill), api.js (every route), ui.js, state.js,
                      login.html/login.js, link.html/link.js (a TV's code is typed there; vendor/qrcode.mjs draws its QR code),
-                     pairing.js (six-digit code check, warning and approval message shared by the TV link forms),
+                     pairing.js (eight-character code check, warning and approval message shared by the TV link forms),
                      invite.html/invite.js (accept an invite), welcome.html/welcome.js (every way to watch), applinks.js (the
                      app download addresses APPLE_APP_URL, ANDROID_APP_URL and KODI_ADDON_URL; an empty one hides its section),
                      popover.js, app.css, pages/{channels,guide,sports,status,lineups,users,providers,settings,logs}.js,

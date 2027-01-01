@@ -30,7 +30,7 @@ class Pairing(unittest.TestCase):
         url = "https://coax.example.org"
         secret = secrets.token_hex(32)
         proof = hashlib.sha256(secret.encode()).hexdigest()
-        pair = worker("/start", proof=proof).json()
+        pair = worker("/start", proof=proof, version=2).json()
         ticket = pair["ticket"]
         self.assertEqual(worker("/poll", ticket=ticket).json(), {})
         service = case.app.discovery
@@ -50,6 +50,16 @@ class Pairing(unittest.TestCase):
             link = {"device_code": "remote:" + secret}
             token = case.poll(link)[1]["token"]
             self.assertEqual(case.poll(link)[1], {"status": "expired"})
+            self.assertEqual(worker("/poll", ticket=ticket).status_code, 410)
+            # Back after an address was already delivered must still cancel the grant.
+            cancel_secret = secrets.token_hex(32)
+            cancel_proof = hashlib.sha256(cancel_secret.encode()).hexdigest()
+            cancelled = worker("/start", proof=cancel_proof, version=2).json()
+            self.assertEqual(case.approve(cancelled["code"], "Sam", away=True)[0], 200)
+            self.assertEqual(worker("/poll", ticket=cancelled["ticket"]).json()["url"], url)
+            self.assertEqual(worker("/cancel", ticket=cancelled["ticket"]).status_code, 200)
+            self.assertEqual(case.poll({"device_code": "remote:" + cancel_secret})[1], {"status": "expired"})
+            self.assertEqual(len(case.app.devices.list()), 1)
             case.store.update(lambda c: c["access"].update(remote_discovery=False))
             service.sync()
             self.assertEqual(worker("/resolve", handle=handle).status_code, 404)

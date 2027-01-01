@@ -72,8 +72,8 @@ class Discovery:
                 self.until = 0
                 self.wake.set()
                 raise LostRegistration("/claim HTTP 410")
-            if path == "/claim" and r.status_code == 429:
-                raise ClaimLimited("/claim HTTP 429")
+            if path in ("/claim", "/redeem") and r.status_code == 429:
+                raise ClaimLimited(f"{path} HTTP 429")
             if r.status_code != 200:
                 raise Unavailable(f"{path} HTTP {r.status_code}")
             data = r.json()
@@ -124,10 +124,31 @@ class Discovery:
     def claim(self, code):
         if not self.active():
             raise Unavailable("/claim no active registration")
-        proof = self.call("/claim", code=code).get("proof")
-        if isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof):
-            return proof
-        return None
+        started = time.monotonic()
+        answer = self.call("/claim", code=code, version=2)
+        if not answer:
+            return None
+        proof, remaining = answer.get("proof"), answer.get("remaining")
+        if not (isinstance(proof, str) and re.fullmatch("[0-9a-f]{64}", proof)
+                and type(remaining) is int and 0 < remaining <= 600):
+            raise Unavailable("/claim invalid response")
+        # The Worker reports whole seconds. Use request start, not receipt, and
+        # allow for its subsecond clock rounding; never extend the original grant.
+        deadline = started + remaining - 1
+        if deadline <= time.monotonic():
+            raise Unavailable("/claim expired")
+        return proof, deadline
+
+    def redeem(self, proof):
+        """Serialize cancellation with redemption at the directory; no TV secret leaves coax."""
+        try:
+            self.call("/redeem", proof=proof, version=2)
+            return "ready"
+        except ClaimLimited:
+            return "slow_down"
+        except Unavailable as exc:
+            log.warning("Remote TV redemption unavailable (%s).", exc)
+            return "expired"   # a lost answer may already have consumed the grant
 
     def start(self):
         self.app.store.listeners.append(lambda old, new: self.wake.set())

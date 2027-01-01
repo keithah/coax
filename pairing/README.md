@@ -200,8 +200,7 @@ lease lapse if their row remains retained. Registration counts include expired
 but retained rows (cleanup at most every five minutes under normal operation).
 Network allocation is based on initial registration and persists until removal
 or cleanup; existing or moved servers can renew without evicting others.
-Capacity/claim ceilings do not prevent already-issued tickets from being polled,
-readied, cancelled or redeemed. Tune thresholds based on pilot traffic, D1
+Allocation ceilings stop new starts or registrations, not existing tickets. The claim circuit breaker stops new claims, including issued-but-unclaimed tickets; previously claimed tickets can still be polled, readied, cancelled or redeemed. Tune thresholds based on pilot traffic, D1
 storage/latency/429 aggregate metrics (without collecting codes or identifiers)
 and shared-network support needs. A distributed attacker can still intentionally
 fill the caps and temporarily deny pairing. Registration is open; server origins

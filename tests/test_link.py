@@ -15,6 +15,19 @@ class LinksTests(unittest.TestCase):
     def setUp(self):
         self.links = auth.Links()
 
+    def test_pair_attempt_refund_is_exact_and_account_budget_is_shared(self):
+        limit = auth.PairAttempts()
+        with mock.patch.object(auth.time, "monotonic", return_value=0):
+            first = limit.reserve("192.0.2.1", "Sam")
+            self.assertIsNotNone(first)
+        with mock.patch.object(auth.time, "monotonic", return_value=auth.FAIL_WINDOW + 1):
+            for i in range(auth.FAIL_LIMIT):
+                self.assertIsNotNone(limit.reserve("192.0.2.%s" % i, "Sam"))
+            # A successful old request cannot refund any of the current failures.
+            limit.refund(first)
+            self.assertIsNone(limit.reserve("192.0.2.100", "Sam"))
+            self.assertIsNotNone(limit.reserve("192.0.2.100", "Mia"))
+
     def test_codes(self):
         got = self.links.start("Den TV", "tv", "192.0.2.1")
         self.assertRegex(got["user_code"], "^[%s]{6}$" % auth.APP_ALPHABET)
@@ -337,11 +350,11 @@ class LinkApiTests(ClientApiCase):
         with mock.patch("app.discovery.requests.post") as post:
             self.app.discovery.sync()
             self.assertFalse(self.request("GET", "/api/discovery")[1]["enabled"])
-            status, answer = self.approve("123456", "Sam", away=True)
+            status, answer = self.approve("7K4M9P2D", "Sam", away=True)
             self.assertEqual(status, 503)
             self.assertIn("Settings > Access", answer["error"])
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
-            status, answer = self.approve("123456", "Sam")
+            status, answer = self.approve("7K4M9P2D", "Sam")
             self.assertEqual(status, 503)
             self.assertIn("the public HTTPS address in Settings > Access", answer["error"])
             self.linked()
@@ -423,7 +436,7 @@ class LinkApiTests(ClientApiCase):
         self.addCleanup(patch.stop)
         service.sync()
         service.call.reset_mock()
-        service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest()}
+        service.call.return_value = {"proof": hashlib.sha256(("a" * 64).encode()).hexdigest(), "remaining": 600}
         return service
 
     def test_discovery_shares_the_handle_only_with_signed_in_admins(self):
@@ -438,6 +451,7 @@ class LinkApiTests(ClientApiCase):
                 status, answer = self.request("GET", "/api/discovery", headers=headers)[:2]
                 self.assertEqual(status, 200)
                 self.assertEqual(answer["signed_role"], role)
+                self.assertEqual(answer["signed_user"], name)
                 self.assertTrue(answer["active"])
                 self.assertEqual(answer["remember"], discovery.SERVICE + "/#" + service.handle if role == "admin" else "")
 
@@ -449,6 +463,7 @@ class LinkApiTests(ClientApiCase):
         self.assertEqual(status, 200)
         self.assertTrue(answer["active"])
         self.assertIsNone(answer["signed_role"])
+        self.assertIsNone(answer["signed_user"])
         self.assertEqual(answer["remember"], "")
 
     def test_start_wakes_discovery_on_config_changes(self):
@@ -464,7 +479,7 @@ class LinkApiTests(ClientApiCase):
 
     def test_discovery_withdraws_when_last_account_disappears(self):
         service = self.discovery()
-        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
         service.call.reset_mock()
         os.remove(self.app.users.path)
         service.sync()
@@ -593,7 +608,7 @@ class LinkApiTests(ClientApiCase):
         service.wake.clear()
         with mock.patch.object(discovery.requests, "post") as post, self.assertLogs("coax.server") as logs:
             post.return_value.status_code = 410
-            status, result = self.approve("123456", "Sam")
+            status, result = self.approve("7K4M9P2D", "Sam")
             self.assertEqual(status, 503)
             self.assertIn("same code", result["error"])
             self.assertTrue(service.wake.is_set())
@@ -605,9 +620,9 @@ class LinkApiTests(ClientApiCase):
         service.call.side_effect = None
         service.call.return_value = {}
         self.assertIn("/claim HTTP 410", str(logs.output))
-        self.assertNotIn("123456", str(logs.output))
+        self.assertNotIn("7K4M9P2D", str(logs.output))
         for _ in range(auth.FAIL_LIMIT):
-            self.assertEqual(self.approve("123456", "Sam")[0], 403)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 403)
 
     def test_only_a_rate_limit_before_claim_allows_retrying_the_same_code(self):
         service = self.discovery()
@@ -617,23 +632,23 @@ class LinkApiTests(ClientApiCase):
             claimed = mock.Mock(status_code=200)
             claimed.json.return_value = service.call.return_value
             post.side_effect = [limited, claimed, limited]
-            status, result = self.approve("123456", "Sam")
+            status, result = self.approve("7K4M9P2D", "Sam")
             self.assertEqual(status, 429)
             self.assertIn("same code", result["error"])
             self.assertTrue(service.active())
-            status, result = self.approve("123456", "Sam")
+            status, result = self.approve("7K4M9P2D", "Sam")
             self.assertEqual(status, 503)
             self.assertIn("new code", result["error"])
             self.assertFalse(self.app.links.items)
         service.call.side_effect = None
         service.call.return_value = {}
         for _ in range(auth.FAIL_LIMIT):
-            self.assertEqual(self.approve("123456", "Sam")[0], 403)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 403)
 
     def test_remote_approval_expires_if_approver_is_blocked(self):
         self.discovery()
         link = {"device_code": "remote:" + "a" * 64}
-        self.assertEqual(self.approve("123456", "Mia")[0], 200)
+        self.assertEqual(self.approve("7K4M9P2D", "Mia")[0], 200)
         user = self.app.users.id_of("Mia")
         self.app.users.update(user, blocked=True)
         self.assertEqual(self.poll(link)[1], {"status": "expired"})
@@ -646,7 +661,7 @@ class LinkApiTests(ClientApiCase):
         user = self.app.users.id_of("Mia")
         profile = self.app.users.add_profile(user, "Family")
         _, token = self.app.devices.create(user, "Phone", "app", "viewer", profile=profile)
-        self.assertEqual(self.approve("123456", token=token)[0], 200)
+        self.assertEqual(self.approve("7K4M9P2D", token=token)[0], 200)
         self.app.users.delete_profile(user, profile)
         self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
         self.assertEqual(len(self.app.devices.list()), 1)
@@ -655,7 +670,7 @@ class LinkApiTests(ClientApiCase):
         service = self.discovery()
         link = {"device_code": "remote:" + "a" * 64}
         with mock.patch.object(auth, "LINK_POLL", 60):
-            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
             service.until = 0
             self.assertEqual(self.poll(link)[1], {"status": "pending"})
             for renewed in (False, True):
@@ -675,7 +690,7 @@ class LinkApiTests(ClientApiCase):
         users, links = self.app.users, self.app.links
         user = users.id_of("Sam")
         for revoke in (False, True):
-            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
             reads = []
 
             def check(original):
@@ -701,7 +716,7 @@ class LinkApiTests(ClientApiCase):
         link = {"device_code": "remote:" + "a" * 64}
         for reason in ("renew", "expire", "revoke", "ineligible"):
             with self.subTest(reason=reason):
-                self.assertEqual(self.approve("123456", "Sam")[0], 200)
+                self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
                 service.until = 0
                 self.assertEqual(self.poll(link)[1], {"status": "pending"})
                 if reason == "expire":
@@ -720,7 +735,7 @@ class LinkApiTests(ClientApiCase):
     def test_default_user_device_cannot_approve_away(self):
         service = self.discovery()
         token = self.poll(self.linked(None))[1]["token"]
-        self.assertEqual(self.approve("123456", token=token)[0], 403)
+        self.assertEqual(self.approve("7K4M9P2D", token=token)[0], 403)
         service.call.assert_not_called()
 
     def test_sign_out_or_demotion_during_ready_cancels_approval(self):
@@ -736,20 +751,20 @@ class LinkApiTests(ClientApiCase):
 
         service.call.side_effect = reply
         for demote in (False, True):
-            self.assertEqual(self.approve("123456", "Mia", role="manager")[0], 403)
+            self.assertEqual(self.approve("7K4M9P2D", "Mia", role="viewer")[0], 403)
             self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1]["status"], "expired")
 
     def test_wrong_and_duplicate_away_codes_count_toward_limit(self):
         service = self.discovery()
         self.assertEqual(self.approve("abc123", "Sam", away=True)[0], 400)
         service.call.assert_not_called()
-        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
         for _ in range(auth.FAIL_LIMIT):
-            status, answer = self.approve("123456", "Sam")
+            status, answer = self.approve("7K4M9P2D", "Sam")
             self.assertEqual(status, 403)
             self.assertIn("already claimed", answer["error"])
             service.call.return_value = {}
-        self.assertEqual(self.approve("123456", "Sam")[0], 429)
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 429)
         self.assertEqual(sum(r["event"] == "link_failed" for r in self.events()), auth.FAIL_LIMIT)
 
     def test_away_approval_cannot_be_redeemed_during_ready_or_after_a_failed_check(self):
@@ -770,7 +785,7 @@ class LinkApiTests(ClientApiCase):
         service.call.side_effect = reply
         for failure in ("/claim", "/ready", "timeout"):
             service.published = "https://tv.example.org"
-            self.assertEqual(self.approve("123456", "Sam")[0], 503)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 503)
             self.assertEqual(self.poll(link)[1]["status"], "expired")
 
     def test_away_approval_requires_same_address_until_redemption(self):
@@ -778,7 +793,7 @@ class LinkApiTests(ClientApiCase):
         link = {"device_code": "remote:" + "a" * 64}
         local = self.linked()
         for sync in (False, True):
-            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
             self.store.update(lambda c: c["access"].update(remote_url="https://other.example.org"))
             if sync:
                 service.sync()
@@ -792,7 +807,7 @@ class LinkApiTests(ClientApiCase):
 
     def test_removal_failure_retries_and_cancels_remote_grants_immediately(self):
         service = self.discovery()
-        self.assertEqual(self.approve("123456", "Sam")[0], 200)
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
         self.store.update(lambda c: c["access"].update(remote_discovery=False))
         service.call.side_effect = [discovery.Unavailable(), {}]
         self.assertRaises(discovery.Unavailable, service.sync)
@@ -808,7 +823,7 @@ class LinkApiTests(ClientApiCase):
         proof = hashlib.sha256(("a" * 64).encode()).hexdigest()
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         with mock.patch.object(self.app, "tunnel") as tunnel, \
-                mock.patch.object(service, "call", return_value={"proof": proof}) as call:
+                mock.patch.object(service, "call", return_value={"proof": proof, "remaining": 600}) as call:
             for mode, outcome in (("account", "resume"), ("free", "changed"),
                                   ("account", "error"), ("account", "off")):
                 with self.subTest(outcome=outcome):
@@ -817,7 +832,7 @@ class LinkApiTests(ClientApiCase):
                              "state": "connected", "url": url}
                     tunnel.status.return_value = state
                     service.sync()
-                    self.assertEqual(self.approve("123456", "Sam")[0], 200)
+                    self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
                     call.reset_mock()
                     for phase in ("restarting", "starting"):
                         state.update(state=phase, url="")
@@ -857,8 +872,8 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_discovery=True))
             service.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
-            call.side_effect = [Unavailable(), {"proof": proof}, Unavailable()]
-            for code in ("123456", "654321"):
+            call.side_effect = [Unavailable(), {"proof": proof, "remaining": 600}, Unavailable()]
+            for code in ("7K4M9P2D", "9P2D7K4M"):
                 self.assertEqual(self.approve(code, "Sam")[0], 503)
                 self.assertEqual(self.poll({"device_code": "remote:" + secret})[1]["status"], "expired")
             self.assertEqual(self.poll({"device_code": "remote:\ud800"})[1]["status"], "expired")
@@ -867,21 +882,21 @@ class LinkApiTests(ClientApiCase):
         secret = "a" * 64
         proof = hashlib.sha256(secret.encode()).hexdigest()
         service = self.app.discovery
-        with mock.patch.object(service, "call", return_value={"proof": proof}) as call:
+        with mock.patch.object(service, "call", return_value={"proof": proof, "remaining": 600}) as call:
             self.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url="https://tv.example.org"))
             service.sync()
             call.assert_called_once_with("/register", id=self.app.identity["id"], url="https://tv.example.org")
-            self.assertEqual(self.approve("123456", away=True)[0], 403)
-            self.assertEqual(self.approve("123456", own=True)[0], 401)
-            self.assertEqual(self.approve("123456", "Mia", away=True, role="admin")[0], 403)
-            self.assertEqual(self.approve("123456", "Mia", own=True)[0], 200)
-            call.assert_called_with("/ready", proof=proof, code="123456")
+            self.assertEqual(self.approve("7K4M9P2D", away=True)[0], 403)
+            self.assertEqual(self.approve("7K4M9P2D", own=True)[0], 401)
+            self.assertEqual(self.approve("7K4M9P2D", "Mia", away=True, role="admin")[0], 403)
+            self.assertEqual(self.approve("7K4M9P2D", "Mia", own=True)[0], 200)
+            call.assert_called_with("/ready", proof=proof, code="7K4M9P2D", version=2)
             self.assertEqual(self.poll({"device_code": "remote:" + proof})[1]["status"], "expired")
             link = {"device_code": "remote:" + secret}
             answer = self.poll(link)[1]
             self.assertEqual((answer["role"], answer["user"]), ("viewer", "Mia"))
             self.assertEqual(self.poll(link)[1]["status"], "expired")
-            self.assertEqual(self.approve("654321", "Mia", role="viewer")[0], 200)
+            self.assertEqual(self.approve("9P2D7K4M", "Mia", role="viewer")[0], 200)
             self.store.update(lambda c: c["access"].update(remote_discovery=False))
             self.assertEqual(self.poll(link)[1]["status"], "expired")
             service.sync()
@@ -895,15 +910,15 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_discovery=True, remote_url="https://tv.example.org"))
             service.sync()
             phone = self.login("Sam")[1]["token"]
-            self.assertEqual(self.approve("012 345", token=phone, role="manager")[0], 403)
+            self.assertEqual(self.approve("0A23 B45C", token=phone, role="manager")[0], 403)
             for i, name in enumerate(("Sam", "Mia")):
                 secret = str(i) * 64
-                call.return_value = {"proof": hashlib.sha256(secret.encode()).hexdigest()}
+                call.return_value = {"proof": hashlib.sha256(secret.encode()).hexdigest(), "remaining": 600}
                 if not i:
-                    status, answer = self.approve("012 345", token=phone, role="viewer")
+                    status, answer = self.approve("0A23 B45C", token=phone, role="viewer")
                 else:
                     cookie = "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of(name)))
-                    status, answer = self.ask("POST", "/link/approve", body={"user_code": "012345", "role": "viewer"},
+                    status, answer = self.ask("POST", "/link/approve", body={"user_code": "0A23B45C", "role": "viewer"},
                                               Cookie=cookie)
                 self.assertEqual(status, 200, answer)
                 self.assertAnswer(answer, "link-approve-away")
@@ -912,15 +927,109 @@ class LinkApiTests(ClientApiCase):
                 self.assertEqual(answer["away_url"], "https://tv.example.org")
                 got = self.poll({"device_code": "remote:" + secret})[1]
                 self.assertEqual((got["user"], got["role"]), (name, "viewer"))
-                call.assert_any_call("/claim", code="012345")
+                call.assert_any_call("/claim", code="0A23B45C", version=2)
+
+    def test_remote_v2_approve_only_viewer_and_no_downgrade(self):
+        service = self.discovery()
+        self.assertEqual(self.approve("7K4M9P2D", "Keith", role="manager")[0], 403)
+        service.call.assert_not_called()
+        self.assertEqual(self.approve("123456", "Keith", away=True)[0], 400)
+        self.assertEqual(self.approve("7k4m-9p2d", "Keith")[0], 200)
+        service.call.assert_any_call("/claim", code="7K4M9P2D", version=2)
+
+    def test_remote_v2_viewer_account_cannot_manage_itself_from_paired_tv(self):
+        self.discovery()
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+        token = self.poll({"device_code": "remote:" + "a" * 64})[1]["token"]
+        self.assertNotIn("email", self.ask("GET", "/me", token)[1])
+        self.assertEqual(self.ask("PUT", "/me", token, {"email": "test@example.org"})[0], 403)
+        self.assertEqual(self.ask("POST", "/me/app-password", token, {})[0], 403)
+        self.assertEqual(self.ask("GET", "/profiles", token)[0], 200)
+
+    def test_remote_v2_tv_token_cannot_authorize_another_device(self):
+        self.discovery()
+        self.assertEqual(self.approve("7K4M9P2D", "Keith")[0], 200)
+        token = self.poll({"device_code": "remote:" + "a" * 64})[1]["token"]
+        local = self.start()[1]
+        self.assertEqual(self.approve(local["user_code"], token=token)[0], 403)
+        self.assertEqual(self.approve("9P2D7K4M", token=token)[0], 403)
+        self.assertEqual(self.poll(local)[1], {"status": "pending"})
+
+    def test_remote_v2_viewer_ceiling_survives_a_correct_profile_pin(self):
+        self.discovery()
+        user = self.app.users.id_of("Keith")
+        self.app.users.set_pin(user, "246824")
+        self.assertEqual(self.approve("7K4M9P2D", "Keith")[0], 200)
+        token = self.poll({"device_code": "remote:" + "a" * 64})[1]["token"]
+        status, selected = self.ask("POST", "/profiles/select", token, {"id": self.app.users.profile(user, None)["id"], "pin": "246824"})
+        self.assertEqual(status, 200)
+        self.assertEqual(selected["role"], "viewer")
+        self.assertEqual(self.ask("GET", "/me", token)[1]["role"], "viewer")
+
+    def test_remote_v2_revocation_during_directory_redemption(self):
+        service = self.discovery()
+        phone = self.login("Sam")[1]["token"]
+        self.assertEqual(self.approve("7K4M9P2D", token=phone)[0], 200)
+        def reply(path, **body):
+            if path == "/redeem":
+                self.assertEqual(self.ask("POST", "/logout", phone, {})[0], 200)
+            return {}
+        service.call.side_effect = reply
+        self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_remote_v2_directory_429_is_retryable_but_not_a_grant(self):
+        service = self.discovery()
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+        service.call.side_effect = [discovery.ClaimLimited(), {}]
+        link = {"device_code": "remote:" + "a" * 64}
+        self.assertEqual(self.poll(link)[1], {"status": "slow_down"})
+        self.assertEqual(self.app.devices.list(), [])
+        self.assertIn("token", self.poll(link)[1])
+        self.assertEqual(self.poll(link)[1], {"status": "expired"})
+
+    def test_remote_v2_enforces_issued_deadline(self):
+        service = self.discovery()
+        service.call.return_value["remaining"] = 2
+        with mock.patch.object(auth.time, "monotonic", return_value=100):
+            self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+        with mock.patch.object(auth.time, "monotonic", return_value=102):
+            self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_remote_v2_revoked_approver_cannot_redeem(self):
+        service = self.discovery()
+        phone = self.login("Sam")[1]["token"]
+        self.assertEqual(self.approve("7K4M9P2D", token=phone)[0], 200)
+        self.assertEqual(self.ask("POST", "/logout", phone, {})[0], 200)
+        self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_remote_v2_worker_refuses_cancelled_or_uncertain_redemption(self):
+        service = self.discovery()
+        secret = {"device_code": "remote:" + "a" * 64}
+        self.assertEqual(self.approve("7K4M9P2D", "Sam")[0], 200)
+        service.call.side_effect = discovery.Unavailable("redemption refused")
+        self.assertEqual(self.poll(secret)[1], {"status": "expired"})
+        self.assertEqual(self.app.devices.list(), [])
+        self.assertEqual(self.poll(secret)[1], {"status": "expired"})
+
+    def test_pairing_pages_do_not_cache_or_log_codes(self):
+        session = self.app.sessions.create(self.app.users.id_of("Sam"))
+        with remote(), self.assertLogs("coax.server", level="DEBUG") as logs:
+            for path in ("/link.html?away=7K4M9P2D", "/login.html?next=%2Flink.html%3Faway%3D7K4M9P2D"):
+                _, _, response = self.request("GET", path, headers={"Cookie": "%s=%s" % (auth.COOKIE, session)})
+                self.assertEqual(response.getheader("Referrer-Policy"), "no-referrer")
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+        self.assertNotIn("7K4M9P2D", str(logs.output))
 
     def test_who_may_ask(self):
         with remote():
             link = self.start()[1]
             self.assertEqual(self.approve(link["user_code"])[0], 401)
             self.assertEqual(self.request("GET", "/link.html")[0], 302)
-            redirect = self.request("GET", "/link.html?away=012345&other=ignored")[2].getheader("Location")
-            self.assertEqual(redirect, "/login.html?next=%2Flink.html%3Faway%3D012345")
+            redirect = self.request("GET", "/link.html?away=0A23B45C&other=ignored")[2].getheader("Location")
+            self.assertEqual(redirect, "/login.html?next=%2Flink.html%3Faway%3D0A23B45C")
             for path in ("/link.html", "/link.js"):
                 cookie = {"Cookie": "%s=%s" % (auth.COOKIE, self.app.sessions.create(self.app.users.id_of("Sam")))}
                 self.assertEqual(self.request("GET", path, headers=cookie)[0], 200)

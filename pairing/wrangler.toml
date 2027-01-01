@@ -3,8 +3,8 @@ main = "worker.mjs"
 compatibility_date = "2025-07-30"
 workers_dev = false
 routes = [{ pattern = "pair.streams.media", custom_domain = true }]
-# Defaults for a pilot. Set zero to stop new admissions without breaking
-# existing registrations or stopping already-issued tickets from finishing.
+# Defaults for a pilot. Zero allocation caps stop new starts/registrations.
+# A zero claim cap stops all new claims, not redemption of previously claimed tickets.
 [vars]
 MAX_NETWORK_PAIRS = "30"
 MAX_ACTIVE_PAIRS = "10000"

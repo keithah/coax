@@ -85,21 +85,21 @@ setTimeout(async () => {
 
     def test_remote_codes_default_to_viewer_and_keep_the_away_qr(self):
         me = {"user": "Sam", "role": "admin", "local": False}
-        got = self.page("https://coax.example.org/link.html?away=012345", me, (), "more.push(els.linkRole.value);", edit=False)
-        self.assertEqual(got["shown"][:2], ["012345", True])
+        got = self.page("https://coax.example.org/link.html?away=0A23B45C", me, (), "more.push(els.linkRole.value);", edit=False)
+        self.assertEqual(got["shown"][:2], ["0A23B45C", True])
         self.assertEqual(got["more"], ["viewer"])
         got = self.page("https://coax.example.org/link.html", me, (),
-                        "els.linkCode.value = '012 345'; els.linkCode.on.input(); more.push(els.linkRole.value);", edit=False)
+                        "els.linkCode.value = '0A23 B45C'; els.linkCode.on.input(); more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
-        self.assertEqual(got["then"], "https://coax.example.org/link.html?away=012345")
-        got = self.page("https://coax.example.org/link.html?code=012345", me, (), "more.push(els.linkRole.value);", edit=False)
+        self.assertEqual(got["then"], "https://coax.example.org/link.html?away=0A23B45C")
+        got = self.page("https://coax.example.org/link.html?code=0A23B45C", me, (), "more.push(els.linkRole.value);", edit=False)
         self.assertEqual(got["more"], ["viewer"])
 
     def test_pending_approval_keeps_edits_and_refuses_a_second_submission(self):
-        got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
+        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
             const send = () => els.linkForm.on.submit({ preventDefault() {} });
             const pending = send();
-            els.linkCode.value = "654321";
+            els.linkCode.value = "9P2D7K4M";
             els.linkCode.on.input();
             els.linkRole.on.change();
             more.push(els.linkBtn.disabled);
@@ -107,7 +107,7 @@ setTimeout(async () => {
             await pending;
             more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
         """, edit=False)
-        self.assertEqual(got["more"], [True, 1, "654321", False])
+        self.assertEqual(got["more"], [True, 1, "9P2D7K4M", False])
 
     def test_active_discovery_without_a_handle_never_shows_a_tunnel_error(self):
         got = self.page("https://coax.example.org/link.html",
@@ -124,9 +124,9 @@ setTimeout(async () => {
         self.assertTrue(got["more"][1])
 
     def test_editing_away_codes_never_restores_admin(self):
-        got = self.page("https://coax.example.org/link.html?away=123456", {"user": "Sam", "role": "admin"}, (), """
-            for (const value of ["654321", "65432", "ABC123", "654321"]) {
-              if (els.linkCode.value.length === 6 && !els.linkCode.value.includes("A")) els.linkRole.value = "manager";
+        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+            for (const value of ["9P2D7K4M", "9P2D7", "ABC123", "9P2D7K4M"]) {
+              if (els.linkCode.value.length === 8) els.linkRole.value = "manager";
               els.linkCode.value = value;
               els.linkCode.on.input();
               more.push(els.linkRole.value);
@@ -139,12 +139,12 @@ setTimeout(async () => {
 
     def test_home_pasted_codes_use_only_the_intended_account(self):
         main = [{"role": "admin", "owner": True, "pin": True}]
-        for query in ("away=123456", "code=ABC123"):
+        for query in ("away=7K4M9P2D", "code=ABC123"):
             for signed in (None, "manager"):
                 got = self.page("https://coax.example.org/link.html?" + query,
                                 {"user": "local", "local": True, "signed_role": signed}, main, """
-                    if (els.linkCode.value !== "123456") {
-                      els.linkCode.value = "123456"; els.linkCode.on.input();
+                    if (els.linkCode.value !== "7K4M9P2D") {
+                      els.linkCode.value = "7K4M9P2D"; els.linkCode.on.input();
                     }
                     more.push(els.linkBtn.disabled, els.linkPinField.hidden, els.linkRole.options);
                     await els.linkForm.on.submit({preventDefault() {}});
@@ -157,24 +157,24 @@ setTimeout(async () => {
                 """, edit=False)
                 self.assertEqual(got["more"][:2], [not signed, True])
                 if signed:
-                    self.assertEqual(got["more"][2], ["viewer", "recorder", "manager"])
+                    self.assertEqual(got["more"][2], ["viewer"])
                 self.assertEqual(got["more"][3:], [
-                    {"user_code": "123456", "role": "viewer", "away": True, "own": True} if signed else None,
+                    {"user_code": "7K4M9P2D", "role": "viewer", "away": True, "own": True} if signed else None,
                     "", False, {"user_code": "ABC123", "role": "viewer", "pin": "246824"}])
 
     def test_manual_entry_note_returns_after_clearing_away_code(self):
         got = self.page("http://coax.local/link.html", {"user": "Sam", "role": "viewer"}, edit=False,
                         then="""more.push(els.linkNote.hidden, els.linkNote.textContent);
-                        els.linkCode.value = "012345"; els.linkCode.on.input();
+                        els.linkCode.value = "0A23B45C"; els.linkCode.on.input();
                         els.linkCode.value = ""; els.linkCode.on.input();
                         more.push(els.linkNote.hidden, els.linkNote.textContent);""")
         self.assertEqual(got["more"], [False, "Enter the code your TV shows. It works for 10 minutes."] * 2)
 
-    def test_a_home_guest_needs_to_sign_in_for_six_digits(self):
+    def test_a_home_guest_needs_to_sign_in_for_eight_characters(self):
         got = self.page("http://coax.local/link.html", {"user": "local", "local": True, "enabled": True},
                         [{"role": "admin", "pin": True, "owner": True}],
                         """more.push(els.awayStatus.textContent, document.getElementById("rememberServer").hidden);
-                        for (const value of ["012345", "ABC123"]) {
+                        for (const value of ["0A23B45C", "ABC123"]) {
                           els.linkCode.value = value; els.linkCode.on.input();
                           els.linkRole.value = "viewer"; els.linkRole.on.change();
                           more.push([els.linkBtn.disabled, els.linkPinField.hidden, els.linkNote.textContent]);
@@ -186,7 +186,7 @@ setTimeout(async () => {
 
     def test_guest_guidance_depends_on_discovery(self):
         for active, message in ((False, "Remote discovery is off"), (True, "Open the remote address")):
-            got = self.page("http://coax.local/link.html?away=012345",
+            got = self.page("http://coax.local/link.html?away=0A23B45C",
                             {"user": "local", "local": True, "enabled": active, "active": active},
                             [{"role": "admin", "owner": True}],
                             "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False)
@@ -194,19 +194,19 @@ setTimeout(async () => {
             self.assertIn(message, got["more"][1])
 
     def test_discovery_failure_does_not_ask_the_account_to_sign_in(self):
-        got = self.page("http://coax.local/link.html?away=012345", {"user": "local", "local": True},
+        got = self.page("http://coax.local/link.html?away=0A23B45C", {"user": "local", "local": True},
                         [{"role": "admin", "owner": True}],
                         "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False, fail_discovery=True)
         self.assertEqual(got["asked"].count(["/api/discovery", False]), 2)
         self.assertTrue(got["more"][0])
         self.assertIn("Reload to retry", got["more"][1])
 
-    def test_discovery_changes_account_only_for_six_digits(self):
+    def test_discovery_changes_account_only_for_eight_characters(self):
         got = self.page("http://coax.local/link.html",
                         {"user": "local", "local": True, "signed_role": "manager", "enabled": True, "remember": "https://pair.example/#id"},
                         [{"role": "admin", "pin": True, "owner": True}],
                         """more.push(els.rememberServer.href);
-                        for (const value of ["012 345", "ABC123"]) {
+                        for (const value of ["0A23 B45C", "ABC123"]) {
                           els.linkCode.value = value; els.linkCode.on.input();
                           more.push([els.linkRole.value, els.linkPinField.hidden]);
                         }""")
