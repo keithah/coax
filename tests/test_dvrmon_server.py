@@ -256,6 +256,39 @@ class DvrMonitorRoutes(ApiTestCase):
         self.mon.poll()
         self.assertNotIn("cid", self.request("GET", "/api/dvr/history?device=Den%20Streamer")[1])
 
+    def test_coax_clear_stream_controls_survive_refresh_and_link_to_live_stats(self):
+        from tests.web_browser import chromium
+
+        device, _ = self.app.devices.create(self.app.users.default()["id"], "Room 1", "tv", "viewer")
+        client = dict(viewer_id="one", viewer_user="Sam", ip="192.168.1.2", location={"org": "Example ISP"},
+                      app=dict(coax_device=device, device="Room 1", channel="Sports", height=720, stream="ts"))
+        session = dict(channel_id=5555, channel="Sports", provider="Panel", clients=[client], feeds=[], bytes=0)
+
+        def status(route):
+            session["bytes"] += 1000000
+            route.fulfill(json=dict(sessions=[session], lines=[], refresh={}, channels=dict(total=1, enabled=1)))
+
+        with mock.patch.object(viewers, "describe", return_value={}), chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(15000)
+            page.route("**/api/network*", lambda r: r.fulfill(json={}))
+            page.route("**/api/status", status)
+            page.goto("http://127.0.0.1:%d/#/status" % self.port)
+            page.locator(".stream-details > summary").click()
+            link = 'a[href="#/dvr?coax=' + device + '"]'
+            for selector in (".stream-details > summary", '[data-viewer="one"]', link):
+                control = page.locator(selector)
+                control.focus()
+                previous = control.element_handle()
+                previous.wait_for_element_state("hidden")
+                page.wait_for_selector(selector + ":focus")
+                self.assertTrue(page.locator(".stream-details").evaluate("el => el.open"))
+            page.locator(link).click()
+            page.wait_for_selector('#dvrLive h2:has-text("Sports")')
+            live = page.locator("#dvrLive").text_content()
+            for detail in ("Example ISP", "192.168.1.2", "720p", "ts"):
+                self.assertIn(detail, live)
+
     def test_open_a_live_device_rename_and_return_to_status(self):
         from tests.web_browser import chromium
 

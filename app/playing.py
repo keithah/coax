@@ -96,6 +96,17 @@ class Plays:
             # The start delay is sent once.
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
+            # Repeated retries and a final end report can carry elapsed time for a failed tune.
+            # Stop counting at the last good report until the player confirms playback again.
+            retry = report["state"] == "error" or (same.get("retry") and report["state"] != "playing")
+            row["retry"] = bool(retry)
+            elapsed = max(0, now - row["started"])
+            row["freeze"] = bool(retry or same.get("retry"))
+            if row["freeze"]:
+                row["lost"] = max(0, elapsed - same.get("watched", 0))
+            else:
+                row["lost"] = same.get("lost", 0)
+            row["watched"] = max(0, elapsed - row["lost"])
             row["failed"] = same.get("failed", False) or report["state"] == "error"
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
@@ -119,10 +130,16 @@ class Plays:
     def _remember(self, key, row, recording_title):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
-        duration = max(0, row["seen"] - row["started"])
+        duration = row["watched"]
         # Only an explicit elapsed time may correct the start saved before a server restart.
         corrected = "elapsed" in row
         try:
+            # SQLite inherits the process umask. Create this file privately before SQLite opens it.
+            try:
+                os.close(os.open(self.history_path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600))
+            except FileExistsError:
+                if os.stat(self.history_path).st_mode & 0o077:
+                    os.chmod(self.history_path, 0o600)
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                 db.execute("BEGIN IMMEDIATE")
                 if not db.execute("PRAGMA user_version").fetchone()[0]:
@@ -139,14 +156,14 @@ class Plays:
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
                     started=CASE WHEN ? THEN excluded.started ELSE plays.started END,
                     finished=excluded.finished,
-                    watched_s=CASE WHEN ? THEN excluded.watched_s
+                    watched_s=CASE WHEN ? THEN plays.watched_s WHEN ? THEN excluded.watched_s
                                    ELSE plays.watched_s + min(?, max(0, excluded.anchor - plays.anchor)) END,
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
-                    (row["device_id"], ":".join((row["play"], *row["identity"])), row["wall_seen"] - duration, now, row["state"] == "ended",
+                    (row["device_id"], ":".join((row["play"], *row["identity"])), row["wall_seen"] - (row["seen"] - row["started"]), now, row["state"] == "ended",
                      row["kind"], row["channel"], recording_title or (row.get("program") or {}).get("title"), duration,
-                     row["wall_seen"], corrected, corrected, PLAY_FOR))
-        except sqlite3.Error as exc:
+                     row["wall_seen"], corrected and not row["freeze"], row["freeze"], corrected, PLAY_FOR))
+        except (OSError, sqlite3.Error) as exc:
             with self._lock:
                 if time.monotonic() < self._warn_after:
                     return
@@ -229,7 +246,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("retry", "freeze", "watched", "lost", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

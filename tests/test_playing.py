@@ -237,6 +237,30 @@ class HistoryTests(unittest.TestCase):
             writes[0]()
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
+    def test_failed_retries_do_not_add_to_viewing_totals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            for channel in ("1", "2"):
+                for state, elapsed in [("p", 30), ("f", 40), ("f", 60), ("e", 90)]:
+                    if state == "p" and channel == "1":
+                        continue
+                    plays.note("Sam", device, "127.0.0.1", ("channel", channel), channel,
+                               playing.read(report(state, play="example-" + channel, elapsed=elapsed), str))
+            self.assertEqual(os.stat(plays.history_path).st_mode & 0o777, 0o600)
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual((row["channel_name"], row["watched_s"]), ("2", 30))
+
+    def test_recovered_player_excludes_time_spent_retrying(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            for state, elapsed in [("p", 30), ("f", 40), ("p", 60), ("e", 90)]:
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News",
+                           playing.read(report(state, elapsed=elapsed), str))
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
+
     def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
