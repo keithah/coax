@@ -1879,6 +1879,33 @@ class StatusTests(RelayCase):
                 attempt.assert_called_once()
                 hold.stop.assert_not_called()
 
+    def test_bridge_check_expires_during_final_capacity_scan(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock(side_effect=lambda: hub.line_release(hold)))
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        who, = hub._bridge_plans
+        deadline = hub._bridge_checks[who][0]
+        room = hub._bridge_room_locked
+
+        def scan(*args):
+            result = room(*args)
+            if capacity.call_count == 2:
+                clock.monotonic.return_value = deadline
+            return result
+
+        relay = mock.Mock()
+        with mock.patch.object(hubmod, "time", wraps=hubmod.time) as clock, \
+                mock.patch.object(hub, "_bridge_room_locked", side_effect=scan) as capacity:
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app", relay=relay))
+            self.assertEqual(capacity.call_count, 2)
+            hold.stop.assert_not_called()
+            self.assertEqual(relay.eligible.call_args.kwargs["until"], deadline)
+
     def test_changed_direct_play_cannot_displace_a_hold(self):
         self.limit_one()
         self.bridge_fc()
@@ -2162,6 +2189,27 @@ class StatusTests(RelayCase):
             stream.handoff = direct
             self.assertFalse(hub.bridge_handoff(3, feed, "tv", 4, check=hub.begin_bridge_check("tv")))
             self.assertNotIn("tv", hub._bridge_plans)
+
+    def test_direct_check_cancels_previous_bridge_arrival(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        hub = self.app.hub
+        cfg = self.store.get()
+        channel = next(c for c in cfg["channels"] if c["id"] == 3)
+        provider = next(p for p in cfg["providers"] if p["id"] == "fc1")
+
+        def choose(viewer, sid):
+            return hub.bridge_choice(channel, provider, {"stream_id": sid}, {}, viewer,
+                                     check=hub.begin_bridge_check(viewer))
+
+        self.assertEqual(choose("tv", "9"), "direct")
+        self.assertEqual(choose("phone", "9"), "start")
+        self.assertEqual(choose("phone", "10"), "direct")
+        self.assertEqual(choose("tablet", "9"), "start")
+        self.assertEqual(choose("tablet", "10"), "direct")
+        self.assertEqual(choose("tv", "10"), "direct")
+        self.assertEqual(choose("phone", "9"), "direct")
 
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):
         self.limit_one()

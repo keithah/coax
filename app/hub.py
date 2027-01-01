@@ -1689,6 +1689,7 @@ class Hub:
             now = time.monotonic()
             self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
             self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
+            self._arrivals.pop(viewer, None)
             check = (now + self.BRIDGE_PLAN, object())
             self._bridge_checks[viewer] = check
             return check
@@ -1721,7 +1722,7 @@ class Hub:
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), None, play, True)
+                        self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(session), None, play, True)
                     return "ready"
             if playing and sessions:
                 return "warming"
@@ -1741,8 +1742,8 @@ class Hub:
                         return "direct"
                     choice = "start"
                 if choice == "start":
-                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, None, play, True)
-                self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
+                    self._bridge_plans[viewer] = (check[0], channel["id"], feed, None, None, play, True)
+                self._arrivals[viewer] = (key, choice, check[0])
                 return choice
 
         # Check the local video outside the tuner lock. A direct player must
@@ -1756,7 +1757,7 @@ class Hub:
                 return "direct"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), check, play, True)
+            self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(empty), check, play, True)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
@@ -1784,7 +1785,7 @@ class Hub:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._break_retries.pop(viewer, None)
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play, False)
+            self._bridge_plans[viewer] = (check[0], channel_id, feed, id(session), check, play, False)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
@@ -1834,7 +1835,7 @@ class Hub:
             # The scan runs unlocked. A newer decision must win even if it chose direct.
             with self._lock:
                 if (current_locked()
-                        and (relay is None or relay.switched(viewer, play, arrival_uid=arrival_uid, until=min(until, check[0])))):
+                        and (relay is None or relay.switched(viewer, play, arrival_uid=arrival_uid, until=until))):
                     return joined
             joined.close()
             return refused("decision expired or play changed")
@@ -1863,7 +1864,8 @@ class Hub:
 
                 def still_needed():
                     return (current_locked() and not self._bridges_locked(feed)
-                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim and eligible())
+                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim and eligible()
+                            and current_locked())
 
                 try:
                     if evict(pids, channel.get("name"), owner, lines={victim}, guard=still_needed):
