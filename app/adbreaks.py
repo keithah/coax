@@ -532,15 +532,7 @@ class Ads:
                 if previous and previous["play"] is play:
                     if previous["uid"] != uid or previous["feed"] != feed:
                         return
-                    if isinstance(url, bytes):
-                        # A URL read may still be in flight. Both paths can add
-                        # evidence to this row, neither can clear the other's cue.
-                        previous.update(dash=True, relayed=True, failed=False)
-                        if not previous["marked"] and _dash_cues(url):
-                            previous["marked"] = True
-                        previous["at"] = now
-                        return
-                    if previous.get("url") == url and not previous.get("relayed"):
+                    if isinstance(url, str) and previous.get("url") == url:
                         previous["at"] = now
                         return
                 elif current is None:
@@ -552,20 +544,38 @@ class Ads:
                 previous = self._sources.pop(viewer, None)
             # A refreshed manifest may have slid past the only cue we saw. Carry
             # that evidence, never the previous manifest's spans or clock.
-            marked = bool(previous and previous["uid"] == uid and previous["feed"] == feed and previous["marked"])
-            current = {"at": now, "uid": uid, "play": play, "feed": feed}
+            same_feed = previous and previous["uid"] == uid and previous["feed"] == feed
+            if same_feed and previous["play"] is play:
+                # Old redirects can still be reading when the next manifest arrives.
+                evidence = previous["evidence"]
+            else:
+                evidence = {"marked": bool(same_feed and previous["evidence"]["marked"]), "pending": 0}
+            current = {"at": now, "uid": uid, "play": play, "feed": feed, "evidence": evidence}
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    self._sources[viewer] = {**current, "dash": True, "marked": marked or _dash_cues(url)}
+                    if _dash_cues(url):
+                        evidence["marked"] = True
+                    self._sources[viewer] = {**current, "dash": True}
                 return
             self._sources[viewer] = {**current, "provider": provider, "url": url,
                                      "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "programs": {}, "read": 0.0, "spans": [], "lock": threading.Lock(),
-                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
+                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False}
 
-    def _announced(self, source):
+    def _announced(self, viewer, source):
         """[[start, end or None]], as times of day."""
+        with self._lock:
+            if self._sources.get(viewer) is not source:
+                return []
+            source["evidence"]["pending"] += 1
+        try:
+            return self._read_playlist(source)
+        finally:
+            with self._lock:
+                source["evidence"]["pending"] -= 1
+
+    def _read_playlist(self, source):
         with source["lock"]:
             if time.monotonic() - source["read"] < EVERY - 1:
                 return source["spans"]
@@ -583,7 +593,7 @@ class Ads:
                 if "<MPD" in text[:4096]:
                     # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
                     if _dash_cues(body):
-                        source["marked"] = True
+                        source["evidence"]["marked"] = True
                     source.update(dash=True, read=time.monotonic(), spans=[], failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
@@ -594,7 +604,7 @@ class Ads:
                         or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
                                for r in source["marks"].ranges.values())
                         or _playlist_cues(lines, source["marks"].starts_in_program, source["programs"])):
-                    source["marked"] = True
+                    source["evidence"]["marked"] = True
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
@@ -604,9 +614,7 @@ class Ads:
                     source["programs"].clear()
                     source["marks"] = admarks.Marks()       # the next address can count its segments from elsewhere
                 source["media"] = None      # that address can have run out
-                with self._lock:
-                    if not source.get("relayed"):
-                        source["failed"] = True
+                source["failed"] = True
             source["read"] = time.monotonic()
             return source["spans"]
 
@@ -618,14 +626,14 @@ class Ads:
             return False, None
         asked = time.monotonic()
         # A redirected MPD can acquire cues after the first read. Relayed MPDs are checked on receipt.
-        read = "url" in source and not source.get("relayed") and not (source.get("dash") and source["marked"])
-        spans = self._announced(source) if read else []
+        read = "url" in source and not (source.get("dash") and source["evidence"]["marked"])
+        spans = self._announced(viewer, source) if read else []
         with self._lock:
-            if self._sources.get(viewer) is not source:  # the address changed during the read
+            if self._sources.get(viewer) is not source or source["evidence"]["pending"]:
                 return False, None
         if source.get("failed"):
             return False, None
-        if not source["marked"]:
+        if not source["evidence"]["marked"]:
             return True, None
         if date is not None and not source.get("dash"):
             now = date + (time.monotonic() - asked)
@@ -655,10 +663,10 @@ class Ads:
                 return False
             try:
                 with self._lock:
-                    if self._sources.get(viewer) is not source or source.get("failed"):
+                    if self._sources.get(viewer) is not source or source["evidence"]["pending"] or source.get("failed"):
                         return False
                     if left is None:
-                        return not source["marked"] and switch()
+                        return not source["evidence"]["marked"] and switch()
                     if source.get("dash"):
                         return False
                     now = date + (time.monotonic() - asked)
@@ -684,7 +692,7 @@ class Ads:
         out = []
         if date is not None and source and source["uid"] == uid and not source.get("dash"):
             out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source"}
-                   for start, end in self._announced(source) if start < date + NEAR and (date < start + admarks.MOST if end is None     # else the playlist stands still
+                   for start, end in self._announced(viewer, source) if start < date + NEAR and (date < start + admarks.MOST if end is None     # else the playlist stands still
                                              else end > date - NEAR)]
         with self._lock:
             talk.hear(at, batch["lines"], now)

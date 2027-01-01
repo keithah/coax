@@ -1165,6 +1165,41 @@ class AdsTests(RelayCase):
             self.assertEqual(ads.handoff("tv", 3, None), (False, None))
         self.assertEqual(ads.handoff("tv", 3, None), (False, None))
 
+    def test_pending_dash_cue_survives_redirect_changes_for_one_play(self):
+        for redirect in (CDN, CDN + "?new"):
+            with self.subTest(redirect=redirect):
+                ads = adbreaks.Ads()
+                play = {"source": ("fc", "3")}
+                ads.sent("tv", 3, {}, CDN, play=play)
+
+                def read(*args, **kwargs):
+                    ads.sent("tv", 3, {}, MPD, play=play, refresh=True)
+                    self.assertFalse(ads.handoff("tv", 3, None)[0])
+                    ads.sent("tv", 3, {}, redirect, play=play, refresh=True)
+                    with mock.patch.object(renditions, "read", return_value=(200, MPD, redirect, None)):
+                        self.assertFalse(ads.prepare_handoff("tv", 3, None, play)[0])
+                    return 200, b'<MPD><EventStream schemeIdUri="urn:scte:35"/></MPD>', CDN, None
+
+                with mock.patch.object(renditions, "read", side_effect=read):
+                    self.assertFalse(ads.handoff("tv", 3, None)[0])
+                self.assertFalse(ads.handoff("tv", 3, None)[0])
+                ads.sent("tv", 3, {}, MPD, play=play, refresh=True)
+                self.assertFalse(ads.handoff("tv", 3, None)[0])
+
+    def test_pending_dash_cue_does_not_follow_a_new_play(self):
+        ads = adbreaks.Ads()
+        play = {"source": ("fc", "3")}
+        ads.sent("tv", 3, {}, CDN, play=play)
+
+        def read(*args, **kwargs):
+            ads.sent("tv", 3, {}, MPD, play=dict(play))
+            self.assertTrue(ads.handoff("tv", 3, None)[0])
+            return 200, b'<MPD><EventStream schemeIdUri="urn:scte:35"/></MPD>', CDN, None
+
+        with mock.patch.object(renditions, "read", side_effect=read):
+            self.assertFalse(ads.handoff("tv", 3, None)[0])
+        self.assertTrue(ads.handoff("tv", 3, None)[0])
+
     def test_redirected_dash_can_gain_cues(self):
         self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'
                       '<Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015"/></MPD>')
