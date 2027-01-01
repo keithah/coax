@@ -32,6 +32,37 @@ class BridgeScenarios(relay.RelayCase):
         self.assertCountEqual(choices, ["direct", "start", "warming"])
         self.assertEqual(len(self.app.hub._bridge_plans), 1)
 
+    def test_failed_starter_releases_waiting_device(self):
+        tablet = self.login(device_name="Tablet")[1]["token"]
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+
+        def unavailable(*args, **kwargs):
+            self.assertEqual(self.bridge_choice(tablet), "warming")
+            return None, False
+
+        headers = {"Authorization": "Bearer " + self.other}
+        with mock.patch.object(self.app.hub, "_open", side_effect=unavailable) as opened:
+            self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+            opened.assert_called_once()
+        self.assertEqual(self.bridge_choice(tablet), "start")
+
+    def test_failed_starter_keeps_superseding_reservation(self):
+        tablet = self.login(device_name="Tablet")[1]["token"]
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+
+        def superseded(*args, **kwargs):
+            self.assertEqual(self.bridge_choice(self.other), "start")
+            return None, False
+
+        headers = {"Authorization": "Bearer " + self.other}
+        with mock.patch.object(self.app.hub, "_open", side_effect=superseded) as opened:
+            self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+            opened.assert_called_once()
+        self.assertEqual(self.bridge_choice(tablet), "warming")
+        self.assertEqual(len(self.app.hub._bridge_plans), 1)
+
     def ready_session(self):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
                                  handoff=mock.Mock(return_value=True))

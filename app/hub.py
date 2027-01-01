@@ -1790,6 +1790,23 @@ class Hub:
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
         """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
+        cfg = self._config()
+        channel = channel_of(cfg, uuid=uuid)
+        with self._lock:
+            plan = self._bridge_plans.pop(viewer, None)
+            check = self._bridge_checks.get(viewer)
+        joined = None
+        try:
+            joined = self._tune_bridge(cfg, channel, viewer, ip, agent, play, relay, plan, check)
+            return joined
+        finally:
+            # Keep the starter reserved throughout the tune, even while the lock is free.
+            if joined is None and plan and plan[3] is None:
+                with self._lock:
+                    if self._bridge_checks.get(viewer) is check:
+                        self._arrivals.pop(viewer, None)
+
+    def _tune_bridge(self, cfg, channel, viewer, ip, agent, play, relay, plan, check):
         from app.providers import fastchannels
         from app import pvr
 
@@ -1797,11 +1814,6 @@ class Hub:
             log.info("Bridge tune refused: %s", reason)
             return None
 
-        cfg = self._config()
-        channel = channel_of(cfg, uuid=uuid)
-        with self._lock:
-            plan = self._bridge_plans.pop(viewer, None)
-            check = self._bridge_checks.get(viewer)
         if not plan or not channel or not channel.get("enabled", True):
             return refused("missing plan or disabled channel")
         until, cid, feed, expected, align, original, arrival = plan
