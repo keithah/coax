@@ -1,4 +1,5 @@
 """Picture timing is relative to the viewer's own transport clock."""
+import math
 import unittest
 
 from app import bridgeclock
@@ -64,10 +65,36 @@ class PictureTests(unittest.TestCase):
         self.report("xr", 101 - .025, now=11)
         self.assertNotIn("xr", clock.targets)
 
+    stall_costs = ((37.7, 54.16), (83.43, 48.91), (13.76, 9.89))
+
+    def slowdown_tracks(self, costs, origins=(90, 90, 90)):
+        tracks = []
+        for i, (entry, exit_cost) in enumerate(costs):
+            wait = self.clock.starts[i] - min(self.clock.starts.values())
+            remaining = (origins[i] - self.clock.targets[i][0]) * 1000
+            track = [remaining]
+            # Each 50 ms tick loses 5 ms at 0.90x plus any time
+            # spent switching rates, up to the duration of the tick.
+            slowing = True
+            for tick in range(70):
+                if tick >= math.ceil(wait / .05 - 1e-9):
+                    if slowing and remaining <= (22.5 if i == 2 else 52.5):
+                        entry += exit_cost
+                        slowing = False
+                    lost = min(entry, 45 if slowing else 50)
+                    entry -= lost
+                    remaining -= lost + (5 if slowing else 0)
+                track.append(remaining)
+            tracks.append(track)
+        return tracks
+
     def test_staggered_slowdowns_limit_transient_spread(self):
         for delays, starts, costs in (
             ((.004342, 0, .048155), (0, 0, 0), ((46.6, 49.3), (47.83, 49.65), (6, 24))),
-            ((.01111, .07604, 0), (.6611, 1.3104, 0), ((37.7, 54.16), (83.43, 48.91), (13.76, 9.89))),
+            ((.01111, .07604, 0), (.6611, 1.3104, 0), self.stall_costs),
+            ((0, .065, .066), (0, .65, 0), self.stall_costs),
+            ((0, .065, .065), (0, .65, 0), self.stall_costs),
+            ((0, .066, .065), (0, .66, 0), self.stall_costs),
             ((.086, 0, .086), (.86, 0, .31), ((46.6, 49.3), (46.66, 57.05), (7.57, 22.2))),
         ):
             clock = self.clock = bridgeclock.Pictures()
@@ -75,28 +102,44 @@ class PictureTests(unittest.TestCase):
                 for i, delay in enumerate(delays):
                     self.report(i, 90 + now, delay, now, minimum=.040 if i == 2 else .145)
             self.assertTrue(clock.fast_poll(max(clock.starts.values()) + 2.59))
-            tracks = []
-            for i, (entry, exit_cost) in enumerate(costs):
-                wait = clock.starts[i] - 10.67
-                self.assertAlmostEqual(wait, starts[i])
-                remaining = (90 - clock.targets[i][0]) * 1000
-                track = [remaining]
-                # Each 50 ms tick loses 5 ms at 0.90x plus any time
-                # spent switching rates, up to the duration of the tick.
-                slowing = True
-                for tick in range(70):
-                    if tick >= round(wait / .05):
-                        if slowing and remaining <= (22.5 if i == 2 else 52.5):
-                            entry += exit_cost
-                            slowing = False
-                        lost = min(entry, 45 if slowing else 50)
-                        entry -= lost
-                        remaining -= lost + (5 if slowing else 0)
-                    track.append(remaining)
-                tracks.append(track)
+            for i, wait in enumerate(starts):
+                self.assertAlmostEqual(clock.starts[i], 10.67 + wait)
+            tracks = self.slowdown_tracks(costs)
             spreads = [max(row) - min(row) for row in zip(*tracks)]
             self.assertLess(max(spreads), 90)
             self.assertLess(max(spreads[55:]), 33.37)
+
+    def test_interrupted_tv_rejoins_after_peers_finish(self):
+        clock = self.clock
+        for now in (10, 10.25):
+            for i, delay in enumerate((.01111, .07604, 0)):
+                self.report(i, 90 + now, delay, now, minimum=.040 if i == 2 else .145)
+        origins = [clock.targets[i][0] for i in range(3)]
+        tracks = self.slowdown_tracks(self.stall_costs)
+        for i in range(3):
+            clock.target(i, None, 10.5, 102, 1000, 12)
+        # TV timed out 580 ms into its slowdown. XR and Mac finish normally.
+        errors = [.06007, tracks[1][-1] / 1000, tracks[2][-1] / 1000]
+        positions = [origin + error for origin, error in zip(origins, errors)]
+
+        def steady(i, now):
+            self.report(i, positions[i] + now, max(errors) - errors[i], now,
+                        edge=92 + now, minimum=.040 if i == 2 else .145)
+
+        steady(0, clock.starts[0] + .580)
+        self.assertEqual(set(clock.targets), {1, 2})
+        for i in range(3):
+            steady(i, 13.25)
+        self.assertFalse(clock.targets)
+        self.assertTrue(clock.fast_poll(13.25))
+        for i in range(3):
+            self.assertFalse(clock.targets)
+            steady(i, 13.5)
+        self.assertEqual(set(clock.targets), {0, 1, 2})
+        tracks = self.slowdown_tracks(self.stall_costs, positions)
+        spreads = [max(row) - min(row) for row in zip(*tracks)]
+        self.assertLess(max(spreads), 90)
+        self.assertLess(max(spreads[55:]), 33.37)
 
     def test_minimum_step_is_bounded(self):
         for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .165), ("999", .145)):

@@ -211,18 +211,19 @@ class Pictures:
         self.fast_until = max(starts.values(), default=now) + 2.6
 
     def _starts(self, lead, now):
-        # A costly rate switch loses about 55 ms on entry. If a trailing
-        # player pays that cost, let leaders shed their extra lead first
-        # at 0.90x. The shared margin cancels in the difference.
+        # Compare leads after the estimated 55 ms entry loss on costly
+        # players. At 0.90x leaders shed 100 ms per second. Start near
+        # ties together within the same 15 ms tolerance as confirmation.
         # A player without a declared step may ignore the countdown.
         if any(self.minimum[v] == LEGACY_STEP for v in lead):
             return {}
         start = now + .420
-        if not any(d == 0 and self.minimum[v] >= .135 for v, d in lead.items()):
+        if all(self.minimum[v] < .135 for v in lead):
             return dict.fromkeys(lead, start)
         weights = {v: d - (.055 if self.minimum[v] >= .135 else 0) for v, d in lead.items()}
         largest = max(weights.values())
-        return {v: start + min(1.55, (largest - w) / .1) for v, w in weights.items()}
+        return {v: start if largest - w <= .015 + 1e-9 else start + min(1.55, (largest - w) / .1)
+                for v, w in weights.items()}
 
     def _margin(self, lead):
         # Leave the last player alone whenever every leader can correct.
