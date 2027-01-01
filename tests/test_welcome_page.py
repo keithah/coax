@@ -8,7 +8,7 @@ from tests.test_lineupview_page import NODE, plain, read
 
 # The page's elements are those welcome.html names, each hidden or not as the markup has it.
 FAKE = r"""
-const window = {confirm: () => true};
+let confirmDialog = async () => true;
 const els = {}, sent = [], copied = [];
 const el = (id) => (els[id] ||= { id, hidden: HIDDEN.includes(id), value: "", textContent: "", href: "",
   disabled: false, listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {}, select() {} });
@@ -70,7 +70,7 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
 
     def test_cancelling_the_away_warning_never_submits(self):
         got = self.run_js("""let warning;
-window.confirm = text => { warning = text; return false; };
+confirmDialog = async ({ message }) => { warning = message; return false; };
 el("code").value = "012345"; await submit();
 console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
         self.assertIn("Never approve", got[0])
@@ -103,6 +103,7 @@ sent.filter((s) => s[0].endsWith("app-password"))]));""")
 
     def test_the_markup_hides_what_the_fake_says(self):
         page = read("welcome.html")
+        self.assertIn('id="modalRoot"', page)
         tags = re.findall(r"<[^>]*\sid=\"([^\"]+)\"([^>]*)>", page)
         self.assertEqual(sorted(i for i, rest in tags if re.search(r"\shidden\b", rest)), sorted(HIDDEN))
         order = [page.index('id="%s"' % i) for i in ("watchHere", "apple", "android", "kodi", "iptv", "tvCode")]

@@ -1,6 +1,6 @@
 // Every way to watch, for whoever is signed in in this browser. An accepted invite lands here.
 import { APPLE_APP_URL, ANDROID_APP_URL, KODI_ADDON_URL } from "./applinks.js";
-import { copyText } from "./ui.js";
+import { confirmDialog, copyText } from "./ui.js";
 
 import { isAwayCode, awayWarning, approvalMessage } from "./pairing.js";
 
@@ -63,7 +63,15 @@ $("tvCode").addEventListener("submit", async (e) => {
   try {
     const body = { user_code: $("code").value, own: true };
     if (isAwayCode(body.user_code)) {
-      if (!window.confirm(awayWarning)) return;
+      const approved = await confirmDialog({
+        title: `Link TV with code ${body.user_code}?`,
+        message: awayWarning,
+        confirm: "Approve",
+      });
+      if (!approved) {
+        $("code").focus();
+        return;
+      }
       body.role = "viewer";
     }
     const done = await ask("/client/v1/link/approve", "POST", body);
