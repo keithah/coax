@@ -343,7 +343,7 @@ class App:
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
         self.ads = adbreaks.Ads()
-        self.playing = playing.Plays(os.path.join(store.data_dir, "device-history.db"))
+        self.playing = playing.Plays(os.path.join(store.data_dir, "device-history.db"), self.devices.registered)
         self.devices.on_removed = self.playing.prune
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.recorders.ended = self._recording_ended
@@ -3248,9 +3248,9 @@ class Handler(BaseHTTPRequestHandler):
         recording_title = None
         if report["kind"] == "recording":
             try:
-                rec = self._any_recording(what)
+                rec = self._any_recording(what)   # every user plays them
                 name = (rec.get("channel") or {}).get("name") or ""
-                recording_title = (rec.get("program") or {}).get("title")   # every user plays them
+                recording_title = (rec.get("program") or {}).get("title")
             except ApiError:
                 if not ended:
                     raise

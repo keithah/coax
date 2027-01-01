@@ -5,6 +5,7 @@ Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a pl
 """
 from contextlib import closing
 import ipaddress
+import json
 import logging
 import os
 import sqlite3
@@ -56,9 +57,12 @@ class HistoryUnavailable(Exception):
 
 
 class Plays:
-    def __init__(self, history_path=None):
+    def __init__(self, history_path=None, registered=None):
         self.history_path = history_path
         self._warn_after = 0.0
+        self._pending_removals = set()
+        self._registered = registered
+        self._prune_lock = threading.Lock()
         self._lock = threading.Lock()
         self._plays = {}   # {(user, device id or address, play): row}
 
@@ -112,9 +116,13 @@ class Plays:
         corrected = "elapsed" in row
         try:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
-                self._setup(db)
-                db.execute("DELETE FROM plays WHERE seen < ?", (now - 365 * 86400,))
-                # The DELETE holds the SQLite writer lock. A later report may have reached
+                db.execute("BEGIN IMMEDIATE")
+                if self._registered and not self._registered(row["device_id"]):
+                    return
+                if not db.execute("PRAGMA user_version").fetchone()[0]:
+                    self._setup(db)
+                    db.execute("PRAGMA user_version=1")
+                # The transaction holds the SQLite writer lock. A later report may have reached
                 # disk first, even if the system clock moved backwards. Never overwrite it.
                 with self._lock:
                     if self._plays.get(key) is not row:
@@ -127,7 +135,7 @@ class Plays:
                                    ELSE plays.watched_s + min(?, max(0, excluded.anchor - plays.anchor)) END,
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
-                    (row["device_id"], row["play"], row["wall_seen"] - duration, now, row["state"] == "ended",
+                    (row["device_id"], ":".join((row["play"], *row["target"])), row["wall_seen"] - duration, now, row["state"] == "ended",
                      row["kind"], row["channel"], recording_title or (row.get("program") or {}).get("title"), duration,
                      row["wall_seen"], corrected, corrected, PLAY_FOR))
         except sqlite3.Error as exc:
@@ -139,15 +147,36 @@ class Plays:
 
     def prune(self, removed=()):
         """Age out old sessions. Only an explicit registry removal can discard recent ones."""
-        if not self.history_path or not os.path.exists(self.history_path):
+        if not self.history_path:
             return
-        try:
-            with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
-                self._setup(db)
-                db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
-                db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in removed))
-        except sqlite3.Error as exc:
-            logging.getLogger("coax.playing").warning("Cannot prune device-history.db: %s", exc)
+        with self._prune_lock:
+            self._pending_removals.update(removed)
+            pending = self._pending_removals
+            retry = self.history_path + ".pending"
+            try:
+                if os.path.exists(retry):
+                    with open(retry) as handle:
+                        saved = json.load(handle)
+                    if not isinstance(saved, list) or not all(isinstance(v, str) for v in saved):
+                        raise ValueError("invalid device removal list")
+                    pending.update(saved)
+                if os.path.exists(self.history_path):
+                    with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
+                        self._setup(db)
+                        db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
+                        db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in pending))
+                if os.path.exists(retry):
+                    os.remove(retry)
+                pending.clear()
+            except (OSError, ValueError, sqlite3.Error) as exc:
+                log = logging.getLogger("coax.playing")
+                log.warning("Cannot prune device-history.db: %s", exc)
+                if pending:
+                    from app.config import atomic_write
+                    try:
+                        atomic_write(retry, json.dumps(sorted(pending)).encode())
+                    except OSError as error:
+                        log.warning("Cannot save pending device removals: %s", error)
 
     def history(self, device, now, days):
         if not os.path.exists(self.history_path):

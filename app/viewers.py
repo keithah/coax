@@ -205,6 +205,22 @@ def _address(text):
         return ""
 
 
+def unique_client(rows):
+    """Repeated observations of the same device can agree, even if the DVR retained both rows."""
+    if len(rows) < 2:
+        return rows[0] if rows else {}
+    first = rows[0]
+    ids = {c.get("id") or c.get("cid") or c.get("ID") for c in rows}
+    if len(ids) > 1:
+        return {}
+    if not first.get("hostname") or not (first.get("local_ip") or first.get("remote_ip")):
+        return {}
+    if any(any(c.get(k) != first.get(k) for k in ("hostname", "local_ip", "remote_ip", "seen_from"))
+           for c in rows[1:]):
+        return {}
+    return max(rows, key=lambda c: (bool(c.get("connected")), c.get("seen_at") if isinstance(c.get("seen_at"), (int, float)) else 0))
+
+
 def client_names(clients):
     """Resolve activity names without assigning one client's address to a shared alias."""
     matches = {}
@@ -217,8 +233,8 @@ def client_names(clients):
     result = {}
     for name, rows in matches.items():
         if len(rows) > 1 and all(c.get("hostname") == name for c in rows):
-            rows = [c for c in rows if c.get("connected")]
-        result[name] = rows[0] if len(rows) == 1 else {}
+            rows = [c for c in rows if c.get("connected")] or rows
+        result[name] = unique_client(rows)
     return result
 
 
@@ -226,9 +242,13 @@ def watchers_from(streams, clients, maps):
     """Match each watched stream to its coax channel (by the DVR's own channel numbers) and to the client the
     activity names. A duplicate hostname needs one connected client."""
     by_name = client_names(clients)
-    ips = [ip for c in clients for ip in {c.get("local_ip"), c.get("remote_ip")} if ip]
+    ips = {}
+    for c in clients:
+        for ip in {c.get("local_ip"), c.get("remote_ip")}:
+            if ip:
+                ips.setdefault(ip, []).append(c)
     # An address several clients share (one household behind one router) names none of them.
-    by_ip = {ip: c for c in clients for ip in (c.get("local_ip"), c.get("remote_ip")) if ips.count(ip) == 1}
+    by_ip = {ip: unique_client(rows) for ip, rows in ips.items()}
     out = {}
     for s in streams:
         tuner = s["tuner"]

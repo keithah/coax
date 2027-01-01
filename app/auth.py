@@ -923,6 +923,10 @@ class Devices:
             raise ValueError("A device kind is one of %s." % ", ".join(DEVICE_KINDS))
         return self._name(name)
 
+    def registered(self, device_id):
+        with self.lock:
+            return self._find(device_id) is not None
+
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
@@ -947,9 +951,10 @@ class Devices:
                                                 "created": now, "used": now}
             if home:
                 kept[Sessions._key(token)]["home"] = True
-            self._keep(kept)
+            removed = self._keep(kept)
             if len(own) >= DEVICE_MAX:
                 log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
+        self._notify_removed(removed)
         return device_id, token
 
     def lookup(self, token, agent="", reported=""):
@@ -1015,6 +1020,9 @@ class Devices:
         _save(self.path, kept)
         removed = [v["id"] for k, v in self.items.items() if k not in kept]
         self.items = kept
+        return removed
+
+    def _notify_removed(self, removed):
         if removed and self.on_removed:
             self.on_removed(removed)
 
@@ -1022,9 +1030,11 @@ class Devices:
         """True when there was such a device."""
         with self.lock:
             found = self._find(device_id)
-            if found:
-                self._keep({k: v for k, v in self.items.items() if k != found})
-            return bool(found)
+            if not found:
+                return False
+            removed = self._keep({k: v for k, v in self.items.items() if k != found})
+        self._notify_removed(removed)
+        return True
 
     def end_user(self, name, keep=None):
         """End the devices on this account, and those signed in with it that are on another profile now. keep: the id
@@ -1033,8 +1043,8 @@ class Devices:
         with self.lock:
             kept = {k: v for k, v in self.items.items()
                     if v["id"] == keep or key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
-            if len(kept) != len(self.items):
-                self._keep(kept)
+            removed = self._keep(kept) if len(kept) != len(self.items) else []
+        self._notify_removed(removed)
 
 
 class Links:

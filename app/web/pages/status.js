@@ -690,7 +690,7 @@ function dvrInner(plays) {
       ${x.kind === "live" ? `<span class="live-pill">LIVE</span>` : `<span class="badge">${esc(KIND[x.kind] || x.kind)}</span>`}</div>
     ${progressHtml(x)}
     <div>${many ? `<div class="stat-label">${plays.length} viewers</div>` : ""}
-      <div class="viewer-list">${plays.map((d) => viewerHtml({ c: { name: d.client || "Unknown device", device: d.device, platform: d.platform, ip: d.ip }, d })).join("")}</div>
+      <div class="viewer-list">${plays.map((d) => viewerHtml({ c: { name: d.client, device: d.device, platform: d.platform, ip: d.ip }, d })).join("")}</div>
     </div>
     ${signal ? `<div class="row row-wrap">${signal}</div>` : ""}`;
 }

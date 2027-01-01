@@ -356,7 +356,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                 ip:'192.0.2.'+i, location:{org:'AS123 ISP '+i, city:'City '+i}}));
             const j = joinPlays([s], plays);
             console.log(JSON.stringify([j.left.length, countViewers([s], [{}], plays),
-                viewerRows(s, j.mine[0]).map(viewerHtml).join(''), dvrInner(plays), dvrInner(plays.slice(0,1))]));
+                viewerRows(s, j.mine[0]).map(viewerHtml).join(''), dvrInner(plays), dvrInner(plays.slice(0,1)), dvrInner([{kind:"live",channel:"1"}])]));
         """)
         self.assertEqual(got[:2], [0, 5])
         for html in got[2:4]:
@@ -368,6 +368,8 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertIn("192.0.2.1", got[4])
         self.assertIn("ISP 1", got[4])
         self.assertIn("City 1", got[4])
+        self.assertIn("Unknown device", got[5])
+        self.assertNotIn("dvr-device-link", got[5])
 
     def test_coax_shows_reported_network_and_playback_beside_the_viewer(self):
         js = source("status.js")

@@ -207,7 +207,12 @@ class HistoryTests(unittest.TestCase):
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
                 db.execute("UPDATE plays SET device=? WHERE device='gone'", (ident,))
-            devices.revoke(ident)
+            with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("busy")), \
+                    self.assertLogs("coax.playing", "WARNING"):
+                devices.revoke(ident)
+            self.assertTrue(os.path.exists(plays.history_path + ".pending"))
+            playing.Plays(plays.history_path).prune()
+            self.assertFalse(os.path.exists(plays.history_path + ".pending"))
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
 
@@ -221,6 +226,15 @@ class HistoryTests(unittest.TestCase):
                     plays.note("Sam", {"id":"one", "name":"TV"}, "127.0.0.1", ("channel","3"), "News", playing.read(report(), str))
             self.assertEqual(len(warnings.output), 1)
             self.assertEqual(plays.rows()[0]["channel"], "News")
+
+    def test_same_play_id_on_two_channels_keeps_separate_totals(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            for channel, elapsed in (("1", 30), ("2", 60)):
+                plays.note("Sam", device, "127.0.0.1", ("channel", channel), channel, playing.read(report(elapsed=elapsed), str))
+            rows = plays.history(device, time.time() + playing.PLAY_FOR, 1)
+            self.assertEqual({r["channel_name"]: r["watched_s"] for r in rows}, {"1": 30, "2": 60})
 
     def test_short_tunes_and_multiple_titles(self):
         with tempfile.TemporaryDirectory() as folder:

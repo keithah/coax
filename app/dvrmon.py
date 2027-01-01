@@ -201,7 +201,7 @@ def match_client(name, ip, clients):
     if client:
         return client
     at = [c for c in clients if ip and ip in (lan_ip(c), c.get("remote_ip"))]
-    return at[0] if len(at) == 1 else {}
+    return viewers.unique_client(at)
 
 
 def lan_ip(client):

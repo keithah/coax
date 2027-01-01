@@ -78,6 +78,13 @@ class Base(unittest.TestCase):
 
 
 class ParseTests(unittest.TestCase):
+    def test_repeated_observations_resolve_only_when_the_addresses_agree(self):
+        a = {"hostname": "Den", "local_ip": "192.168.1.2", "seen_from": "local", "seen_at": 1}
+        b = dict(a, seen_at=2)
+        self.assertEqual(dvrmon.match_client("", a["local_ip"], [a, b]), b)
+        self.assertEqual(dvrmon.match_client("Den", "", [a, b]), b)
+        self.assertEqual(dvrmon.match_client("", a["local_ip"], [a, dict(b, hostname="Other")]), {})
+
     def test_an_alias_cannot_select_another_devices_stop_address(self):
         a = {"hostname": "A", "alias": "Room", "local_ip": "192.168.1.2", "seen_from": "local"}
         b = dict(a, hostname="B", local_ip="192.168.1.3")
