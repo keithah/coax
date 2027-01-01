@@ -475,13 +475,18 @@ class LinkApiTests(ClientApiCase):
     def test_discovery_withdraws_old_address_quietly_while_new_tunnel_starts(self):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         for phase in ("starting", "restarting"):
-            for replacement in ({"mode": "account", "hostname": "tv.example.org"},
-                                {"mode": "free", "url": "https://tv.example.org"}):
-                with self.subTest(phase=phase, replacement=replacement):
+            for initial, replacement in (
+                    ("account", {"mode": "account", "hostname": "tv.example.org"}),
+                    ("account", {"mode": "free", "url": ""}),
+                    ("free", {"mode": "account", "hostname": "tv.example.org"}),
+                    ("free", {"mode": "free", "url": ""}),
+                    ("free", {"mode": "free", "url": "https://tv.example.org"})):
+                with self.subTest(phase=phase, initial=initial, replacement=replacement):
                     service = discovery.Discovery(self.app)
                     with mock.patch.object(self.app, "tunnel") as tunnel, mock.patch.object(service, "call") as call, \
                             mock.patch.object(self.app.links, "cancel_all_remote") as cancel:
-                        tunnel.status.return_value = {"state": "connected", "mode": "free", "url": "https://old.example.org"}
+                        tunnel.status.return_value = {"state": "connected", "mode": initial,
+                                                      "hostname": "old.example.org", "url": "https://old.example.org"}
                         service.sync()
                         self.assertTrue(service.active())
                         call.reset_mock()
@@ -522,7 +527,7 @@ class LinkApiTests(ClientApiCase):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         for phase in ("starting", "restarting"):
             service = discovery.Discovery(self.app)
-            state = {"state": "connected", "mode": "free", "url": "https://tv.example.org"}
+            state = {"state": "connected", "mode": "account", "hostname": "tv.example.org", "url": "https://tv.example.org"}
             phases = iter([phase, "connected", "connected", None])
 
             def advance(_):
@@ -816,6 +821,12 @@ class LinkApiTests(ClientApiCase):
                     call.reset_mock()
                     for phase in ("restarting", "starting"):
                         state.update(state=phase, url="")
+                        if mode == "free":
+                            self.assertIsNone(service.sync())
+                            call.assert_called_once_with("/remove")
+                            self.assertEqual(self.poll(link)[1], {"status": "expired"})
+                            call.reset_mock()
+                            break
                         self.assertEqual(self.poll(link)[1], {"status": "pending"})
                         service.sync()
                         self.assertFalse(service.active())

@@ -32,7 +32,6 @@ class Tunnel:
         self.on_connected = on_connected
         self._lock = threading.Lock()      # one apply or stop at a time
         self._run = None                   # the current run: {"stop": Event, "thread", "proc"}
-        self._state = {"state": "off", "url": "", "error": ""}
         self._home = tempfile.mkdtemp(prefix="coax-cloudflared-")   # never a user's ~/.cloudflared
         self._closed = False               # stop() is final: a late config change starts nothing
 
@@ -41,9 +40,13 @@ class Tunnel:
         t = self.store.get().get("tunnel")
         return t if isinstance(t, dict) else {}
 
+    @staticmethod
+    def _settings(conf):
+        return tuple(conf.get(k) for k in ("mode", "hostname", "tunnel_token"))
+
     def on_config(self, old_cfg, new_cfg):
-        runs = lambda cfg: {k: ((cfg or {}).get("tunnel") or {}).get(k) for k in ("mode", "tunnel_token")}
-        if runs(old_cfg) != runs(new_cfg):   # a new API token alone never restarts it (a new hostname clears the token)
+        # A new API token alone never restarts cloudflared.
+        if self._settings((old_cfg or {}).get("tunnel") or {}) != self._settings((new_cfg or {}).get("tunnel") or {}):
             self.apply()
 
     # -- control
@@ -62,20 +65,18 @@ class Tunnel:
                 argv = [self.binary, "tunnel", "--no-autoupdate", "run"]
                 token = conf["tunnel_token"]
             else:
-                self._set(state="not connected" if mode == "account" else "off", url="", error="")
                 return
-            run = {"stop": threading.Event(), "proc": None}
+            run = {"stop": threading.Event(), "proc": None, "settings": self._settings(conf),
+                   "status": {"state": "starting", "url": "", "error": ""}}
             run["thread"] = threading.Thread(target=self._supervise, args=(run, argv, token), daemon=True,
                                              name="cloudflared")
             self._run = run
-            self._set(state="starting", url="", error="")
             run["thread"].start()
 
     def stop(self):
         with self._lock:
             self._closed = True
             self._stop_locked()
-            self._set(state="off", url="", error="")
 
     def _stop_locked(self):
         run, self._run = self._run, None
@@ -101,16 +102,24 @@ class Tunnel:
                 continue
 
     def status(self):
+        # Config can change before apply() runs. Read the run's own status without
+        # waiting for the old process to exit, and discard it if settings changed.
+        run = self._run
+        out = dict(run["status"]) if run else {}
         conf = self._conf()
-        out = dict(self._state)   # no lock: apply() holds it for seconds while it stops cloudflared
+        if self._closed:
+            out = dict(state="off", url="", error="")
+        elif not run or run is not self._run or run["settings"] != self._settings(conf):
+            mode = conf.get("mode")
+            state = "starting" if mode in ("free", "account") else "off"
+            if mode == "account" and not conf.get("tunnel_token"):
+                state = "not connected"
+            out = dict(state=state, url="", error="")
         out["mode"] = conf.get("mode") or "off"
         out["hostname"] = conf.get("hostname") or ""
         if out["mode"] == "account" and out["state"] == "connected" and out["hostname"]:
             out["url"] = "https://" + out["hostname"]
         return out
-
-    def _set(self, **fields):
-        self._state.update(fields)
 
     # -- the child
     def _read(self, proc, run):
@@ -123,9 +132,9 @@ class Tunnel:
                     run["last"] = line[:300]
                 found = URL_RE.search(line)
                 if found:
-                    self._set(url=found.group(0))
+                    run["status"].update(url=found.group(0))
                 if CONNECTED in line:
-                    self._set(state="connected", error="")
+                    run["status"].update(state="connected", error="")
                     if self.on_connected:
                         self.on_connected()
                 elif " ERR " in line:
@@ -145,8 +154,8 @@ class Tunnel:
                 proc = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT, start_new_session=True)
             except OSError as exc:
-                self._set(state="error", url="",
-                          error="cannot run cloudflared (%s); it is part of the coax image" % exc.strerror)
+                run["status"].update(state="error", url="",
+                                     error="cannot run cloudflared (%s); it is part of the coax image" % exc.strerror)
                 log.error("tunnel: cannot run %s: %s", argv[0], exc)
                 return   # nothing to retry until the setting changes
             run["proc"] = proc
@@ -168,7 +177,8 @@ class Tunnel:
             if time.time() - started >= STEADY:
                 backoff = BACKOFF_FIRST
             last = run.pop("last", "")
-            self._set(state="restarting", url="", error="cloudflared exited (%s)%s" % (code, ": " + last if last else ""))
+            run["status"].update(state="restarting", url="",
+                                 error="cloudflared exited (%s)%s" % (code, ": " + last if last else ""))
             log.warning("tunnel: cloudflared exited with %s; restarting in %d s%s", code, backoff,
                         " (" + last + ")" if last else "")
             if run["stop"].wait(backoff):

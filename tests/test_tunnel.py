@@ -140,6 +140,27 @@ class TunnelTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: len(self.runs()) == 2))
         self.assertEqual(self.runs()[1]["token"], "tok-secret-123")
 
+    def test_status_during_replacement_never_uses_the_old_connection(self):
+        t = self.start(mode="free")
+        kill = t._kill
+        for mode, host in (("account", "first.example.org"), ("account", "next.example.org"), ("free", "")):
+            with self.subTest(mode=mode, host=host):
+                self.assertTrue(self.wait(lambda: t.status()["state"] == "connected"))
+                old = dict(t.store.cfg["tunnel"])
+                t.store.cfg["tunnel"] = dict(mode=mode, hostname=host, tunnel_token="token" if host else "")
+
+                def check_status():
+                    self.assertEqual(t.status(), dict(mode=mode, hostname=host, state="starting", url="", error=""))
+
+                def stopping(proc):
+                    kill(proc)
+                    check_status()
+
+                check_status()  # config saved, listener not called yet
+                with mock.patch.object(t, "_kill", stopping):
+                    t.on_config({"tunnel": old}, t.store.cfg)
+        self.assertTrue(self.wait(lambda: t.status()["state"] == "connected"))
+
     def test_api_token_change_does_not_restart(self):
         t = self.start(mode="account", hostname="coax.example.com", tunnel_token="tok-secret-123")
         self.assertTrue(self.wait(lambda: t.status()["state"] == "connected"))

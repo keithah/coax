@@ -3233,9 +3233,11 @@ While enabled, coax registers its server ID and remote address with the
 remembers a private lookup link. Anyone with that link can look up the address.
 Passwords, device tokens and video stay out of the pairing service.
 
-If registration lapses or the tunnel restarts, the approval stays pending
-until the same address registers again or the approval expires. Changing or removing the address
-cancels uncollected approvals. Get a new code to approve a new address.
+If registration lapses or an account tunnel restarts at the same address,
+the approval stays pending until registration resumes or the approval expires.
+Changing or removing the address cancels uncollected approvals. A free tunnel
+gets a new address on every restart, so coax withdraws the old one as soon
+as it detects the restart. Get a new code to approve a new address.
 Turning discovery off also cancels uncollected approvals and requests removal.
 If removal fails, coax retries. The registration expires within five minutes
 without renewal. Already linked devices keep their access

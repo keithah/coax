@@ -72,7 +72,10 @@ The server renews a five-minute lease every two minutes and checks for a changed
 tunnel every 15 seconds. During a lapse at the same address, /poll returns
 an empty object for a live ticket and coax returns `pending` for an outstanding
 approval. Renewal can resume pairing before expiry. Changing or removing the
-address cancels outstanding approvals. An expired ticket returns HTTP 410
+address cancels outstanding approvals. coax withdraws the old address when
+a free tunnel restarts or an account tunnel changes hostname. Only an account
+tunnel restarting at the same hostname keeps approvals pending during restart.
+An expired ticket returns HTTP 410
 from /poll. Start again on the TV. Disabling discovery requests removal.
 coax retries failed removal until the lease expires. A scheduled task deletes expired records every five
 minutes. It keeps an expired registration while a claimed ticket is live so
