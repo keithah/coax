@@ -664,6 +664,51 @@ class AdsTests(RelayCase):
                 self.assertEqual(joined.close.called, during)
             self.assertIs(relay.current(who), play)
 
+    def assert_direct_kept(self):
+        relay = self.app.drm
+        who = relay.held()[0][0]
+        play = relay.current(who)
+        reads = len(self.asked)
+        self.assertIsNone(self.app.hub.bridge_view("u3", who, "ip", "app", play, relay=relay))
+        self.assertIs(relay.current(who), play)
+        self.assertEqual(len(self.asked), reads)
+
+    def test_ads_refresh_finds_first_cue_after_ready(self):
+        self.media = playlist(12)
+        stream = self.playing_bridge(tables() + picture(50))
+        self.ads(date=NOON + 30)
+        self.clock += 3.9
+        stream._keep(picture(54))
+        self.assertEqual(self.bridge(), "ready")
+        self.clock += 0.2
+        self.media = playlist(12, {12: "#EXT-X-CUE-OUT:30"}, first=4)
+        self.assertTrue(self.ads(date=NOON + 61))
+        self.assert_direct_kept()
+
+    def test_changed_playlist_after_ready_keeps_direct(self):
+        self.media = playlist(12)
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "ready")
+        who = self.app.drm.held()[0][0]
+        self.app.ads.sent(who, 3, {}, CDN + "?new", play=self.app.drm.current(who), refresh=True)
+        self.assert_direct_kept()
+
+    def test_dash_refresh_finds_first_cue_after_ready(self):
+        self.playing_bridge(tables() + picture(50))
+        who = self.app.drm.held()[0][0]
+        play = self.app.drm.current(who)
+        self.app.ads.sent(who, 3, {}, MPD, play=play)
+        self.assertEqual(self.bridge(), "ready")
+        self.app.ads.dash_update(who, 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>', play)
+        self.assert_direct_kept()
+
+    def test_break_too_short_by_the_time_the_tune_arrives(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 7)))
+        self.assertEqual(self.bridge(NOON + 43.9), "ready")
+        self.clock += 0.2
+        self.assert_direct_kept()
+
     def test_newer_denial_supersedes_a_poll_still_checking_the_break(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))

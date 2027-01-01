@@ -611,6 +611,41 @@ class Ads:
                     return True, end - now
         return False, None
 
+    def prepare_handoff(self, viewer, uid, date):
+        """Keep the direct playlist decision valid through the final relay switch."""
+        with self._lock:
+            source = self._sources.get(viewer)
+        asked = time.monotonic()
+        allowed, left = self.handoff(viewer, uid, date)
+        if not allowed or not source:
+            return False, None, None
+        approved = time.monotonic()
+
+        def consume(switch):
+            # The hub lock is held. Never wait for a playlist download. Keep both
+            # HLS and DASH updates out between checking the cache and releasing direct.
+            lock = source.get("lock")
+            if lock and not lock.acquire(blocking=False):
+                return False
+            try:
+                with self._lock:
+                    if self._sources.get(viewer) is not source or source.get("failed"):
+                        return False
+                    if left is None:
+                        return not source["marked"] and switch()
+                    if source.get("dash"):
+                        return False
+                    now = date + (time.monotonic() - asked)
+                    # The original countdown was sampled between asked and approved.
+                    return any(start <= date and end is not None and end - now >= 6
+                               and left <= end - date <= left + (approved - asked) + 1e-6
+                               for start, end in source["spans"]) and switch()
+            finally:
+                if lock:
+                    lock.release()
+
+        return True, left, consume
+
     def during(self, viewer, uid, batch, date):
         """[{"start", "end" (None: not known), "by"}] of the ads near what the player shows, on its own clock. batch: of
         captionlog.read. date: the time of day of the picture on the screen, or None."""
