@@ -50,10 +50,9 @@ def _joined(spans):
     return out
 
 
-def _playlist_cues(lines):
+def _playlist_cues(lines, skip_return=False):
     """An undated or unmatched cue can be the only remaining evidence of a marked channel."""
     returns, non_ads = set(), set()
-    skip_return = False
     for line in lines:
         if not line.startswith("#"):
             continue
@@ -69,6 +68,8 @@ def _playlist_cues(lines):
             skip_return = False
             continue
         if tag == "#EXT-X-CUE-OUT-CONT":
+            if skip_return:
+                continue
             _, length = admarks.cue_progress(value)
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
@@ -545,7 +546,7 @@ class Ads:
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
                                          or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
                                                 for r in source["marks"].ranges.values())
-                                         or _playlist_cues(lines))
+                                         or _playlist_cues(lines, source["marks"].starts_in_program))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",

@@ -159,6 +159,9 @@ class Marks:
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
+        self.program = False    # a non-ad OUT still owns its continuations and return
+        self.starts_in_program = False
+        self.in_program = set()  # segments entered in that state, for overlapping playlist reads
         self.lost = False       # that ad went on for MOST: its end was missed
         self.ads = []           # of the SCTE 35 track: [start, end or None, id, kind], clock readings
         self.pmt = self.video = self.cues = None      # PIDs
@@ -172,7 +175,8 @@ class Marks:
         self.quiet, self.read = captions.Quiet(), None      # ads by the silence of the captions; the clock at the last picture read
         if kept:
             try:
-                of, last, cue, ranges, ads, pids, self.lost, quiet, self.read = kept
+                of, last, cue, ranges, ads, pids, self.lost, quiet, self.read, *extra = kept
+                self.program = bool(extra and extra[0])
                 self.quiet, self.again = captions.Quiet(quiet), True
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
                 (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, {i: [*r, None][:7] for i, r in ranges.items()}, list(ads)
@@ -181,7 +185,7 @@ class Marks:
 
     def keep(self):
         """What a restarted engine goes on with: what opened a break may have left the playlist by then."""
-        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost, self.quiet.keep(), self.read]
+        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost, self.quiet.keep(), self.read, self.program]
 
     def plain(self, n, at):
         """The place in segment n as it came, of a place in it with its marks. Inside a mark: where the mark begins."""
@@ -257,6 +261,8 @@ class Marks:
         for q, tags, date in rows:
             n = q["n"]
             if self.last is None or n > self.last:
+                if self.program:
+                    self.in_program.add(n)
                 self.of[n] = self._cues(tags, q["d"])
                 self.last = n
             # Read each time: the end of an ad can come after its first segments.
@@ -266,6 +272,8 @@ class Marks:
                     if start < date + q["d"] and date < start + (length or MOST)]
         first = segs[0]["n"] if segs else 0
         self.of = {n: a for n, a in self.of.items() if n >= first}
+        self.in_program.intersection_update(self.of)
+        self.starts_in_program = first in self.in_program
         self.cuts = {n: a for n, a in self.cuts.items() if n >= first - 50}      # the engine may still be sending an older one
 
     def _cues(self, tags, length):
@@ -274,21 +282,23 @@ class Marks:
             name, _, value = x.partition(":")
             if name in ("#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
                 if name[-4:] == "CONT":
-                    if self.open:
-                        continue
                     elapsed, whole = cue_progress(value)
-                    if whole is not None and whole > LONGEST:
+                    if whole is not None and not 0 < whole <= LONGEST:
+                        self.program, self.open = True, None
+                    if self.program or self.open:
                         continue
                     left = whole and whole - (elapsed or 0.0)
                     if self.lost and not left:
                         continue
                 else:
                     left = cue_duration(value)
-                    if left == 0:        # it says there is none
+                    self.program = left is not None and not 0 < left <= LONGEST
+                    if self.program:
+                        self.open = None
                         continue
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
-                self.open, self.lost = None, False
+                self.open, self.lost, self.program = None, False, False
             elif (said := binary_cue(name, value)):
                 if said[0]:
                     self._start(said[2])

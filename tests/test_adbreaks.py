@@ -46,6 +46,21 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(self.of(playlist(6, {4: date % ("a", ",PLANNED-DURATION=60")})), [[22, 82]])
         self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"})), [[20, None]])
 
+    def test_program_continuations_do_not_open_breaks(self):
+        for out in ("#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-OUT-CONT:12/3600"):
+            tags = {1: out, 2: "#EXT-X-CUE-OUT-CONT", 6: "#EXT-X-CUE-OUT-CONT", 10: "#EXT-X-CUE-IN"}
+            text = playlist(12, tags)
+            self.assertFalse(adbreaks._playlist_cues(text.splitlines()))
+            self.assertEqual(self.of(text), [])
+            marks = adbreaks.admarks.Marks()
+            self.assertEqual(self.of(playlist(5, tags), marks), [])
+            marks = adbreaks.admarks.Marks(marks.keep())
+            self.assertEqual(self.of(playlist(6, tags, 5), marks), [])
+            self.assertFalse(any(marks.of.values()))
+            self.assertEqual(self.of(playlist(4, {11: "#EXT-X-CUE-OUT-CONT:5/15"}, 11), marks), [[55, 65]])
+            tags[6] = "#EXT-X-CUE-OUT:10"
+            self.assertEqual(self.of(playlist(12, tags)), [[30, 40]])
+
     def test_its_first_tag_has_left_the_playlist(self):
         marks = adbreaks.admarks.Marks()
         self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"}), marks), [[20, None]])
@@ -866,6 +881,18 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(), "ready")
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-IN", "#EXT-X-CUE-IN"]))
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-OUT:30"]))
+
+    def test_program_return_stays_unmarked_as_playlist_slides(self):
+        ads = adbreaks.Ads()
+        ads.sent("tv", 3, {}, CDN)
+        tags = {1: "#EXT-X-CUE-OUT:3600", 5: "#EXT-X-CUE-OUT-CONT", 9: "#EXT-X-CUE-IN"}
+        for first in (0, 3, 6, 8, 9):
+            self.clock += 10
+            self.media = playlist(5, tags, first)
+            self.assertEqual(ads.handoff("tv", 3, NOON + 50), (True, None))
+        self.clock += 10
+        self.media = playlist(5, {14: "#EXT-X-CUE-IN"}, 12)
+        self.assertEqual(ads.handoff("tv", 3, NOON + 70), (False, None))
 
     def test_continuation_near_the_end_of_a_program_is_not_an_ad(self):
         self.media = playlist(12, {1: "#EXT-X-CUE-OUT-CONT:2500/3600",
