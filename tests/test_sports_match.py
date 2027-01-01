@@ -110,6 +110,16 @@ class DroppedGuessTest(unittest.TestCase):
         self.assertEqual(self.ids(cats, own_shows=lambda _game: ({("2", "own")}, set())),
                          ["own", "slot", "guess", "last"])
 
+    def test_provider_history_cannot_rule_out_a_stream(self):
+        cats = {1: {"streams": [stream("10", "FOX", tvg="fox")]}}
+        for start, title in ((KICKOFF-60, "Carolina Panthers at Pittsburgh Steelers"), (KICKOFF+14400, "Later")):
+            with index.Writer("xmltv-1", now=KICKOFF, origin="same") as writer:
+                writer.program("fox", start, start+10800, title)
+                writer.commit()
+        with index.Reader("xmltv-1") as reader:
+            self.assertIn("fox", reader.programs(["fox"], KICKOFF, KICKOFF+3600))
+            self.assertEqual(self.ids(cats, {1: reader}), ["10"])
+
     def test_a_stream_whose_provider_guide_names_another_game_is_dropped(self):
         cats = {1: {"streams": [stream("10", "FOX", tvg="other"), stream("11", "FOX", tvg="vague"),
                                 stream("12", "WTSP", tvg="right")]}}
@@ -283,7 +293,8 @@ class FindTest(unittest.TestCase):
         Program = namedtuple("Program", "channel start title")
 
         class Reader:
-            def search(self, text, channels, start, stop, limit):
+            def search(self, text, channels, start, stop, limit, *, fresh_only):
+                assert fresh_only
                 self.asked = (text, channels)
                 assert "CH.ONE" in channels, "the index compares channel ids case-sensitively"
                 return [Program("CH.ONE", KICKOFF, "Premier League: Bournemouth vs Arsenal"),
@@ -367,7 +378,8 @@ class FindTest(unittest.TestCase):
         Program = namedtuple("Program", "channel start title")
 
         class Reader:
-            def search(self, text, channels, start, stop, limit):
+            def search(self, text, channels, start, stop, limit, *, fresh_only):
+                assert fresh_only
                 self.asked = channels
                 return [Program("CH.ONE", KICKOFF, "Bournemouth v Arsenal"),
                         Program("ch.one", KICKOFF, "Bournemouth v Arsenal")]
@@ -822,7 +834,8 @@ class TeamlessTest(unittest.TestCase):
         Program = namedtuple("Program", "channel start title")
 
         class Reader:
-            def search(self, text, channels, start, stop, limit):
+            def search(self, text, channels, start, stop, limit, *, fresh_only):
+                assert fresh_only
                 self.asked = text
                 return [Program("ch.one", UFC, "UFC 335: Oliveira vs. Lopes"), Program("ch.two", UFC - 900, "UFC 335 Countdown")]
 

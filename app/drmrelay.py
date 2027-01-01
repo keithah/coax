@@ -23,14 +23,13 @@ from xml.sax.saxutils import escape, quoteattr
 
 import requests
 
-from app import pvr, renditions
+from app import pvr, renditions, rewind
 from app.guide import output
-from app.recordings.dash import local_name as _local, timestamp
+from app.recordings.dash import history as dash_history, local_name as _local, timestamp
 
 log = logging.getLogger("coax.server")
 
 DEADLINE = 20
-KEEPS = 600   # seconds of video in a live playlist from which its source is said to rewind (the short ones keep 5 minutes or less)
 PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
@@ -123,9 +122,9 @@ def _listed(segments):
     return any(name == "SegmentURL" for name, _ in files) and all(child.get(named[name]) for name, child in files)
 
 
-def _stands_alone(provider, body):
+def _stands_alone(provider, body, history=None):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
-    internet and not FastChannels'."""
+    internet and not FastChannels'. When supplied, history collects the validated root's window."""
     from app.netguard import _local_host
     from app.providers import fastchannels
     try:
@@ -170,7 +169,10 @@ def _stands_alone(provider, body):
         return all(walk(child, base, templated) for child in element)
 
     try:
-        return walk(root, here, False)
+        valid = walk(root, here, False)
+        if valid and history is not None:
+            history.append(dash_history(root))
+        return valid
     except (ValueError, RecursionError):
         return False
 
@@ -202,10 +204,9 @@ def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     return body
 
 
-def starts_early(provider, url, kept=None):
-    """Whether the live stream at url tells a player to start somewhere else than live. False whenever that cannot be
-    told, so the player is sent to the source as before; also for a source that sets a cookie, which only the player that
-    reads the playlist itself would get. kept: a list that gets the seconds of video the live playlist holds."""
+def probe_hls(provider, url, kept):
+    """Return (starts in the past, can relay without the start tag). Cookies and variables require direct play.
+    Keep the measured duration even when the source must be played directly."""
     jar = requests.cookies.RequestsCookieJar()
 
     def read(address):
@@ -222,18 +223,18 @@ def starts_early(provider, url, kept=None):
     except (renditions.RenditionError, ValueError) as exc:
         log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
                  exc if isinstance(exc, renditions.RenditionError) else "a broken address")
-        return False
+        return False, False
+    if (seconds := rewind.hls_history(text)) is not None:
+        kept.append(seconds)
     if "#EXT-X-ENDLIST" in text:
-        return False
-    if kept is not None:
-        kept.append(sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)))
-    if not re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text):
-        return False
+        return False, False
+    if not rewind.hls_starts_in_past(text):
+        return False, False
     if jar or "#EXT-X-DEFINE" in text:
         log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",
                  "its own cookie" if jar else "playlist variables")
-        return False
-    return True
+        return True, False
+    return True, True
 
 
 def _over_limit(limit, height, rate):
@@ -281,7 +282,7 @@ def warp_playlist(text, url, name, limit=None):
                     continue
             if "URI" in attrs:
                 address, start, end = attrs["URI"]
-                rest = rest[:start] + own(address, "m3u8" if tag in LISTS else None) + rest[end:]
+                rest = rest[:start] + own(address, "track.m3u8" if tag in LISTS else None) + rest[end:]
                 line = "#%s:%s" % (tag, rest)
             out.append(line)
     if master and not left:
@@ -323,7 +324,7 @@ def clock_time(text):
         return None
 
 
-def warp_mpd(provider, body, url, name, limit=None, ahead=None):
+def warp_mpd(provider, body, url, name, limit=None, ahead=None, history=None):
     """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
     in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has only local timing and single-file BaseURLs, and no
     Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
@@ -346,6 +347,8 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         root = None
     if root is None or _local(root) != "MPD":
         raise RelayError("manifest: the source sent no DASH manifest")
+    if history is not None:
+        history.append(dash_history(root))
     # A nested default namespace must not change the namespace of an unqualified root.
     if not root.tag.startswith("{"):
         for uri, prefix in spaces.items():
@@ -531,14 +534,15 @@ class Relay:
             self._failures[line] = now + 60
             return True
 
-    def manifest(self, provider, found, deadline=None):
+    def manifest(self, provider, found, deadline=None, history=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
-        manifest itself (bytes) when FastChannels serves it and it can be passed on."""
+        manifest itself (bytes) when FastChannels serves it and it can be passed on. In that case history,
+        if supplied, receives the window from the validated DASH manifest."""
         url = found["manifest"]
         if at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
-                if not _stands_alone(provider, url):
+                if not _stands_alone(provider, url, history):
                     raise RelayError("manifest: FastChannels answered HTTP 200")
                 return url
         if not public(url):

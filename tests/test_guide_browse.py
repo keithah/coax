@@ -81,10 +81,10 @@ class GuideCase(unittest.TestCase):
         self.index("dvr", covered, {k: {**d, "device": k.split("/")[0], "id": k.split("/")[1]}
                                     for k, d in channels.items()})
 
-    def write(self, source, programs, channels=None):
+    def write(self, source, programs, channels=None, origin=""):
         """Write an index from {channel: [(start, stop, title, subtitle, desc, image, program_id)]}, the last four
         optional, and for "dvr" its channels as in dvr()."""
-        w = index.Writer(source, now=NOW)
+        w = index.Writer(source, now=NOW, origin=origin)
         for key, data in (channels or {}).items():
             w.channel(key, {**data, "device": key.split("/")[0], "id": key.split("/")[1]})
         for key, airings in programs.items():
@@ -396,7 +396,11 @@ class RowsTest(GuideCase):
             with self.subTest(programs=programs):
                 self.write("dvr", {key: programs}, {key: dvr("802", "NFL 02")})
                 self.assertEqual(self.programs("c:7"), expected)
-        self.write("dvr", {key: [game]}, {key: dvr("802", "NFL 02")})
+        self.write("dvr", {key: [(NOW-60, NOW+HOUR, "Earlier")]}, {key: dvr("802", "NFL 02")}, origin=dvrguide._origin(self.config))
+        self.write("dvr", {key: [game]}, {key: dvr("802", "NFL 02")}, origin=dvrguide._origin(self.config))
+        with index.Reader("dvr") as reader:
+            self.assertEqual(len(reader.programs([key], NOW, NOW+5*HOUR)[key]), 2)
+        self.assertEqual(self.programs("c:7"), ("dvr", key, "own"))
         self.assertEqual(self.browser.airings(Filters(), "ravens", 0, 50)["total"], 1)
         self.catalog("p1", stream("1", "NFL | 02 - 1pm Eagles at Cowboys"))
         self.assertEqual(self.programs("c:7"), ("", "", ""))
@@ -2196,6 +2200,49 @@ class AiringsTest(GuideCase):
 
 class ProgrammesCoreTest(GuideCase):
     """Browser.programmes(lineup_id, start, stop) — windowed core."""
+
+    def test_history_fills_only_missing_channels_and_respects_the_lineup(self):
+        self.config["channels"] = [
+            channel(i, f"News {i}", guide={"mode": "xmltv", "xmltv_id": f"ch{i}", "xmltv_provider": "p1"})
+            for i in (1, 2, 3)]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        self.config["lineups"][1]["channels"] = [3]
+        key = MAIN + "/coax-1"
+        self.write("dvr", {key: [(NOW-HOUR, NOW, "Earlier DVR")]}, {key: dvr("1", "News 1", station="123")})
+        self.write("xmltv-p1", {"ch1": [(NOW-60, NOW+HOUR, "Live XMLTV")],
+                                "ch2": [(NOW-HOUR, NOW, "Earlier XMLTV")],
+                                "ch3": [(NOW-HOUR, NOW, "Other")]})
+        builds = []
+        for lineup, expected in (("main", {1: ["Live XMLTV"], 2: ["Earlier XMLTV"]}), ("other", {3: ["Other"]})):
+            got = self.browser.programmes(lineup, NOW-HOUR, NOW+HOUR)
+            self.assertEqual({k: [p.title for p in v] for k, v in got.items()}, expected)
+            builds.append(self.browser._built["history", True])
+        self.assertIs(builds[0], builds[1])
+        self.assertEqual({r.channel_id for r in builds[0].rows}, {2, 3})
+
+    def test_live_lookup_stays_live_when_build_crosses_a_second_boundary(self):
+        self.config["channels"] = [channel(1, "No guide")]
+        self.config["lineups"][0]["channels"] = [1]
+        with mock.patch.object(self.browser, "_now", side_effect=[NOW] + [NOW+1]*20):
+            self.assertEqual(self.browser.programmes("main", NOW, NOW+1), {})
+        self.assertNotIn(("history", True), self.browser._built)
+
+    def test_completed_programs_reach_exports_during_a_full_channel_gap(self):
+        self.config["channels"] = [
+            channel(1, "News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"})]
+        self.config["lineups"][0]["channels"] = [1]
+        for initial in (True, False):
+            with index.Writer("xmltv-p1", now=NOW, origin="feed") as writer:
+                writer.channel("ch1", {"name": "News"})
+                if initial:
+                    writer.program("ch1", NOW-HOUR, NOW, "Earlier")
+                    writer.program("ch1", NOW, NOW+HOUR, "Stale")
+                writer.program("ch2", NOW, NOW+HOUR, "Other")
+                writer.commit()
+        self.assertEqual(self.browser.programmes("main", NOW, NOW+HOUR), {})
+        got = self.browser.programmes("main", NOW-HOUR, NOW+HOUR)
+        self.assertEqual([p.title for p in got[1]], ["Earlier"])
+        self.assertEqual(self.browser.programmes("main", NOW, NOW+HOUR), {})
 
     def test_programmes_intersects_rows_with_listed_channels(self):
         """Channel 1 in 'main', channel 2 only in 'other'; programmes('main') keys == {1} only."""

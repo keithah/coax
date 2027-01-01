@@ -5,12 +5,13 @@ XMLTV source). Writers build a temporary file and rename it over the old one, so
 half-written index. Readers open a file read-only and immutable; a Reader opened before a replacement
 keeps answering from the copy it opened.
 
-Stream URLs and credentials never enter an index. Error text passes through the hub's redaction before
-it is stored or returned.
+Only a keyed digest of the guide address identifies the feed for history. Stream URLs and credentials never
+enter an index. Error text passes through the hub's redaction before it is stored or returned.
 """
 
 import datetime
 import functools
+import hmac
 import itertools
 import json
 import logging
@@ -24,7 +25,7 @@ import time
 import urllib.parse
 from collections import namedtuple
 
-from app import guide
+from app import guide, rewind
 
 log = logging.getLogger("coax.guide.index")
 
@@ -36,7 +37,7 @@ def _no_surrogates(text):
     one poisoned title fails the whole batched commit. Strip them from stored text."""
     return _SURROGATES.sub("", str(text))
 
-KEEP_BEFORE = 3 * 3600
+KEEP_BEFORE = rewind.MAX_SECONDS  # one day of listings for rewind
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
 DESC_MAX = 400
@@ -200,7 +201,7 @@ def _unlink(p):
 
 class Writer:
     """Builds a new index in a temporary file; commit() renames it over the old one. logins (guide.Logins) has the
-    logins to keep out of it, origin says which server it is of (Reader.origin)."""
+    logins to keep out of it, origin identifies the feed for history (Reader.origin)."""
 
     def __init__(self, source, now=None, logins=None, origin=""):
         self.source = source
@@ -259,7 +260,7 @@ class Writer:
                          (_no_surrogates(channel), json.dumps(data, ensure_ascii=True)))   # ascii + stripped id: surrogate-safe sqlite storage
 
     def program(self, channel, start, stop, title, subtitle="", desc="", image="", program_id="", episode="",
-                genres=()):
+                genres=(), explicit=True):
         from app.guide import xmltv as _xmltv
         if not self._stored(channel):
             return
@@ -278,7 +279,7 @@ class Writer:
                            _no_surrogates(self.logins.text(subtitle)),
                            _no_surrogates(self.logins.text(desc)[:DESC_MAX]), _xmltv._icon_url(self.logins.link(image)),
                            _no_surrogates(one_program_id(program_id)),
-                           _no_surrogates(episode or "")[:16], self._genres(genres), stop is not None))
+                           _no_surrogates(episode or "")[:16], self._genres(genres), explicit and stop is not None))
         self.programs += 1
         if len(self._rows) >= BATCH:
             self._flush()
@@ -308,6 +309,28 @@ class Writer:
             self.discard()
             raise
 
+    def _history(self):
+        """Keep earlier airings on returning channels, including a current show with a known end."""
+        if not self._origin:
+            return
+        old = open_reader(self.source)
+        if old is None:
+            return
+        with old:
+            if old.origin != self._origin or not old._tracks_stops:
+                return
+            # A declared channel can have a gap for the entire download. Keep its completed history too.
+            starts = {channel: int(self.now) for channel, in self._db.execute("SELECT id FROM channel")}
+            starts.update(self._db.execute("SELECT channel, MIN(start) FROM program GROUP BY channel"))
+            cutoff = int(self.now) - KEEP_BEFORE
+            # An older or damaged index must never prevent a fresh download replacing it.
+            # Reapply current login redaction and image rules even when the feed address has not changed.
+            for p, explicit in old.history(cutoff, int(self.now)):
+                if p.stop <= starts.get(p.channel, cutoff):
+                    self.program(p.channel, p.start, p.stop, p.title, p.subtitle, p.desc, p.image, p.program_id,
+                                 p.episode, genres=p.genres.splitlines(), explicit=explicit)
+        self._flush()
+
     def _commit(self, empty):
         db = self._db
         self._flush()
@@ -321,6 +344,19 @@ class Writer:
         count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         if count == 0 and not empty and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
+        if count:
+            # History is appended after the fresh rows. Sports matching needs the latest schedule alone.
+            last = db.execute("SELECT MAX(id) FROM program").fetchone()[0]
+            db.execute("INSERT INTO meta (k, v) VALUES ('last_fresh_id', ?)", (last,))
+            try:
+                self._history()
+            except NoRoom:
+                # The reserve was reached during an optional batch. Keep the completed fresh schedule.
+                self._rows.clear()
+                db.execute("DELETE FROM program WHERE id > ?", (last,))
+                self.programs = count
+            else:
+                count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
         # For Reader.covered, which would have to read every program.
@@ -396,6 +432,7 @@ class Reader:
             rows = dict(self._db.execute("SELECT k, v FROM meta").fetchall())
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
             self.origin = rows.get("origin", "")
+            self._last_fresh_id = int(rows["last_fresh_id"]) if "last_fresh_id" in rows else None
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
             self._later = [c for c in _LATER if c in columns]
             self._fields = ", ".join([_FIELDS] + ["p." + c if c in columns else "'' AS " + c for c in _LATER])
@@ -439,16 +476,34 @@ class Reader:
         """The channels with a program that has not ended."""
         return {row[0] for row in self._db.execute("SELECT channel FROM ends WHERE stop > ?", (self._now(),))}
 
+    def history(self, cutoff, now):
+        """Stream rows for the next index, preserving whether the end time was inferred."""
+        try:
+            rows = self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
+                                    " WHERE p.stop > ? AND (p.stop <= ? OR (p.start < ? AND p.explicit_stop = 1))",
+                                    (cutoff, now, now))
+            for row in rows:
+                yield Program(*row[:-1]), bool(row[-1])
+        except sqlite3.Error as e:
+            self._damaged(e)
+
+    def _fresh(self, fresh_only):
+        # The bound is parsed as an integer at open. Older files have no boundary.
+        if fresh_only and self._last_fresh_id is not None:
+            return f" AND p.id <= {self._last_fresh_id}"
+        return ""
+
     @_guarded(dict)
-    def programs(self, channels, start, stop):
+    def programs(self, channels, start, stop, *, fresh_only=False):
         """Programs overlapping [start, stop) for each wanted channel, in start order."""
         if not channels:
             return {}
         self._want(channels)
         out = {}
-        for row in self._db.execute(
-                f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
-                " WHERE p.stop > ? AND p.start < ? ORDER BY p.channel, p.start, p.id", (start, stop)):
+        sql = (f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
+               " WHERE p.stop > ? AND p.start < ?")
+        sql += self._fresh(fresh_only) + " ORDER BY p.channel, p.start, p.id"
+        for row in self._db.execute(sql, (start, stop)):
             out.setdefault(row[0], []).append(Program(*row))
         return out
 
@@ -465,7 +520,7 @@ class Reader:
             " AND p.explicit_stop = 1 LIMIT 1", values).fetchone() is not None
 
     @_guarded(list)
-    def search(self, text, channels, start, stop, limit):
+    def search(self, text, channels, start, stop, limit, *, fresh_only=False):
         """Programs overlapping [start, stop) whose title, subtitle or matchup contains every typed word."""
         words = [w for w in (text or "").split() if any(c.isalnum() for c in w)]
         if not words or not channels:
@@ -475,7 +530,8 @@ class Reader:
         rows = self._db.execute(
             f"SELECT {self._fields} FROM search JOIN program p ON p.id = search.rowid"
             " JOIN want w ON w.channel = p.channel"
-            " WHERE search MATCH ? AND p.stop > ? AND p.start < ? ORDER BY p.start, p.id LIMIT ?",
+            " WHERE search MATCH ? AND p.stop > ? AND p.start < ?" + self._fresh(fresh_only)
+            + " ORDER BY p.start, p.id LIMIT ?",
             (query, start, stop, int(limit))).fetchall()
         return [Program(*r) for r in rows]
 
@@ -492,7 +548,7 @@ class Reader:
         return [Program(*r) for r in rows]
 
     @_guarded(list)
-    def starting(self, spans, channels, fits):
+    def starting(self, spans, channels, fits, *, fresh_only=False):
         """Programs that start in one of the (first, last) spans and for which fits(title, program_id) is true."""
         if not channels:
             return []
@@ -502,7 +558,8 @@ class Reader:
         for first, last in spans:
             rows += self._db.execute(       # CROSS JOIN: by start, and only what fits is looked up in want
                 f"SELECT {self._fields} FROM program p CROSS JOIN want w ON w.channel = p.channel"
-                " WHERE p.start BETWEEN ? AND ? AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
+                " WHERE p.start BETWEEN ? AND ?" + self._fresh(fresh_only)
+                + " AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
         return [Program(*r) for r in rows]
 
 
@@ -815,7 +872,8 @@ def provider_sink(provider_id, url, provider=None, others=()):
                         _skipped[source] = None
                     return None
         logins = guide.Logins({"providers": [provider or {}]})
-        return Sink(source, url, Writer(source, logins=logins), _catalog_names(provider_id), others)
+        origin = _history_origin(url, provider)
+        return Sink(source, url, Writer(source, logins=logins, origin=origin), _catalog_names(provider_id), others)
     except Exception as e:  # noqa: BLE001 - an index problem never stops the guide
         text = error_text(e)
         log.warning("guide index %s not started: %s", source, text)
@@ -827,11 +885,35 @@ def provider_sink(provider_id, url, provider=None, others=()):
 
 def built_from(source, url, provider):
     """Whether the index in place was built from url (the provider's or standalone source's, as the refresh hands it to
-    provider_sink), None when not known: what was indexed is remembered in this process only, never on disk (a URL can
-    hold a login)."""
+    provider_sink), None when not known: the URL stays in memory only. The index stores a digest to match history."""
     with _lock:
         last = _last_url.get(source)
     return None if last is None else _guide_of(url, provider) == last
+
+
+# Standalone guide builds have no server identity. In that case only reuse history in this process.
+_history_key = os.urandom(32)
+
+
+def set_history_key(server_key):
+    """Bind XMLTV origins to this installation before starting guide refreshes."""
+    global _history_key
+    _history_key = hmac.digest(server_key.encode(), b"coax/xmltv/history/v1", "sha256")
+
+
+def _history_origin(url, provider):
+    """Line selection can rotate hosts. Use the provider address for its generated Xtream guides."""
+    if provider and provider.get("type") == "xtream" and not (provider.get("xmltv_url") or "").strip():
+        from app.guide import xmltv
+        urls = {_guide_of(xmltv.provider_xmltv_url(dict(provider, lines=[line])), provider)
+                for line in provider.get("lines") or [] if isinstance(line, dict) and line.get("enabled", True)}
+        if url in urls:
+            # Adding or toggling a line does not change the provider. An unrelated address still starts fresh.
+            primary = provider.get("server") or next((line.get("server") for line in provider.get("lines") or []
+                                                       if isinstance(line, dict) and line.get("server")), "")
+            if primary:
+                url = "xtream:" + primary.strip().rstrip("/")
+    return hmac.digest(_history_key, url.encode(), "sha256").hex()
 
 
 def _guide_of(url, provider):

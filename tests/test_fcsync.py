@@ -422,6 +422,11 @@ class ReconcileTests(FcCase):
         self.assertTrue(fcsync._captured(entry))
         self.assertEqual(len(self.previews(COOKING)), 1)          # retried exactly once on the next pass
 
+    def test_failed_history_probe_expires_before_the_license(self):
+        entry = {"preview_url": "/preview", "captured_at": 100, "rewind_retry_at": 3700}
+        self.assertTrue(fcsync._captured(entry, now=3699))
+        self.assertFalse(fcsync._captured(entry, now=3700))
+
     def test_fairplay_without_its_widevine_asked_for_is_uncaptured(self):
         entry = {"preview_url": "/x", "server_certificate_url": "/c", "captured_at": time.time()}
         self.assertFalse(fcsync._captured(entry))                  # from before both were kept
@@ -503,6 +508,43 @@ class ReconcileTests(FcCase):
         fcsync.reconcile(self.provider, cfg)
         self.assertEqual(sorted(fastchannels.load_state("p9")["in_use"]), [LOCAL, COOKING])
         self.assertEqual(self.patches(), [])          # still nothing turned on for them
+
+    def serve_session_key(self, fc_id, status=200):
+        body = {"play_url": "/play/drm/x.m3u8", "preview_url": "/master.m3u8",
+                "channel": {"source_name": "src", "source_channel_id": fc_id, "license_url": "/license"}}
+        self.fake.set("/api/channels/%s/preview" % fc_id, (200, JSON, json.dumps(body).encode()))
+        master = (b'#EXTM3U\n#EXT-X-SESSION-KEY:METHOD=SAMPLE-AES-CTR,URI="data:text/plain;base64,AAAA",'
+                  b'KEYFORMAT="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"\n'
+                  b'#EXT-X-STREAM-INF:BANDWIDTH=800000\n/media.m3u8\n')
+        self.fake.set("/master.m3u8", (200, {}, master))
+        self.fake.set("/media.m3u8", (status, {}, b"#EXTM3U\n" + b"#EXTINF:6,\nx.ts\n" * 120))
+
+    def test_reconcile_rechecks_master_but_skips_recent_or_unavailable_variant(self):
+        for status in (200, 404):
+            with self.subTest(status=status):
+                fastchannels.forget("p9")
+                self.fake.requests.clear()
+                self.serve_session_key(AETV, status)
+                for _ in range(2):
+                    self.serve_pages()
+                    self.assertEqual(fcsync.reconcile(self.provider, self.cfg(AETV))["error"], "")
+                keys = [r["key"] for r in self.fake.requests]
+                self.assertEqual(keys.count("/master.m3u8"), 2)
+                self.assertEqual(keys.count("/media.m3u8"), 1)
+                entry = fastchannels.load_state("p9")["resolved"][AETV]
+                self.assertEqual(entry.get("rewind_seconds"), 720 if status == 200 else None)
+
+    def test_bridged_first_tune_leaves_variant_for_next_reconcile(self):
+        self.bridged_pages(COOKING)
+        provider = self.bridged_provider(COOKING)
+        self.serve_session_key(COOKING)
+        first = fastchannels.resolve(provider, COOKING, deadline=time.monotonic()+3)
+        self.assertFalse(fcsync._captured(first))
+        self.assertFalse(any(r["key"] == "/media.m3u8" for r in self.fake.requests))
+        self.assertEqual(fcsync.reconcile(provider, self.cfg(COOKING))["error"], "")
+        entry = fastchannels.load_state("p9")["resolved"][COOKING]
+        self.assertEqual(entry["rewind_seconds"], 720)
+        self.assertTrue(fcsync._captured(entry))
 
     def test_desired_are_resolved_again(self):
         fastchannels.save_state("p9", {"resolved": {AETV: {"play_url": "/old.m3u8", "xmltv_id": "x"}}})

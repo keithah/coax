@@ -3,8 +3,9 @@
 generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (livetv-prog-<lineup_id>.xml) with:
   - A <channel> shell for every listed (non-game) channel in the lineup.
   - <programme> elements from browser.programmes() for channels that have them.
-  - Fallback: for channels with no browser data, <programme> elements copied from today's
-    cached XMLTV file (output.xmltv_path), keeping only in-window ones and dropping fillers.
+  - Copy in-window programmes from today's cached XMLTV file (output.xmltv_path) for channels
+    without browser data, dropping fillers. When the browser has only history, fill from the
+    end of the last retained programme.
   - Game channel <channel> and <programme> elements from xmltv.game_entries(), verbatim.
 
 Never raises to caller: a failure returns the existing prog_path if present, else None.
@@ -36,7 +37,7 @@ from app.guide import index, match, output, xmltv
 
 log = logging.getLogger("coax.guide.livetv")
 
-RENDERER_VERSION = 1
+RENDERER_VERSION = 3
 HORIZON_SECONDS = 3 * 86400
 
 # ---------------------------------------------------------------------------
@@ -518,7 +519,7 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
                   lineup_id, exc_info=True)
 
     # Determine the browser window.
-    window_start = now - 3 * 3600
+    window_start = now - index.KEEP_BEFORE
     window_stop = now + HORIZON_SECONDS
 
     # Fetch programmes from browser, from THIS render's config snapshot (membership,
@@ -548,8 +549,8 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
             f.write('<?xml version="1.0" encoding="UTF-8"?>\n')
             f.write('<tv generator-info-name="coax">\n')
 
-            # Channels without browser data, for fallback copy below.
-            needs_fallback = []
+            # Each missing channel needs either the whole window or the schedule after its retained history.
+            needs_fallback = {}
 
             # Game entries computed up front (a failure propagates: see step 4), their
             # <channel> elements written with the shells so no <programme> precedes the
@@ -568,8 +569,10 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
                 f.write(_channel_elem(ch, coax_id))
 
                 ch_int_id = ch["id"]
-                if ch_int_id not in found:
-                    needs_fallback.append(ch)
+                programs = found.get(ch_int_id) or []
+                last = max((p.stop for p in programs if p.stop), default=window_start)
+                if last <= now:
+                    needs_fallback[coax_id] = (ch, max(window_start, last), last > window_start)
             for elem in game_chans:
                 elem.tail = "\n"
                 f.write("  " + ET.tostring(elem, encoding="unicode"))
@@ -588,9 +591,9 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
                         continue
                     f.write(_programme_elem(p, coax_id))
 
-            # 3. Fallback copy for channels with no browser data.
+            # 3. Fill missing schedules without copying history twice.
             if needs_fallback:
-                _write_fallback(f, cfg, lineup_id, needs_fallback, window_start, window_stop)
+                _write_fallback(f, lineup_id, needs_fallback, window_stop)
 
             # 4. Game channel entries verbatim. A failure here propagates (generate()
             # keeps the previous file and records no built key, so the next pass retries):
@@ -655,10 +658,10 @@ def _programme_elem(p, coax_id):
 # Fallback copy
 # ---------------------------------------------------------------------------
 
-def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
-    """Copy in-window, non-filler programmes from today's cached XMLTV file for channels
-    that the browser returned nothing for. A missing file just means those channels get
-    shell only. A corrupt or unreadable existing file propagates (like game_entries):
+def _write_fallback(f, lineup_id, needed, window_stop):
+    """Copy non-filler programmes from today's cached XMLTV file. Each channel has its own
+    window start so completed history cannot suppress or duplicate the live schedule.
+    A missing file leaves the browser results intact. A corrupt or unreadable file propagates:
     generate() keeps the previous document and records no built key, so the next pass
     retries instead of caching a shell-only guide until some unrelated input changes.
 
@@ -668,11 +671,6 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
     today_path = output.xmltv_path(lineup_id)
     if not os.path.exists(today_path):
         return
-
-    # Build lookup: coax channel id string → channel dict (for filler check).
-    coax_id_to_ch = {}
-    for ch in channels:
-        coax_id_to_ch[output.tvg_id(ch)] = ch
 
     try:
         depth, root = 0, None
@@ -690,7 +688,8 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
                 # At depth==1 we have a fully-parsed top-level element.
                 if elem.tag == "programme":
                     channel_attr = elem.get("channel") or ""
-                    if channel_attr in coax_id_to_ch:
+                    if channel_attr in needed:
+                        ch, window_start, retained = needed[channel_attr]
                         keep = False
                         try:
                             start_ts = _parse_stamp(elem.get("start") or "")
@@ -698,7 +697,6 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
                             # Overlaps window [window_start, window_stop)?
                             in_window = stop_ts > window_start and start_ts < window_stop
                             if in_window:
-                                ch = coax_id_to_ch[channel_attr]
                                 title = (elem.findtext("title") or "").strip()
                                 subtitle = (elem.findtext("sub-title") or "").strip()
                                 keys = match.name_keys([ch.get("name") or ""])
@@ -707,6 +705,9 @@ def _write_fallback(f, cfg, lineup_id, channels, window_start, window_stop):
                         except (ValueError, TypeError):
                             pass
                         if keep:
+                            # A cached airing can cross the final retained stop. Keep its uncovered part only.
+                            if retained and start_ts < window_start:
+                                elem.set("start", xmltv.stamp(window_start))
                             xmltv._scrub_icons(elem)
                             elem.tail = "\n"
                             f.write("  " + ET.tostring(elem, encoding="unicode"))

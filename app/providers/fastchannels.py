@@ -13,6 +13,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
                         "preview_url", "license_url", "license_type" (an explicit value or Widevine derived
                         from the manifest's key system), "manifest_kind" ("dash" when the manifest is DASH),
                         "manifest_own" (true when FC serves the manifest itself: the DRM relay plays no such channel),
+                        "rewind_seconds" (playlist depth), "rewind_at" (when the manifest was read),
+                        "rewind_retry_at" (retry an unavailable variant on a later sync),
                         "widevine" (beside FairPlay's fields: the same fields of the source's Widevine stream, {} when it
                         has none, missing when FC could not be asked yet) and "widevine_at" (when FC said so),
                         "license_headers"/"custom_headers", "drm_unfetchable": true when the preview's manifest
@@ -21,7 +23,8 @@ State file {data_dir}/cache/fastchannels-<provider_id>.json:
    "sync": {"at": iso, "error": str, "enabled": int, "disabled": int, "owned": int},
    "provider": provider id, "server": FC address (so what coax turned on can be turned off after the provider goes),
    "plain_guide": true when FC's native output is off (see GUIDE),
-   "rewind": [server and source] a play found to keep history before live (see rewind_mark),
+   "rewind_seconds": {system, server and source: estimated seconds, plus channel: {source, at, seconds}},
+   "rewind": [server and source] a FairPlay play found to keep history before live (see rewind_mark),
    "drm": {fc_id: when} coax's engine found DRM-protected, for DRM_FOR seconds (see mark_drm),
    "bridged": {fc_id: play URL at the bridge} from the last catalog read that reached the bridge,
    "bridge_lines": {fc_id: line id} (defaults to BRIDGE_LINE for old caches),
@@ -65,8 +68,10 @@ def _abs_url(root, play):
 import requests
 import urllib3
 
+from app import rewind
+from app.recordings.dash import history as dash_history
 from . import catalog, fclog, m3u
-from .net import RETRY_STATUSES, ProviderError, get, get_json, read_body, read_json, send
+from .net import RETRY_STATUSES, ProviderError, ResponseTooLarge, get, get_json, read_body, read_json, send
 
 log = logging.getLogger("coax.providers")
 
@@ -81,13 +86,17 @@ PLAYLIST_DEADLINE = 120   # whole-playlist reads (bridge, feed): past this the a
 GUIDE = "/feeds/default/native"     # FC's built-in feed of all enabled channels: <GUIDE>/m3u and <GUIDE>/epg.xml
 DOWN_FOR = 30.0
 _down = {}   # provider id -> time.monotonic() until which a tune does not ask FC
-# The Kodi DRM pairing check inside resolve(): one bounded manifest read (body cap and an overall deadline of its
+# The Kodi DRM pairing check inside resolve(): bounded manifest reads (body cap and an overall deadline of its
 # own, still capped by the caller's deadline when it has one). Only a resolve whose preview carried a license_url
 # pays it; clear channels are unchanged. fcsync resolves bridged channels under its per-run cap
 # (BRIDGED_RESOLVE_PER_RUN), populating this capture during normal catalog syncs.
 DRM_PAIR_DEADLINE = 10.0
 DRM_PAIR_CAP = 1 << 20
+SYNC_MANIFEST_CAP = 16 << 20   # like the recorder, allow hours of segments with signed URLs
+REWIND_FOR = 7 * 86400   # discard playback samples older than a full capture cycle
 WIDEVINE_FOR = 7 * 24 * 3600   # what FC said about the Widevine beside a FairPlay stream: asking can open a session at the source
+HISTORY_RETRY = 3600   # a temporary failure of a variant with a master session key
+PREVIEW_HISTORY_FOR = 2 * WIDEVINE_FOR   # allow one failed weekly measurement, without renewing its timestamp
 NO_WIDEVINE_FOR = 24 * 3600   # a refusal is no Widevine too, and ends with a new plan or sign-in
 
 # Tuning (resolve) and the syncer (reconcile) both rewrite a provider's state file: each load_state ... save_state
@@ -113,7 +122,22 @@ def state_lock(provider_id):
 def _empty_state():
     return {"resolved": {}, "owned": [], "in_use": [], "sync": {}, "provider": "", "server": "", "plain_guide": False,
             "drm": {}, "bridged": {}, "bridge_lines": {}, "bridge_spare": {}, "capture_cursor": 0, "no_server_reported": False,
-            "rewind": []}
+            "rewind": [], "rewind_seconds": {}}
+
+
+class _Snapshot(dict):
+    """Identify the file we read without adding metadata to the saved JSON."""
+
+    def __init__(self, state, handle):
+        super().__init__(state)
+        self.stat = os.fstat(handle.fileno())
+
+    def current(self, pid):
+        try:
+            latest = os.stat(state_path(pid))
+        except OSError:
+            return False
+        return os.path.samestat(self.stat, latest) and self.stat.st_mtime_ns == latest.st_mtime_ns
 
 
 def load_state(provider_id):
@@ -121,12 +145,18 @@ def load_state(provider_id):
     try:
         with open(state_path(provider_id), "r", encoding="utf-8") as handle:
             saved = json.load(handle)
+            state = _Snapshot(state, handle)
     except (OSError, ValueError):
         return state
     if isinstance(saved, dict):
         for key, default in state.items():
             if isinstance(saved.get(key), type(default)):
                 state[key] = saved[key]
+    for entry in state["resolved"].values():
+        if isinstance(entry, dict) and "widevine" in entry and not isinstance(entry["widevine"], dict):
+            entry.pop("widevine")
+            entry.pop("widevine_at", None)
+    _expire_rewind(state["rewind_seconds"])
     return state
 
 
@@ -563,13 +593,133 @@ def rewind_mark(provider, entry):
     return "%s %s" % (base(provider), source) if source else ""
 
 
-def mark_rewind(provider, entry):
-    """A play saw this source keep history before live: its channels are listed with drm.rewind from now on."""
+def _depth(value):
+    return value if type(value) is int and 0 <= value <= rewind.MAX_SECONDS else None
+
+
+def _stamp(value):
+    return value if type(value) in (float, int) and 0 < value < float("inf") else 0
+
+
+def _measurement(row):
+    if isinstance(row, dict) and _stamp(row.get("at")):
+        return _depth(row.get("seconds"))
+    return None
+
+
+def _channel_prefix(source):
+    """Quote the whole key so a source named 'sling free' cannot contribute to 'sling'."""
+    return json.dumps(source) + " "
+
+
+def _expire_rewind(depths):
+    """Rebuild source minima when a playback sample expires, including channels no longer in the lineup."""
+    cutoff = time.time() - REWIND_FOR
+    expired = [key for key, row in depths.items() if isinstance(row, dict) and _stamp(row.get("at")) <= cutoff]
+    if not expired:
+        return
+    for key in expired:
+        del depths[key]
+    for key in list(depths):
+        if not isinstance(depths[key], dict):
+            del depths[key]
+    for row in list(depths.values()):
+        source, depth = row.get("source"), _measurement(row)
+        if isinstance(source, str) and depth:
+            depths[source] = min(depths.get(source, depth), depth)
+
+
+def _key_system(entry):
+    return str(entry.get("license_type") or "").strip().lower()
+
+
+def _rewind_keys(provider, entry, system):
+    source = system + " " + rewind_mark(provider, entry)
+    return source, _channel_prefix(source) + (entry.get("xmltv_id") or "")
+
+
+def rewind_seconds(state, provider, entry, system, *, estimate=True):
+    """A channel measurement beats an estimate. None is unknown, zero is known short."""
+    source, channel = _rewind_keys(provider, entry, system)
+    depths = state.get("rewind_seconds", {})
+    beside = system == "widevine" and entry.get("widevine")
+    preview = beside or entry
+    # A Widevine HLS manifest with a FairPlay certificate can serve both systems (pvr.relay_drm).
+    # A separate FairPlay preview cannot establish a window for a new Widevine companion.
+    stored = _key_system(preview)
+    shared = system == "fairplay" and stored == "widevine" and has_fairplay(entry)
+    if stored and stored != system and not shared:
+        preview = {}
+    elif system == "widevine" and not beside and not stored and has_fairplay(entry):
+        preview = {}
+    seconds = _depth(preview.get("rewind_seconds"))
+    if system == "fairplay" and preview.get("manifest_kind") == "dash":
+        seconds = None
+    captured = preview.get("rewind_at", entry.get("widevine_at" if beside else "captured_at")) or 0
+    if _stamp(captured) and captured <= time.time() - PREVIEW_HISTORY_FOR:
+        seconds = None
+    played = depths.get(channel)
+    measured = _measurement(played)
+    if measured is not None and (seconds is None or played["at"] >= _stamp(captured)):
+        return measured
+    return seconds if seconds is not None or not estimate else _depth(depths.get(source))
+
+
+def playback_depth(snapshot, provider, entry, system, seconds, early):
+    """After crossing ten minutes, allow one segment of jitter before clearing that channel's window."""
+    if seconds is None:
+        return None
+    if not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
+        if rewind_seconds(snapshot or {}, provider, entry, system, estimate=False):
+            return int(seconds)
+    return rewind.guide_depth(seconds, early)
+
+
+def _depth_changed(state, provider, entry, system, channel, seconds):
+    sample = state["rewind_seconds"].get(channel)
+    previous = _measurement(sample)
+    # Renew a steady window once a day, not on every manifest poll.
+    if previous is not None and time.time() - sample["at"] >= 86400:
+        return True
+    selected = rewind_seconds(state, provider, entry, system)
+    # Record availability changes and large jumps immediately. Ignore one segment of jitter and
+    # coalesce gradual changes (such as a growing event) to at most one write per minute.
+    if any(n is None or bool(n) != bool(seconds) for n in (previous, selected)):
+        return True
+    delta = max(abs(n - seconds) for n in (previous, selected))
+    return delta >= 300 or (delta > 15 and time.time() - sample["at"] >= 60)
+
+
+def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None):
+    """Learn each key system separately. Only FairPlay controls the existing source badge."""
     pid, mark = provider.get("id"), rewind_mark(provider, entry)
+    if not mark or (seconds is not None and _depth(seconds) is None):
+        return
+    source, channel = _rewind_keys(provider, entry, system)
+    prefix = _channel_prefix(source)
+    # Playlist and DASH polls already loaded this state for authorization. Re-read only for a possible change.
     with state_lock(pid):
+        if isinstance(snapshot, _Snapshot) and snapshot.current(pid):
+            needs_mark = system == "fairplay" and seconds != 0 and mark not in snapshot["rewind"]
+            if not needs_mark and (seconds is None or not _depth_changed(snapshot, provider, entry, system, channel, seconds)):
+                return
         state = load_state(pid)
-        if mark and mark not in state["rewind"]:
+        depths = state["rewind_seconds"]
+        changed = False
+        if system == "fairplay" and seconds != 0 and mark not in state["rewind"]:
             state["rewind"].append(mark)
+            changed = True
+        if seconds is not None and _depth_changed(state, provider, entry, system, channel, seconds):
+            depths[channel] = {"at": time.time(), "seconds": seconds, "source": source}
+            # Conservative across channels, but a refilled playlist replaces its own earlier low.
+            estimates = [depth for key, value in depths.items()
+                         if key.startswith(prefix) and (depth := _measurement(value))]
+            if estimates:
+                depths[source] = min(estimates)
+            else:
+                depths.pop(source, None)
+            changed = True
+        if changed:
             save_state(pid, state)
 
 
@@ -1013,7 +1163,7 @@ def _inspect_manifest_text(text):
     return kind, types, variants
 
 
-def _read_manifest(provider, absolute, end, label, cookies=None):
+def _read_manifest(provider, absolute, end, label, cookies=None, limit=DRM_PAIR_CAP, optional=False):
     """One bounded manifest read: (text, final_url, outcome error or None). cookies is a jar that is sent, and that
     takes the cookies the answer and its redirects set."""
     try:
@@ -1035,8 +1185,11 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
             # Header by header, not jar to jar, so a later response's deletion removes the cookie.
             requests.cookies.extract_cookies_to_jar(cookies, answer.request, answer.raw)
     try:
-        body = read_body(resp, end, label, DRM_PAIR_CAP)
+        body = read_body(resp, end, label, limit)
         final_url = getattr(resp, "url", None) or absolute
+    except ResponseTooLarge:
+        # A larger optional variant won't fit on an hourly retry. Preserve the normal pairing policy otherwise.
+        return None, None, _UNFETCHABLE if optional else _TRANSIENT
     except (ProviderError, requests.RequestException):
         return None, None, _TRANSIENT
     finally:
@@ -1044,14 +1197,59 @@ def _read_manifest(provider, absolute, end, label, cookies=None):
     return body.decode("utf-8", "ignore"), final_url, None
 
 
-def _manifest_paired(provider, url, deadline):
+def _keep_history(fresh, prior, captured, tune=False):
+    """Carry a matching preview's depth and original timestamp. A tune without a depth keeps the pending retry."""
+    if (fresh and "rewind_seconds" not in fresh
+            and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
+            and _key_system(fresh) == _key_system(prior)):
+        measured = _stamp(prior.get("rewind_at", captured))
+        if "rewind_seconds" in prior and measured > time.time() - PREVIEW_HISTORY_FOR:
+            fresh["rewind_seconds"] = prior["rewind_seconds"]
+            fresh["rewind_at"] = measured
+        if tune:
+            if "rewind_retry_at" in prior:
+                fresh["rewind_retry_at"] = prior["rewind_retry_at"]
+            elif "rewind_seconds" in fresh:
+                fresh.pop("rewind_retry_at", None)
+
+
+def _preview_history(fields, text, kind, read_at):
+    """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
+    seconds = dash_history(text) if kind == "dash" else rewind.hls_history(text)
+    if seconds is not None:
+        early = kind == "hls" and rewind.hls_starts_in_past(text)
+        fields["rewind_seconds"] = rewind.guide_depth(seconds, early)
+        if not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
+            # Resolve compares with the latest channel measurements under the state lock.
+            fields["_near_threshold"] = int(seconds)
+        fields["rewind_at"] = read_at
+
+
+def _recent_variant(prior, fields, url, types, now):
+    """Only an optional media read can be skipped. Always check the master's key system first."""
+    if not prior or not types or not fields.get("xmltv_id") or prior.get("xmltv_id") != fields["xmltv_id"]:
+        return False
+    system = _key_system(prior)
+    if system not in types or (_key_system(fields) or system) != system:
+        return False
+    if url != (prior.get("preview_url") or prior.get("play_url")) or prior.get("manifest_kind") == "dash":
+        return False
+    retry = _stamp(prior.get("rewind_retry_at"))
+    if retry:
+        return retry > now
+    return (_depth(prior.get("rewind_seconds")) is not None
+            and 0 <= now - _stamp(prior.get("rewind_at")) < HISTORY_RETRY)
+
+
+def _manifest_paired(provider, url, deadline, fields, sync_entry=None):
     """Inspect a DRM manifest candidate with bounded anonymous reads. Returns (outcome, types, kind, own): outcome is
     _PAIRED / _UNFETCHABLE / _TRANSIENT; types is the set of DRM key systems the playlist/MPD carries; kind is
     "hls" or "dash"; own is True when FC serves the manifest itself instead of redirecting to the source. HLS
     masters are followed to their first variant so keys in media playlists are seen, with the cookies the master set, as
     a player keeps them (Fubo's CDN names its access token in one and refuses a variant without it). A
     definite non-DRM answer (HTTP 401/403/404, a clear playlist, an empty or non-playlist body) is _UNFETCHABLE.
-    A transport failure is _TRANSIENT so the next reconcile retries. Never raises."""
+    A transport failure is _TRANSIENT so the next reconcile retries. A session key proves pairing on its own.
+    In that case a tune skips the variant. Sync records its depth or transient retry time in fields. Never raises."""
     if not url:
         return _UNFETCHABLE, set(), "hls", False
     end = time.monotonic() + DRM_PAIR_DEADLINE
@@ -1059,22 +1257,45 @@ def _manifest_paired(provider, url, deadline):
         end = min(end, deadline)
     absolute = _abs_url(base(provider), url)
     cookies = requests.cookies.RequestsCookieJar()
-    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies)
+    limit = SYNC_MANIFEST_CAP if deadline is None else DRM_PAIR_CAP
+    text, final_url, error = _read_manifest(provider, absolute, end, "FastChannels DRM manifest check", cookies, limit)
+    read_at = time.time()
     if error:
         return error, set(), "hls", False
     own = http_origin(urlsplit(final_url)) == http_origin(urlsplit(base(provider)))
     kind, types, variants = _inspect_manifest_text(text)
     if kind == "dash":
+        if types:
+            _preview_history(fields, text, kind, read_at)
         return (_PAIRED if types else _UNFETCHABLE), types, "dash", own
-    if not types and variants:
+    media = text
+    if variants and types and deadline is not None:
+        # A first tune proves pairing but leaves the optional read for the next sync, including bridged channels.
+        fields["rewind_retry_at"] = read_at
+    elif variants and _recent_variant(sync_entry, fields, url, types, read_at):
+        if "rewind_retry_at" in sync_entry:
+            fields["rewind_retry_at"] = sync_entry["rewind_retry_at"]
+    elif variants:
         variant_url = urljoin(final_url or absolute, variants[0])
-        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check", cookies)
+        vtext, _vfinal, verror = _read_manifest(provider, variant_url, end, "FastChannels DRM variant check",
+                                                cookies, limit, optional=bool(types))
+        read_at = time.time()
         if verror:
+            # A session key on the master still proves pairing even when the optional depth is unknown.
+            if types and text.lstrip().startswith("#EXTM3U"):
+                # A definite failure or oversized playlist waits for the regular capture interval.
+                delay = HISTORY_RETRY if verror == _TRANSIENT else WIDEVINE_FOR
+                fields["rewind_retry_at"] = time.time() + delay
+                return _PAIRED, types, "hls", own
             return verror, set(), "hls", False
-        _vkind, vtypes, _vvariants = _inspect_manifest_text(vtext)
-        types |= vtypes
+        # A session key already proved the system. Optional duration reads cannot change the handoff.
+        if not types:
+            _vkind, types, _vvariants = _inspect_manifest_text(vtext)
+        media = text + "\n" + vtext
     if not text.lstrip().startswith("#EXTM3U"):
         return _UNFETCHABLE, set(), "hls", False
+    if types:
+        _preview_history(fields, media, kind, read_at)
     return (_PAIRED if types else _UNFETCHABLE), types, "hls", own
 
 
@@ -1083,8 +1304,17 @@ def has_fairplay(entry):
     return bool(entry.get("server_certificate") or entry.get("server_certificate_url"))
 
 
+def history_retry_due(entry, now=None):
+    """A failed optional variant should not wait for the full license capture TTL."""
+    retry = _stamp(entry.get("rewind_retry_at"))
+    return bool(retry and retry <= (time.time() if now is None else now))
+
+
 def widevine_known(entry, now=None):
     """Whether what FC said about the Widevine stream beside this entry's FairPlay one still counts."""
+    companion = entry.get("widevine", {})
+    if not isinstance(companion, dict):
+        return False
     at = entry.get("widevine_at")
     lasts = WIDEVINE_FOR if entry.get("widevine") else NO_WIDEVINE_FOR
     return isinstance(at, (int, float)) and 0 <= (time.time() if now is None else now) - at < lasts
@@ -1112,15 +1342,17 @@ def _widevine_beside(provider, path):
         return None
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     manifest = data.get("preview_url")   # never play_url: that can be a bridge, which would start a play
-    kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).lower()
+    kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).strip().lower()
     fields = _license_fields(data, channel)
     if not isinstance(manifest, str) or not manifest or not fields["license_url"] or kind not in ("", "widevine"):
         return {}
-    paired, types, manifest_kind, own = _manifest_paired(provider, manifest, None)
+    paired, types, manifest_kind, own = _manifest_paired(provider, manifest, None, fields)
     if paired == _TRANSIENT:
         return None
     if paired != _PAIRED or "widevine" not in types:
         return {}
+    # The companion preview can open a provider session. Retry optional depth with the next weekly pairing.
+    fields.pop("rewind_retry_at", None)
     fields.update(preview_url=manifest, license_type="widevine")
     if manifest_kind == "dash":
         fields["manifest_kind"] = "dash"
@@ -1129,7 +1361,7 @@ def _widevine_beside(provider, path):
     return fields
 
 
-def resolve(provider, fc_id, deadline=None, gen=None):
+def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
     fc_id = str(fc_id)
@@ -1151,7 +1383,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     # anonymously (HLS master -> first variant, or DASH MPD) and Widevine is derived only when the manifest's key
     # system is Widevine, FairPlay only when it is FairPlay and the preview names a certificate (without one the
     # license_url is FC's Widevine proxy); app.pvr only emits complete DRM data. A license_url costs one bounded
-    # manifest read to establish pairing (see _manifest_paired). fairplay=1 asks for the FairPlay fields.
+    # manifest check with at most one variant to establish pairing (see _manifest_paired). fairplay=1 asks for the FairPlay fields.
     preview_url = data.get("preview_url") if isinstance(data, dict) else ""
     if isinstance(preview_url, str) and preview_url:
         entry["preview_url"] = preview_url
@@ -1160,7 +1392,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
     fairplay, beside = False, {}
     if license_url:
         entry.update(_license_fields(data, channel))
-        kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
+        kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).strip().lower()
         if kind:
             entry["license_type"] = kind
         for key in _FAIRPLAY_TEXT:
@@ -1178,11 +1410,12 @@ def resolve(provider, fc_id, deadline=None, gen=None):
         if fairplay and deadline is None:
             with state_lock(provider.get("id")):
                 prior = load_state(provider.get("id"))["resolved"].get(fc_id) or {}
-            if not widevine_known(prior):
+            if entry.get("xmltv_id") != prior.get("xmltv_id") or not widevine_known(prior):
                 widevine = _widevine_beside(provider, _path)
                 if widevine is not None:
                     beside = {"widevine": widevine, "widevine_at": time.time()}
-        paired, types, manifest_kind, own = _manifest_paired(provider, entry.get("preview_url") or play, deadline)
+        paired, types, manifest_kind, own = _manifest_paired(
+            provider, entry.get("preview_url") or play, deadline, entry, sync_entry)
         outcome = paired
         if manifest_kind == "dash" and paired == _PAIRED:
             entry["manifest_kind"] = "dash"
@@ -1218,7 +1451,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
             # preview candidate): a never-paired prior proves nothing, so merging fresh
             # fields into it would manufacture a durable capture nobody proved.
             prior_proven = bool(prior.get("license_url")) and not prior.get("drm_unfetchable")
-            if prior_proven and fresh_manifest == prior_manifest:
+            if prior_proven and fresh_manifest == prior_manifest and fresh.get("xmltv_id") == prior.get("xmltv_id"):
                 if fresh.get("license_url") and fresh["license_url"] != prior.get("license_url"):
                     # Rotated license on the same manifest: neither set is kept. The prior
                     # license was proved against the old license URL, and the fresh one is
@@ -1230,7 +1463,7 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                     # fresh preview's own fields winning where it carries them.
                     for key in ("preview_url", "license_url", "license_type", "license_headers",
                                 "custom_headers", "drm_unfetchable", "manifest_kind", "manifest_own",
-                                "unwrapper_params") + _FAIRPLAY_TEXT:
+                                "unwrapper_params", "rewind_seconds", "rewind_at", "rewind_retry_at") + _FAIRPLAY_TEXT:
                         if key in fresh:
                             entry[key] = fresh[key]
                         elif key in prior:
@@ -1245,13 +1478,32 @@ def resolve(provider, fc_id, deadline=None, gen=None):
                      "no Kodi DRM handoff for it (the bridge still plays it)", fc_id)
     if outcome != _TRANSIENT:
         entry["captured_at"] = time.time()   # a definite outcome now: fcsync re-resolves once it ages out
+    near = entry.pop("_near_threshold", None)
+    companion_near = (beside.get("widevine") or {}).pop("_near_threshold", None)
     with state_lock(provider.get("id")):
         if gen is not None and gen != resets(provider.get("id")):
             return entry
         state = load_state(provider.get("id"))
+        prior = state["resolved"].get(fc_id) or {}
+        same_channel = entry.get("xmltv_id") == prior.get("xmltv_id")
         if fairplay or has_fairplay(entry):   # not asked: what is stored now, a sync may have asked meanwhile
-            prior = state["resolved"].get(fc_id) or {}
-            entry.update(beside or {key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
+            if beside:
+                entry.update(beside)
+            elif same_channel:
+                entry.update({key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
+        if same_channel:
+            system = _key_system(entry)
+            if near is not None and system in ("widevine", "fairplay"):
+                entry["rewind_seconds"] = playback_depth(state, provider, prior, system, near, False)
+            if companion_near is not None:
+                entry["widevine"]["rewind_seconds"] = playback_depth(state, provider, prior, "widevine", companion_near, False)
+            if outcome == _PAIRED:
+                _keep_history(entry, prior, prior.get("captured_at"), tune=deadline is not None)
+            if beside:
+                _keep_history(entry["widevine"], prior.get("widevine") or {}, prior.get("widevine_at"))
+        # A concurrent tune may have stored a different preview since sync chose to reuse this one.
+        if outcome == _PAIRED and sync_entry and entry.get("xmltv_id") == sync_entry.get("xmltv_id"):
+            _keep_history(entry, sync_entry, sync_entry.get("captured_at"))
         state["resolved"][fc_id] = entry
         save_state(provider.get("id"), state)
     return entry

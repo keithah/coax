@@ -626,7 +626,7 @@ def _on_provider(guide, recs, game, teams, via):
         for rec in recs:
             if rec["provider"] == pid and rec.get("tvg"):
                 mine.setdefault(rec["tvg"], []).append(rec)
-        for channel, programs in (reader.programs(list(mine), at, at + 1) if mine else {}).items():
+        for channel, programs in (reader.programs(list(mine), at, at + 1, fresh_only=True) if mine else {}).items():
             said = [_names_game(p, teams) for p in programs]
             if False in said and True not in said:
                 elsewhere.update(map(via, mine.get(channel, [])))
@@ -692,7 +692,7 @@ def _card_airings(guide, streams, game):
         source = getattr(reader, "source", None)
         if isinstance(source, str) and source != f"xmltv-{pid}":
             continue
-        for prog in reader.search(" ".join(sorted(key)), streams.tvgs[pid], start, last + 1, 100):
+        for prog in reader.search(" ".join(sorted(key)), streams.tvgs[pid], start, last + 1, 100, fresh_only=True):
             subtitle = getattr(prog, "subtitle", "") or ""
             label = prog.title + " " + subtitle
             if not start <= prog.start <= last or not _same_card(name, number, prog.title, subtitle):
@@ -757,7 +757,7 @@ def programs_of(reader, channels, game, limit=20):
     near = int(common.CLOCK_NEAR.total_seconds())
     # The index matches prefixes, so "Man City" can return "Manchester City" a second time.
     programs = dict.fromkeys(p for query in queries for p in reader.search(
-        query, channels, game["start"] - near, game["start"] + near, limit))
+        query, channels, game["start"] - near, game["start"] + near, limit, fresh_only=True))
     out = []
     for prog in programs:
         if abs(prog.start - game["start"]) <= near and _names_game(prog, teams):
@@ -777,7 +777,7 @@ def _guide_event(guide, streams, key, lo, hi, shows=None):
     shows around it)."""
     hits = []
     for pid, reader in guide.items():
-        for prog in reader.search(" ".join(sorted(key)), streams.tvgs.get(pid, []), lo, hi, 20):
+        for prog in reader.search(" ".join(sorted(key)), streams.tvgs.get(pid, []), lo, hi, 20, fresh_only=True):
             label = prog.title + " " + (getattr(prog, "subtitle", "") or "")
             if (not lo <= prog.start <= hi or not _live_program(label) or not key <= _event_words(prog.title)
                     or shows and shows.search(label)):

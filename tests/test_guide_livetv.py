@@ -348,15 +348,15 @@ class ScrubTest(LivetvCase):
 # ---------------------------------------------------------------------------
 
 class HorizonTest(LivetvCase):
-    def test_window_is_minus_3h_plus_3d(self):
-        """Browser.programmes is called with start=NOW-3h, stop=NOW+HORIZON_SECONDS."""
+    def test_window_is_minus_24h_plus_3d(self):
+        """Browser.programmes is called with start=NOW-24h, stop=NOW+HORIZON_SECONDS."""
         ch1 = _channel(1, "News One")
         cfg = _cfg([ch1], [_lineup("main", [1])])
         browser = StubBrowser({})
         livetv.generate("main", cfg, browser, now=NOW)
         self.assertEqual(len(browser.calls), 1)
         start, stop = browser.calls[0]
-        self.assertEqual(start, NOW - 10800)
+        self.assertEqual(start, NOW - index.KEEP_BEFORE)
         self.assertEqual(stop, NOW + livetv.HORIZON_SECONDS)
 
 
@@ -411,6 +411,21 @@ class FallbackCopyTest(LivetvCase):
         # Channel 2: copied from today's file verbatim (same attrs/text)
         self.assertEqual(len(ch2_progs), 1)
         self.assertEqual(ch2_progs[0].findtext("title"), "Copied Show")
+
+    def test_retained_history_does_not_hide_live_or_future_fallback(self):
+        cfg = _cfg([_channel(1, "News One")], [_lineup("main", [1])])
+        def stamp(offset):
+            return time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(NOW + offset))
+
+        self._write_today_file("main", "".join(
+            f'<programme start="{stamp(start)}" stop="{stamp(stop)}" channel="coax-1"><title>{title}</title></programme>'
+            for start, stop, title in [(-3600, -2700, "Duplicate"), (-3000, -1800, "Gap"),
+                                       (-1800, 900, "Live"), (900, 2700, "Next")]))
+        browser = StubBrowser({1: [_prog(1, NOW-3600, NOW-2700, "Earlier")]})
+        root = self._parse_xml(livetv.generate("main", cfg, browser, now=NOW))
+        self.assertEqual([p.findtext("title") for p in root.findall("programme")], ["Earlier", "Gap", "Live", "Next"])
+        earlier, gap, *_ = root.findall("programme")
+        self.assertEqual(gap.get("start"), earlier.get("stop"))
 
     def test_fallback_drops_filler_programmes(self):
         """Fallback programmes that are filler (channel name as title) are dropped."""
@@ -495,17 +510,17 @@ class FallbackCopyTest(LivetvCase):
     def test_fallback_out_of_window_programme_not_copied(self):
         """A programme in today's file that is entirely outside the generation window is NOT copied (L4).
 
-        The window is [NOW - 3h, NOW + HORIZON_SECONDS).  A programme that ends before
+        The window is [NOW - 24h, NOW + HORIZON_SECONDS).  A programme that ends before
         window_start, or starts after window_stop, must be dropped.
         """
         T = NOW
         ch2 = _channel(2, "Sports Two")
         cfg = _cfg([ch2], [_lineup("main", [2])])
 
-        # Programme that stopped well before NOW-3h (entirely out of window).
-        # window_start = NOW - 3h = NOW - 10800; stop must be <= window_start.
-        far_past_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 18000))  # 5h ago
-        far_past_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(T - 14400))   # 4h ago (before 3h window)
+        # Programme that stopped well before NOW-24h (entirely out of window).
+        edge = T - index.KEEP_BEFORE
+        far_past_start = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(edge - 7200))
+        far_past_stop = time.strftime("%Y%m%d%H%M%S +0000", time.gmtime(edge - 3600))
         # Programme entirely after window_stop
         far_future_start = time.strftime("%Y%m%d%H%M%S +0000",
                                          time.gmtime(T + livetv.HORIZON_SECONDS + 3600))
@@ -541,7 +556,7 @@ class FallbackCopyTest(LivetvCase):
     def test_fallback_nonutc_offset_programme_window_inclusion(self):
         """L7: fallback inclusion follows the real (offset-corrected) instants, not the digits.
 
-        Window is [NOW-3h, NOW+3d). The -0500 programme is in-window in UTC but its digits
+        Window is [NOW-24h, NOW+3d). The -0500 programme is in-window in UTC but its digits
         read as UTC would end before the window; the +0530 programme is out-of-window in
         UTC but its digits read as UTC would fall inside it. Only the first may copy.
         """
@@ -552,10 +567,11 @@ class FallbackCopyTest(LivetvCase):
         def stamped(ts, offset_seconds, label):
             return time.strftime("%Y%m%d%H%M%S ", time.gmtime(ts + offset_seconds)) + label
 
-        minus5_start = stamped(T - 7200, -18000, "-0500")
-        minus5_stop = stamped(T - 3600, -18000, "-0500")
-        plus530_start = stamped(T - 14400, 19800, "+0530")
-        plus530_stop = stamped(T - 12600, 19800, "+0530")
+        edge = T - index.KEEP_BEFORE
+        minus5_start = stamped(edge + 3600, -18000, "-0500")
+        minus5_stop = stamped(edge + 7200, -18000, "-0500")
+        plus530_start = stamped(edge - 3600, 19800, "+0530")
+        plus530_stop = stamped(edge - 1800, 19800, "+0530")
         today_xml = (
             f'  <programme start="{minus5_start}" stop="{minus5_stop}" channel="coax-2">'
             f'<title>Offset Kept Show</title></programme>\n'
@@ -727,7 +743,7 @@ class DiskGuardTest(LivetvCase):
 
 class ConstantsTest(unittest.TestCase):
     def test_renderer_version(self):
-        self.assertEqual(livetv.RENDERER_VERSION, 1)
+        self.assertEqual(livetv.RENDERER_VERSION, 3)
 
     def test_horizon_seconds(self):
         self.assertEqual(livetv.HORIZON_SECONDS, 3 * 86400)

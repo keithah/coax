@@ -197,10 +197,13 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         if place == 0 and source[1] in importlib.import_module("app.providers.fastchannels").bridged(provider):
             drm["shareable"] = True
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
-        if system == "fairplay":
-            fastchannels = importlib.import_module("app.providers.fastchannels")
-            if fastchannels.rewind_mark(provider, entry) in fc_states[provider["id"]]["rewind"]:
-                drm["rewind"] = True
+        fastchannels = importlib.import_module("app.providers.fastchannels")
+        state = fc_states[provider["id"]]
+        seconds = fastchannels.rewind_seconds(state, provider, entry, system)
+        if seconds:
+            drm["rewind_seconds"] = seconds
+        if system == "fairplay" and seconds != 0 and fastchannels.rewind_mark(provider, entry) in state["rewind"]:
+            drm["rewind"] = True
         ways = [drm]
         if warp:
             ways.insert(0 if warp_first else 1, dict(drm, manifest_url=relay + "warp/manifest"))
@@ -249,7 +252,11 @@ def channels(cfg, lineup_id, base, catalog_lookup=None, output=None, hls_served=
             groups = [g for g in [ch.get("group") or ""] if g]
         streams = stream_descs(cfg, lineup_id, ch, base, catalog_lookup=catalog_lookup, hls_served=hls_served,
                                output=output, fc_states=fc_states, warp=warp, warp_first=warp_first, cut=cut)
+        # Only give a channel-wide estimate if every playback choice agrees.
+        depths = {way.get("drm", {}).get("rewind_seconds") for way in streams}
+        depth = depths.pop() if len(depths) == 1 else None
         out.append({
+            **({"rewind_seconds": depth} if depth else {}),
             "uid": channel_uid(ch, output),
             "number": "" if number is None else str(number),
             "name": name or ch.get("name") or "",
@@ -360,6 +367,19 @@ def _elem_episode(elem):
     return (0, 0)
 
 
+def epg_window(start, end, now):
+    """Keep the full guide history without shortening the three days ahead."""
+    from app.guide.index import KEEP_BEFORE
+    first = now - KEEP_BEFORE if start is None else int(start)
+    default_end = (now if start is None else first) + 3 * 86400
+    last = default_end if end is None else int(end)
+    # Keep previously accepted end-only requests within the 14-day limit by trimming the implicit history.
+    legacy_start = now - 3 * 3600   # default before guide replay
+    if start is None and end is not None and last <= legacy_start + 14 * 86400:
+        first = max(first, last - 14 * 86400)
+    return first, last
+
+
 def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entries, now):
     """EPG records for the game channels among `game_uids`, from xmltv.game_entries elements.
 
@@ -368,14 +388,13 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
     elements here or game channels never have guide data. Only uids numbered() lists (and the
     only_uid filter, when set) appear; programmes are kept when they overlap [start, end).
     The server handler passes the window it parsed (h_client_epg's start/end); an omitted bound
-    defaults like the handler's: now-3h to three days on.
+    uses the same defaults as the handler.
     """
     wanted = [u for u in game_uids if only_uid is None or u == only_uid]
     if not wanted:
         return []
     anchor = int(now) if now is not None else int(time.time())
-    win_start = anchor - 3 * 3600 if start is None else int(start)
-    win_end = win_start + 3 * 86400 if end is None else int(end)
+    win_start, win_end = epg_window(start, end, anchor)
     fn = game_entries
     if fn is None:
         try:
