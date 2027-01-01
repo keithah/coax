@@ -250,7 +250,7 @@ class Tuner(unittest.TestCase):
             "process": s.proc and s.proc.pid,
             "reserve": self.h._live_reserve(s),
             "pictures": self.client.pictures,
-            "failovers": s.recovery.snapshot()["failovers"],
+            "recovery": s.recovery.snapshot(),
             "size": self.client.size,
             "nulls": self.client.nulls,
             "silence": s.no_video,
@@ -353,7 +353,7 @@ class Tuner(unittest.TestCase):
         if not full_window and not os.environ.get("COAX_TEST_OVERLAP"):
             self.feed.floor = fault["segment"]
             self.wait("backup published", lambda: int((monotonic() - self.feed.start) // 2) + 15 > self.feed.floor, 4)
-        self.assertEqual(fault["failovers"], 0)
+        self.assertEqual(fault["recovery"]["failovers"], 0)
         if preset == "off":
             self.h.switch(self.number, 0, "p2", "b")
         self.wait("backup", lambda: s.cur_key == ("p2", "b"))
@@ -389,6 +389,12 @@ class Tuner(unittest.TestCase):
         self.takeover("ts", "720p25")
 
     def finish(self):
+        # These synthetic tuners all produce a sustained stream and fill the reserve.
+        # Real sessions without that evidence must still report unknowns.
+        self.wait("measured", lambda: None not in self.session.recovery.snapshot().values(), 10)
+        totals = self.h.status()[0]["recovery"]
+        self.assertEqual(set(totals), set(hub.Recovery.fields))
+        self.assertTrue(all(value >= 0 for value in totals.values()), totals)
         # Automatic cross-provider failover retains the home slot for failback.
         expected = 2 if self.session.transcoded and self.session.cur_key[0] == "p2" else 1
         self.assertEqual(sum(line["used"] for line in self.h.line_status()), expected)

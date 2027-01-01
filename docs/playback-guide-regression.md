@@ -64,7 +64,7 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence"
 Check that this extended case runs without skipping. Each track’s unwrapped DTS must stay
 nondecreasing through automatic takeover. The same HTTP response must carry decodable audio
 and video on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
-Check the failover count in `manifest.jsonl` and Status. It must rise from zero to one after
+Check `recovery.failovers` in `manifest.jsonl` and the failover count in Status. It must rise from zero to one after
 sustained backup output. The first 400 pictures can include buffered video, so the test allows
 up to 30 more seconds for confirmation.
 
