@@ -592,6 +592,38 @@ class Fast(unittest.TestCase):
         viewer.body.close.assert_called_once()
         viewer.conn.close.assert_called_once()
 
+    def test_capture_shutdown_eof(self):
+        for code in (None, errno.ENOTCONN, errno.EBADF, errno.EIO):
+            with self.subTest(code=code):
+                reading = threading.Event()
+                shutdown = threading.Event()
+
+                def eof(size):
+                    reading.set()
+                    if not shutdown.wait(3):
+                        raise TimeoutError
+                    return b""
+
+                def stop(how):
+                    shutdown.set()
+                    if code is not None:
+                        raise OSError(code, os.strerror(code))
+
+                viewer = self.viewer(eof)
+                viewer.socket.shutdown.side_effect = stop
+                self.assertTrue(reading.wait(3))
+                if code == errno.EIO:
+                    with self.assertRaises(OSError) as caught:
+                        viewer.close()
+                    self.assertEqual(caught.exception.errno, code)
+                else:
+                    viewer.close()
+                self.assertIsNone(viewer.error)
+                self.assertFalse(viewer.worker.is_alive())
+                viewer.socket.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                viewer.body.close.assert_called_once()
+                viewer.conn.close.assert_called_once()
+
     def test_capture_reader_errors(self):
         for read, error in (([b""], EOFError), (ConnectionResetError(), ConnectionResetError),
                             ([bytes(188)], AssertionError)):
