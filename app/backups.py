@@ -318,7 +318,7 @@ MAIN_MISSING = "Main stream unavailable"
 
 def _members(value, aliases):
     items = frozenset(aliases.get(v.strip()) for v in re.split(r"[,;/|+]", _norm(value)))
-    return items if None not in items else None
+    return (items - {None}) or None
 
 
 def _evidence(stream):

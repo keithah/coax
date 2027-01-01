@@ -128,6 +128,23 @@ class FeedTests(unittest.TestCase):
         result, = backups.for_lineup(stations, catalogs)
         self.assertEqual(len(result["sure"]), 2)
 
+    def test_unknown_tokens_do_not_hide_known_feed_conflicts(self):
+        for field, mixed, other, reason in (
+                ("language", "English, Klingon", "Spanish", "Different language"),
+                ("country", "US, PR", "Canada", "Different country")):
+            for left, right in ((mixed, other), (other, mixed)):
+                with self.subTest(field=field, left=left, right=right):
+                    self.a["feed"], self.b["feed"] = {field: left}, {field: right}
+                    result, = backups.suggest(self.c, {"p": self.cat})
+                    self.assertEqual((result["sure"], result["reason"]), (False, reason))
+
+    def test_unknown_tokens_alone_do_not_establish_a_conflict(self):
+        self.a["feed"] = dict(language="English", country="US")
+        for language, country in (("Klingon", "PR"), ("Klingon / eng", "PR; USA,")):
+            self.b["feed"] = dict(language=language, country=country)
+            result, = backups.suggest(self.c, {"p": self.cat})
+            self.assertTrue(result["sure"])
+
     def test_overlap_aliases_quality_and_legacy(self):
         for a, b in [({}, {}), (dict(language="English", country="United States", shift="+0.0", region="West"),
                               dict(language="eng, spa", country="US", shift="0", region="PACIFIC"))]:
