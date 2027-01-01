@@ -3405,15 +3405,15 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=..., start_at=0):
+    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=..., start_at=0, mpd=False):
         def note():
             self._drm_noted = self.app.drm.note(
                 self.user, self.device, self.client_address[0], int(uid), channel, system, self._drm_row[1], asked,
-                warp_token=warp_token, restore=restore, expected=expected, start_at=start_at)
+                warp_token=warp_token, restore=restore, expected=expected, start_at=start_at, mpd=mpd)
 
         if expected is None:
             # A playlist or key after expiry needs a new place on its pinned source. Never evict for a refresh.
-            # A concurrent claim may already hold this viewer's slot. note still requires an absent play.
+            # A concurrent claim may already hold this viewer's slot. note checks whether the MPD belongs to it.
             viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
             if not self._claim(self._drm_row, note, viewer):
                 raise ApiError(409, recorder.SOURCE_FULL)
@@ -3534,10 +3534,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dash_refresh(self, viewer, play, uid, channel, system, provider, body, warp_token=None):
         if play is None:
-            self._drm_play(uid, channel, system, self._drm_asked, expected=None, restore=True, warp_token=warp_token)
-            if self._drm_noted is not None:
-                self._ads_in(uid, provider, body, self._drm_noted, self._warp() if warp_token else None)
-        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_row[1]):
+            self._drm_play(uid, channel, system, self._drm_asked, expected=None, restore=True,
+                           warp_token=warp_token, mpd=True)
+            play = self._drm_noted
+        if self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_row[1]):
             self.app.ads.sent(viewer, int(uid), provider, body, play=play, refresh=True,
                               current=self.app.drm.current)
 

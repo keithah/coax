@@ -508,7 +508,7 @@ class Relay:
         self._clocks = {}         # a source's clock address -> (when asked, source time minus monotonic time or None, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
-        self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
+        self._sources = {}        # (user, device id or address, channel, system) -> (until, stream, WARP token)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
     def source(self, play, sources, starts, *, viewer, expected=None):
@@ -529,7 +529,9 @@ class Relay:
                 source = current["source"] or source
             if source not in sources:
                 return None
-            self._sources[play] = (now + SOURCE_FOR, source)
+            # A license can restore an expired WARP hold before the next MPD.
+            token = current.get("warp_token") if starts else kept[2] if kept else None
+            self._sources[play] = (now + SOURCE_FOR, source, token)
             return source
 
     def is_news(self, line):
@@ -690,7 +692,7 @@ class Relay:
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
     def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *,
-             restore=False, warp_token=None, expected=..., start_at=0):
+             restore=False, warp_token=None, expected=..., start_at=0, mpd=False):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
@@ -703,6 +705,18 @@ class Relay:
             # Same-channel restarts keep Status timing. Order claims by request arrival instead.
             if play and play.get("start_at", play["started"]) > start_at > 0:
                 return None
+            if restore:
+                pin = self._sources.get((user, device["id"] if device else ip, uid, system))
+                if pin and pin[0] > now:
+                    if pin[1] != source or (mpd and pin[2] != warp_token):
+                        return None
+                    warp_token = pin[2]
+                # A concurrent license or MPD can have restored this hold. An
+                # explicit tune always has start_at, even on the same channel.
+                if (mpd and play and "start_at" not in play and key not in self._left
+                        and (play["user"], play["uid"], play["system"], play["source"], play.get("warp_token"))
+                        == (user, uid, system, source, warp_token)):
+                    return play
             if expected is not ...:
                 # A pending playlist or key may renew only the play and source it asked for.
                 if play is not expected or (play and (play["uid"], play["system"], play["source"]) != (uid, system, source)):

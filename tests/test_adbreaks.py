@@ -699,7 +699,8 @@ class AdsTests(RelayCase):
         play = self.app.drm.current(who)
         self.app.ads.sent(who, 3, {}, MPD, play=play)
         self.assertEqual(self.bridge(), "ready")
-        self.app.ads.dash_update(who, 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>', play)
+        self.app.ads.sent(who, 3, {}, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>',
+                          play=play, refresh=True)
         self.assert_direct_kept()
 
     def test_break_too_short_by_the_time_the_tune_arrives(self):
@@ -963,8 +964,8 @@ class AdsTests(RelayCase):
         ads.sent("tv", 3, {}, MPD)
         self.assertEqual(ads.handoff("tv", 3, NOON), (True, None))
         self.assertEqual(ads.handoff("tv", 4, NOON), (False, None))
-        ads.dash_update("tv", 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>')
-        ads.dash_update("tv", 3, MPD)
+        ads.sent("tv", 3, {}, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>', refresh=True)
+        ads.sent("tv", 3, {}, MPD, refresh=True)
         self.assertEqual(ads.handoff("tv", 3, NOON), (False, None))
 
     def test_refresh_keeps_cue_evidence_but_never_the_break(self):
@@ -1001,7 +1002,8 @@ class AdsTests(RelayCase):
         restart["source"] = ("fc1", "10")
         backup = dict(restart, warp_token="backup")
         ads.sent(who, 3, {}, MPD, play=backup)
-        ads.dash_update(who, 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>', restart)
+        ads.sent(who, 3, {}, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>',
+                 play=restart, refresh=True)
         self.assertEqual(ads.handoff(who, 3, NOON), (True, None))
         switch = mock.Mock(return_value=True)
         self.assertFalse(consume(switch))
@@ -1150,6 +1152,18 @@ class AdsTests(RelayCase):
         self.media = playlist(12, {1: SPLICE % back})
         self.playing_bridge(tables() + picture(50))
         self.assertEqual(self.bridge(), "direct")
+
+    def test_relayed_mpd_keeps_a_cue_from_an_in_flight_url_read(self):
+        ads = adbreaks.Ads()
+        ads.sent("tv", 3, {}, CDN)
+
+        def read(*args, **kwargs):
+            ads.sent("tv", 3, {}, MPD, refresh=True)
+            return 200, b'<MPD><EventStream schemeIdUri="urn:scte:35"/></MPD>', CDN, None
+
+        with mock.patch.object(renditions, "read", side_effect=read):
+            self.assertEqual(ads.handoff("tv", 3, None), (False, None))
+        self.assertEqual(ads.handoff("tv", 3, None), (False, None))
 
     def test_redirected_dash_can_gain_cues(self):
         self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'

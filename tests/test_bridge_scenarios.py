@@ -136,6 +136,37 @@ class BridgeScenarios(relay.RelayCase):
                 self.assertIs(ads._sources[who]["play"], play)
                 self.assertEqual(ads.prepare_handoff(who, 3, None, play)[0], allowed)
 
+    def test_marked_mpd_in_flight_when_another_request_restores_the_hold(self):
+        ads, drm = self.app.ads, self.app.drm
+        marked = relay.MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>')
+        for winner, way in (("retune", ""), ("license", ""), ("mpd", ""), ("license", "warp/")):
+            with self.subTest(winner=winner, way=way), mock.patch.object(server.Handler, "_warp", return_value={}):
+                relay.RelayTests.self_served(self, relay.MPD)
+                location = self.drm("/3/widevine/" + way + "manifest")[2]
+                self.assertFalse(next(iter(ads._sources.values()))["marked"])
+                (who, *_), = drm.held()
+                drm.current(who)["seen"] -= relay.drmrelay.HELD_FOR
+                get = relay.RelayTests.get
+                read = drm.manifest
+
+                def delayed(*args, **kwargs):
+                    with mock.patch.object(drm, "manifest", read):
+                        if winner == "license":
+                            self.assertEqual(self.drm("/3/widevine/license", relay.KEY_REQUEST)[0], 200)
+                        elif winner == "mpd":
+                            self.assertEqual(get(self, location)[0], 200)
+                        else:
+                            self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+                    return marked
+
+                with mock.patch.object(drm, "manifest", delayed):
+                    self.assertEqual(get(self, location)[0], 200)
+                play = drm.current(who)
+                self.assertEqual(get(self, location)[0], 200)
+                self.assertIs(ads._sources[who]["play"], play)
+                self.assertEqual(ads.prepare_handoff(who, 3, None, play)[0], winner == "retune")
+                ads._sources.clear()  # each case starts without evidence from the previous feed
+
     def test_license_restores_a_missing_hold_until_a_bridge_switch(self):
         drm = self.app.drm
 

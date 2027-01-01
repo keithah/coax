@@ -354,9 +354,9 @@ class RelayTests(RelayCase):
         play["seen"] -= drmrelay.PLAY_FOR
         self.assertFalse(relay.audience(3, play["source"]))
         self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
-        with mock.patch.object(self.app.ads, "dash_update") as update:
-            self.assertEqual(self.get(location)[0], 302)
-            update.assert_not_called()
+        self.app.ads._sources[viewer]["marked"] = True
+        self.assertEqual(self.get(location)[0], 302)
+        self.assertTrue(self.app.ads._sources[viewer]["marked"])
         self.assertEqual(relay.audience(3, play["source"]), {viewer})
 
     def test_mpd_redirect_checks_each_new_address_and_keeps_cues(self):
