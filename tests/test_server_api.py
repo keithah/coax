@@ -1335,6 +1335,21 @@ class OneScreenSetup(ApiTestCase):
         payload["rev"] = self.request("PUT", "/api/suggestions", latest)[1]["rev"]
         self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
 
+    def test_broken_catalog_blocks_only_backups_that_need_it(self):
+        ref = {"provider": "p1", "stream_id": "3"}
+        held = {"1": {"backups": [dict(ref, checked=True)]}}
+        rev = self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})[1]["rev"]
+        path = self.stubs["app.providers.catalog"].cache_path("p1")
+        with open(path, "w") as handle:
+            handle.write("{")
+        self.app.catalogs.invalidate("p1")
+        payload = {"rev": rev, "channels": [{"id": 1, "add_streams": [ref]}]}
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 409)
+        self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
+        payload["channels"] = [{"id": 2, "guide": {"mode": "none"}}]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+        self.assertEqual(self.request("GET", "/api/suggestions")[1]["pending"], held)
+
     def test_config_write_between_review_and_commit_rejects_save_then_allows_retry(self):
         ref = {"provider": "p1", "stream_id": "3"}
         held = {"1": {"backups": [dict(ref, checked=True)]}}

@@ -564,7 +564,12 @@ class App:
                     continue
                 st = backups.review_candidate(entry(pid), pid, sid,
                                               lambda peers: _picked_streams(providers[pid], peers, allowed))
-                if not st:
+                primary = index.primary(channel) if st else None
+                if not primary:
+                    # Neither a missing candidate nor a missing main feed can
+                    # safely clear a conflict. Leave unrelated choices alone.
+                    if (cid, pid, sid) in requested:
+                        stale = True
                     continue
                 # Recompute a previous conflict from current evidence. The held copy no
                 # longer has the original match score or reason. Never auto-check it.
@@ -590,7 +595,7 @@ class App:
                         continue
                 if st["_station"] and st["_station"] == channel.get("guide", {}).get("station_id"):
                     why = backups.STATION_WHY
-                reason = backups.review_reason(channel, index.primary(channel), st, why)
+                reason = backups.review_reason(channel, primary, st, why)
                 if not reason:
                     continue
                 if b.get("reason") != reason or b.get("sure") is not False:
@@ -600,7 +605,7 @@ class App:
                 if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
                     stale = True
 
-        stamps = {pid: row.get("stamp") for pid, row in entries.items()}
+        stamps = {pid: row["stamp"] for pid, row in entries.items() if row}
         if changed:
             def publish(current):
                 if self.suggestions is not draft or any(self.catalogs.stamp(pid) != stamp for pid, stamp in stamps.items()):
