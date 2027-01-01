@@ -56,6 +56,29 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(picture(5) + picture(6))
                 self.assertTrue(stream.handoff(("xr",), None, arrival=True))
 
+    def test_arrival_remembers_announced_break_after_history_expires(self):
+        from tests.test_adbreaks import picture, tables
+
+        video = tables() + b"".join(picture(i) for i in range(4))
+        for tail in (False, True):
+            for name in ("one", "quiet-1", None):
+                with self.subTest(tail=tail, name=name):
+                    stream = share.Share(mock.Mock(cur_key=("fc", "8"), reserve_empty=False))
+                    stream._pictures.next_check = time.monotonic() + 5
+                    extra = picture(4, more=share.adbreaks.admarks._sei(name, None) if name else b"")
+                    stream._keep(video if tail else video + extra)
+                    self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                    if tail:
+                        stream._keep(extra)
+                    self.assertTrue(stream.align(mock.Mock(dropped=False), ("xr",)))
+                    with mock.patch.object(share.time, "monotonic", return_value=time.monotonic() + share.HISTORY + 6):
+                        stream._keep(video)
+                        self.assertEqual(len(stream.chunks), 1)
+                        self.assertEqual(stream.handoff(("direct",), None), name != "one")
+                        stream.session.cur_key = ("fc", "9")
+                        stream._keep(video)
+                        self.assertTrue(stream.handoff(("direct",), None))
+
     def test_first_mark_before_alignment_revokes_unmarked_direct_join(self):
         from tests.test_adbreaks import picture, tables
 

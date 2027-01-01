@@ -45,7 +45,7 @@ class _JoinScan(adbreaks.admarks.Marks):
             if self._ready(joined, 0, packet, o, pts, head, cut):
                 yield -len(tail), packet, o, pts, head, cut
         for picture in self.pictures(data, outgoing=True):
-            if arrival or self._ready(data, *picture):
+            if self._ready(data, *picture) or arrival:
                 yield picture
 
     def _ready(self, data, i, packet, o, pts, head, cut):
@@ -212,6 +212,12 @@ class Share:
         return any(base <= packet + 187 < base + len(chunk) and now - stamp <= FRESH
                    for base, stamp, chunk in reversed(self.chunks))
 
+    def _remember_mark(self, feed, at):
+        # Scans run outside cond. The same feed may have restarted meanwhile.
+        with self.cond:
+            if self._feed == feed and at >= self._feed_start:
+                self._marked = True
+
     def handoff(self, who, left, *, arrival=False, peer_only=False):
         """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
@@ -249,20 +255,22 @@ class Share:
                 latest_pts = pts
                 latest_packet = base + first + i
                 access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
+                mark, changed = ad.read(packet, pts, head, cut, access)
+                if mark and not marked:
+                    self._remember_mark(feed, feed_start)
+                    marked = True
                 if arrival:
                     # A new tune has no direct picture to match. Measure video depth
                     # from the last uninterrupted run, even when chunks came in bursts.
                     if access and cut is not None:
                         candidates.append((0, base + first + i, pts))
                     continue
-                mark, changed = ad.read(packet, pts, head, cut, access)
                 if changed:
                     candidates.clear()
                     untimed.clear()
                     timed = False
                 if not mark:
                     continue
-                marked = True
                 last_mark = pts
                 timed |= mark[1] is not None
                 # start_point needs the transport's random access indicator, even on an open GOP.
@@ -337,9 +345,8 @@ class Share:
         with self.cond:
             if self.session.cur_key != feed or self._feed_start != feed_start or not self.chunks:
                 return False
-            self._marked |= marked
             # During a group correction the peers have no steady clock to project.
-            if marked and time.monotonic() < self._pictures.next_check:
+            if marked and not arrival and time.monotonic() < self._pictures.next_check:
                 return False
             if self.session.reserve_empty and not buffered:
                 return False
@@ -372,7 +379,7 @@ class Share:
                         or unmarked and self._marked or self.session.reserve_empty and not buffered):
                     return False
                 if self.end - offset < 188:
-                    if scanner.pending:
+                    if scanner.pending and start is None:
                         return False  # a first mark or a change of break may still follow
                     if not unmarked:
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
@@ -393,18 +400,14 @@ class Share:
             data = b"".join(reversed(tail))[offset - base:end - base]
             run = scanner.video_run
             for i, packet, _, pts, head, cut in scanner.scan(data, start is not None):
+                access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
+                mark, changed = ad.read(packet, pts, head, cut, access)
+                if mark:
+                    self._remember_mark(feed, at)
                 if not unmarked and _gap(pts, previous):
                     return False
-                if start is None:
-                    access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
-                    mark, changed = ad.read(packet, pts, head, cut, access)
-                    if unmarked and mark:
-                        with self.cond:
-                            if self._feed == feed and at >= self._feed_start:
-                                self._marked = True
-                        return False
-                    if changed:
-                        return False
+                if start is None and (unmarked and mark or changed):
+                    return False
                 previous = pts
                 latest_packet = offset + i
             if not unmarked and run != scanner.video_run:
