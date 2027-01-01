@@ -14,10 +14,12 @@ import json, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.row_factory = sqlite3.Row
 db.create_function("unixepoch", 0, lambda: int(sys.argv[2]))
+results = []
 with db:
     for statement in json.load(sys.stdin):
-        row = db.execute(statement["sql"], statement["args"]).fetchone()
-print(json.dumps(dict(row) if row else None))
+        rows = db.execute(statement["sql"], statement["args"])
+        results.append({"results": [dict(row) for row in rows]})
+print(json.dumps(results))
 `, process.env.TEST_DB, String(Math.floor(Date.now() / 1000))], {input: JSON.stringify(statements)}));
 }
 
@@ -26,7 +28,7 @@ const DB = {
     return {
       sql, args: [],
       bind(...args) { this.args = args; return this; },
-      first() { return execute([this]); },
+      first() { return execute([this])[0].results[0] ?? null; },
       run() { execute([this]); }
     };
   },
@@ -228,4 +230,39 @@ test("scheduled cleanup removes only expired codes and registrations", async () 
     const row = DB.prepare("SELECT " + key + " AS value FROM " + table + " WHERE " + key + " IN ('old','live') ORDER BY expires").first();
     assert.deepEqual(row, {value: "live"});
   }
+});
+
+test("claim limits follow handles across networks and prefixes across handles", async t => {
+  const clock = Date.now;
+  let now = clock() + 1200000;
+  t.after(() => { Date.now = clock; });
+  Date.now = () => now;
+  await worker.scheduled(null, {DB});
+  const env = {DB, LIMIT: allow};
+  let network = 0;
+  const claim = async (key, code) =>
+    (await post("/claim", {key, code}, env, "192.0.2." + ++network)).status;
+  const keys = Array.from({length: 5}, (_, i) => String(i).repeat(64));
+  const register = key => post("/register", {key, id: "1".repeat(36), url: "https://coax.example"}, env);
+  for (const key of keys) assert.equal((await register(key)).status, 200);
+  const random = crypto.getRandomValues.bind(crypto);
+  const codes = [123456, 123457, 223458];
+  t.mock.method(crypto, "getRandomValues", bytes =>
+    bytes instanceof Uint32Array ? bytes.fill(codes.shift()) : random(bytes));
+  for (const proof of keys.slice(0, 3)) assert.equal((await post("/start", {proof}, env)).status, 200);
+  assert.equal(await claim(keys[0], "123456"), 200);
+  for (let i = 0; i < 4; i++) assert.equal(await claim(keys[0], "123456"), 400);
+  await post("/remove", {key: keys[0]}, env);
+  await register(keys[0]);
+  assert.equal(await claim(keys[0], "223458"), 429);
+  // Four failures and one success. Exactly one more failure can enter.
+  const statuses = await Promise.all(keys.slice(1, 3).map(key => claim(key, "123456")));
+  assert.deepEqual(statuses.sort(), [400, 429]);
+  assert.equal(await claim(keys[3], "123457"), 429);
+  assert.equal(await claim(keys[4], "223458"), 200);
+  now += 60000;
+  assert.equal(await claim(keys[0], "123457"), 200);
+  await worker.scheduled(null, {DB});
+  assert.deepEqual(DB.prepare("SELECT bucket FROM claim_attempts").first(), {bucket: null});
+  assert.deepEqual(DB.prepare("SELECT count(*) AS n FROM claim_attempts").first(), {n: 1});
 });

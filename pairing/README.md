@@ -78,3 +78,23 @@ coax retries failed removal until the lease expires. A scheduled task deletes ex
 minutes. It keeps an expired registration while a claimed ticket is live so
 renewal can check the address. The address stays unavailable during the lapse.
 D1 retention and any infrastructure backups are separate from active lookup.
+
+## Claim limits
+
+For an existing deployment, apply `schema.sql` to D1 before deploying the
+updated Worker. It adds the claim_attempts table and indexes and preserves
+existing registrations and tickets.
+
+In addition to network limits, D1 admits up to five attempts per registered
+handle in a rolling minute, even across renewals or changes of network. After
+five failed claims for codes starting with the same digit across all handles
+in a rolling minute, claims for that digit pause until failures expire. This
+bounds failures at 50 per minute while leaving other digits available.
+Successful claims count only toward the handle limit. Invalid registrations
+and throttled requests spend no budget. Each admitted attempt records a random
+ID, handle and expiry. Only failures also record the first digit. The scheduled
+task removes up to 1,000 expired attempts per run.
+
+Registration is open. These limits reduce guessing, but someone using many
+registrations can still delay legitimate claims or guess a code. Always check
+the address on the TV before confirming.

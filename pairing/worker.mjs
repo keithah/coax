@@ -65,11 +65,26 @@ async function api(path, b, db) {
   }
   if (typeof b.code !== "string" || !/^\d{6}$/.test(b.code)) return invalid();
   if (path === "/claim") {
-    const row = await query("UPDATE pairs SET handle=? WHERE code=? AND handle IS NULL AND expires>? AND EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>?) RETURNING proof",
-      handle, b.code, now, handle, now).first();
-    if (row) return reply(row);
-    const live = await query("SELECT 1 FROM servers WHERE handle=? AND expires>?", handle, now).first();
-    return live ? invalid() : reply({}, 410);
+    // D1 runs a batch as one transaction. Only an admitted attempt checks
+    // the code. Its unique id gates consumption even across simultaneous claims.
+    const attempt = crypto.randomUUID();
+    const bucket = b.code[0];
+    const [lease, admission, claim] = await db.batch([
+      query("SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch()", handle),
+      query(`INSERT INTO claim_attempts(id,handle,bucket,expires)
+        SELECT ?, ?, CASE WHEN NOT EXISTS (
+          SELECT 1 FROM pairs WHERE code=? AND handle IS NULL AND expires>unixepoch()
+        ) THEN ? END, unixepoch()+60
+        WHERE EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch())
+          AND (SELECT count(*) FROM claim_attempts WHERE handle=? AND expires>unixepoch()) < 5
+          AND (SELECT count(*) FROM claim_attempts WHERE bucket=? AND expires>unixepoch()) < 5
+        RETURNING id`, attempt, handle, b.code, bucket, handle, handle, bucket),
+      query(`UPDATE pairs SET handle=?
+        WHERE code=(SELECT ? FROM claim_attempts WHERE id=? AND bucket IS NULL)
+          AND handle IS NULL RETURNING proof`, handle, b.code, attempt)
+    ]);
+    if (!admission.results.length) return reply({}, lease.results.length ? 429 : 410);
+    return claim.results.length ? reply(claim.results[0]) : invalid();
   }
   if (path === "/ready" && valid(b.proof)) {
     const row = await query("UPDATE pairs SET ready=1 WHERE code=? AND handle=? AND proof=? AND expires>? AND ready=0 RETURNING code",
@@ -83,6 +98,9 @@ export default {
   async scheduled(_, env) {
     // Keep the old address for renewal checks while a claimed ticket is live.
     await env.DB.batch([
+      env.DB.prepare(`DELETE FROM claim_attempts WHERE rowid IN (
+        SELECT rowid FROM claim_attempts WHERE expires<=unixepoch() ORDER BY expires LIMIT 1000
+      )`),
       env.DB.prepare("DELETE FROM pairs WHERE expires<=unixepoch()"),
       env.DB.prepare("DELETE FROM servers WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM pairs WHERE pairs.handle=servers.handle)")
     ]);
