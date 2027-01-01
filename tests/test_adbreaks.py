@@ -1153,6 +1153,30 @@ class AdsTests(RelayCase):
         self.playing_bridge(tables() + picture(50))
         self.assertEqual(self.bridge(), "direct")
 
+    def test_prepared_handoff_rechecks_relayed_mpd_cues_on_refresh(self):
+        marked = b'<MPD><EventStream schemeIdUri="urn:scte:35"/></MPD>'
+        for manifest, allowed in ((b"<MPD/>", True), (marked, False), (CDN, False)):
+            with self.subTest(manifest=manifest):
+                ads = adbreaks.Ads()
+                play = {"source": ("fc", "3")}
+                ads.sent("tv", 3, {}, MPD, play=play)
+                ready, _, consume = ads.prepare_handoff("tv", 3, None, play)
+                self.assertTrue(ready)
+                ads.sent("tv", 3, {}, manifest, play=play, refresh=True)
+                switch = mock.Mock(return_value=True)
+                self.assertEqual(consume(switch), allowed)
+                self.assertEqual(switch.called, allowed)
+
+    def test_redirected_dash_to_relayed_mpd_invalidates_prepared_handoff(self):
+        ads = adbreaks.Ads()
+        play = {"source": ("fc", "3")}
+        ads.sent("tv", 3, {}, CDN, play=play)
+        with mock.patch.object(renditions, "read", return_value=(200, MPD, CDN, None)):
+            ready, _, consume = ads.prepare_handoff("tv", 3, None, play)
+        self.assertTrue(ready)
+        ads.sent("tv", 3, {}, MPD, play=play, refresh=True)
+        self.assertFalse(consume(lambda: True))
+
     def test_relayed_mpd_keeps_a_cue_from_an_in_flight_url_read(self):
         ads = adbreaks.Ads()
         ads.sent("tv", 3, {}, CDN)

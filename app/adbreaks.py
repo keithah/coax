@@ -556,6 +556,10 @@ class Ads:
                 if isinstance(url, bytes):
                     if _dash_cues(url):
                         evidence["marked"] = True
+                    # Only relayed MPDs have no address. A redirect can also be DASH.
+                    if refresh and same_feed and previous["play"] is play and "url" not in previous:
+                        previous["at"] = now
+                        return
                     self._sources[viewer] = {**current, "dash": True}
                 return
             self._sources[viewer] = {**current, "provider": provider, "url": url,
