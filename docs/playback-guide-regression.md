@@ -29,10 +29,11 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence"
 
 The local feeds share a 25 fps frame counter. A white bar identifies program video, the next bar
 identifies the source and the remaining bars encode the counter. Audio pulses start on whole seconds.
-Each 60 ms pulse is followed at 80 ms from its start by eleven 30 ms slots. A 15 ms tone
+Each 60 ms pulse is followed at 80 ms from its start by twelve 30 ms slots. A 15 ms tone
 at the start of a slot marks a set bit. The first ten bits encode the source second, least
-significant bit first, and the last identifies feed B. Decode only words with continuous
-audio timestamps and quiet second halves of all eleven slots. Otherwise a switch can join
+significant bit first, and the eleventh identifies feed B. The last slot always has a tone
+so a cut to silence cannot masquerade as zero bits. Decode only complete words with continuous
+audio timestamps and quiet second halves of all twelve slots. Otherwise a switch can join
 a partial word to the next feed and falsely duplicate an earlier second. Each settled whole-second video frame
 must have exactly one marker for its feed and frame counter divided by 25. This catches
 a one-second shift in either direction even when a neighboring pulse lands on the frame.

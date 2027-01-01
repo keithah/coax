@@ -40,9 +40,10 @@ def generate(folder, source):
         bars.append(f"drawbox=x={40 + 20 * bit}:y=0:w=20:h=ih:color=white:t=fill:enable='bitand(n,{1 << bit})'")
     # A 60 ms sync tone, then eleven 30 ms slots starting at 80 ms.
     # The low ten bits identify the second (0..599), the high bit identifies the feed.
-    code = f"(floor(t)+{1024 if source == 'b' else 0})"
+    # Bit 11 is always set. The 15 ms end tone rules out words cut to silence.
+    code = f"(2048+floor(t)+{1024 if source == 'b' else 0})"
     slot = "(mod(n,48000)-3840)"
-    tone = f"if(between({slot},0,15839),if(lt(mod({slot},1440),720),bitand({code},pow(2,floor({slot}/1440))),0),0)"
+    tone = f"if(between({slot},0,17279),if(lt(mod({slot},1440),720),bitand({code},pow(2,floor({slot}/1440))),0),0)"
     subprocess.run(
         [
             "ffmpeg",
@@ -470,20 +471,20 @@ def audio_markers(pcm, sound, frames):
         end = pos + frame["nb_samples"]
         if pos >= resume:
             start = next((i for i in range(pos, end) if abs(pcm[i]) > 4000), None)
-            if start is not None and start + 19680 <= len(pcm):
+            if start is not None and start + 21120 <= len(pcm):
                 # Sample the middle of each tone, away from AAC edge noise.
                 def loud(offset):
                     return any(abs(v) > 4000 for v in pcm[start + offset - 120 : start + offset + 120])
 
                 if (
                     loud(1200) and loud(2400) and not loud(3360)
-                    and continuous_marker(sound, frames, index, start - pos + 19680)
-                    and not any(loud(4920 + bit * 1440) for bit in range(11))
+                    and continuous_marker(sound, frames, index, start - pos + 21120)
+                    and loud(20040) and not any(loud(4920 + bit * 1440) for bit in range(12))
                 ):
                     code = sum(loud(4200 + bit * 1440) << bit for bit in range(11))
                     key = ("b" if code & 1024 else "a", code & 1023)
                     pulses.setdefault(key, []).append(tick + (start - pos) * 90000 / 48000)
-                    resume = start + 19680
+                    resume = start + 21120
         pos = end
     return pulses, pos
 
@@ -640,9 +641,14 @@ class Fast(unittest.TestCase):
     def test_audio_marker_splice(self):
         # A/3 with two set bits. The same samples across a gap are not a word.
         word = [6000] * 2880 + [0] * 960 + ([6000] * 720 + [0] * 720) * 2 + [0] * (48000 - 6720)
+        # A cut to silence can erase every high bit without a timestamp gap.
+        truncated = word.copy()
+        word[19680:20400] = [6000] * 720
         frames = [{"nb_samples": 960}] * 100
         sound = [i * 1800 for i in range(100)]
         run = [(seq, seq * 3600) for seq in range(50, 101)]
+        pulses, _ = audio_markers(word + truncated, sound, frames)
+        self.assertEqual(pulses, {("a", 3): [0]})
         pulses, _ = audio_markers(word * 2, sound, frames)
         with self.assertRaisesRegex(AssertionError, "duplicate audio marker"):
             pulse_offsets("a", run, pulses)
