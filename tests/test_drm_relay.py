@@ -2201,7 +2201,8 @@ class StatusTests(RelayCase):
             pins[key] = left
             return True
 
-        stream = types.SimpleNamespace(cond=threading.Condition(), end=188, live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
+        stream = types.SimpleNamespace(cond=threading.Condition(), end=188, live=[1], ended=False, pulled=time.monotonic(),
+                                       _pictures=types.SimpleNamespace(next_check=0), handoff=scan)
         session = types.SimpleNamespace(cur_key=feed, closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
@@ -2209,6 +2210,7 @@ class StatusTests(RelayCase):
                                                check=hub.begin_bridge_check("tv")), "warming")
             join.return_value.session = session
             join.return_value.aligned_end = stream.end
+            join.return_value.aligned_buffered = True
             join.return_value.dropped = False
             stream.live.append(join.return_value)
             self.assertIs(hub.bridge_view("u3", "tv", "ip", "app"), join.return_value)

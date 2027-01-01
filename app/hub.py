@@ -1850,10 +1850,11 @@ class Hub:
                             or not any(s is session for s in self._sessions) or session.cur_key != feed
                             or session.closed or session.share.ended or joined.dropped or joined not in session.share.live
                             or not arrival and joined.aligned_end != session.share.end
-                            or unmarked and session.share._marked):
+                            or unmarked and session.share._marked
+                            or not arrival and not unmarked and time.monotonic() < session.share._pictures.next_check):
                         return False
                     # A new engine has no video until its first viewer starts reading.
-                    if expected is not None and not self._takes(session, handoff=align is not None and not unmarked):
+                    if expected is not None and not self._takes(session, handoff=align is not None and joined.aligned_buffered):
                         return False
                     return relay is None or relay.switched(viewer, play, until=until, **match)
 

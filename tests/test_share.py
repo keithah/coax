@@ -251,6 +251,21 @@ class ConcurrentJoinTests(unittest.TestCase):
                     self.assertEqual(stream.align(mock.Mock(dropped=False), ("xr",)), valid)
                     self.assertEqual(stream.handoff(("tv",), 20), valid)
 
+    def test_peer_correction_after_selection_only_blocks_dated_direct_alignment(self):
+        from tests.test_adbreaks import picture, tables
+
+        for left in (None, 20):
+            with self.subTest(left=left):
+                stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+                sei = share.adbreaks.admarks._sei
+                stream._keep(tables() + b"".join(
+                    picture(i, more=sei("one", left - i) if left else b"") for i in range(4)))
+                self.assertTrue(stream.handoff(("direct",), left))
+                self.assertTrue(stream.handoff(("arrival",), None, arrival=True))
+                stream._pictures.next_check = time.monotonic() + 5
+                self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), left is None)
+                self.assertTrue(stream.align(mock.Mock(dropped=False), ("arrival",)))
+
     def test_same_break_id_with_changed_countdown_across_wrap(self):
         from tests.test_adbreaks import picture, tables
 

@@ -79,7 +79,8 @@ class BridgeScenarios(relay.RelayCase):
 
     def ready_session(self):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
-                                 cond=threading.Condition(), end=188, _marked=False, handoff=mock.Mock(return_value=True))
+                                 cond=threading.Condition(), end=188, _marked=False,
+                                 _pictures=SimpleNamespace(next_check=0), handoff=mock.Mock(return_value=True))
         session = SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
                                   no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         return session
@@ -93,7 +94,7 @@ class BridgeScenarios(relay.RelayCase):
             with self.subTest(loss=loss):
                 session = self.ready_session()
                 stream = session.share
-                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end)
+                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end, aligned_buffered=False)
 
                 def join(*args, **kwargs):
                     stream.live.append(joined)
@@ -123,7 +124,7 @@ class BridgeScenarios(relay.RelayCase):
             with self.subTest(field=field), ThreadPoolExecutor(1) as pool:
                 session = self.ready_session()
                 stream = session.share
-                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end)
+                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end, aligned_buffered=False)
                 stream.live.append(joined)
                 waiting, changed = threading.Event(), threading.Event()
 
@@ -144,7 +145,7 @@ class BridgeScenarios(relay.RelayCase):
                     joined.close.assert_called_once_with()
                     self.assertIs(drm.current(who), play)
 
-    def test_new_bytes_after_alignment_keep_direct_play(self):
+    def test_recheck_bridge_conditions_after_alignment(self):
         from app import share
         from tests.test_adbreaks import picture, tables
 
@@ -153,8 +154,8 @@ class BridgeScenarios(relay.RelayCase):
         (who, *_), = drm.held()
         play = drm.current(who)
         sei = share.adbreaks.admarks._sei
-        for left in (None, 20):
-            with self.subTest(left=left):
+        for left, change in ((None, "bytes"), (20, "bytes"), (20, "correction"), (20, "empty")):
+            with self.subTest(left=left, change=change):
                 session = self.ready_session()
                 session.name = "BET"
                 session.hub = hub
@@ -166,7 +167,12 @@ class BridgeScenarios(relay.RelayCase):
 
                 def guard(switch):
                     self.assertEqual(stream.live[-1].aligned_end, stream.end)
-                    stream._keep(picture(1, more=sei("two", 19)))
+                    if change == "empty":
+                        session.reserve_empty = True
+                    elif change == "correction":
+                        stream._pictures.next_check = time.monotonic() + 5
+                    else:
+                        stream._keep(picture(1, more=sei("two", 19)))
                     return switch()
 
                 with mock.patch.object(hub, "_sessions", [session]):

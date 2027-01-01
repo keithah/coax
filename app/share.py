@@ -392,7 +392,10 @@ class Share:
                 if self.end - offset < 188:
                     if scanner.pending and start is None:
                         return False  # a first mark or a change of break may still follow
+                    depth = 0
                     if not unmarked:
+                        if start is None and time.monotonic() < self._pictures.next_check:
+                            return False  # peers started correcting after picture selection
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
                         # HISTORY limits arrival clock projection. A countdown match
                         # can still be retained across a larger burst of video.
@@ -401,6 +404,7 @@ class Share:
                             return False
                     viewer.at, viewer.tables = at, tables
                     viewer.aligned_end = self.end
+                    viewer.aligned_buffered = depth >= 2
                     self.start_join_clock(viewer, project=True, start=start)
                     return True
                 tail = []
@@ -643,6 +647,7 @@ class Viewer:
         self.bridge_viewer = None
         self.join_clock = False
         self.join_start = None
+        self.aligned_buffered = False  # at least two seconds after the matched picture
         self.aligned_end = None     # last byte boundary checked by align()
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
