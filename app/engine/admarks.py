@@ -122,8 +122,8 @@ def cue_progress(value):
     so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
     short = re.match(r"([\d.]+)/([\d.]+)", value)
     so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
-    whole = _number(whole)
-    return _number(so_far), whole
+    # Zero on a continuation means the total is still unknown.
+    return _number(so_far), _number(whole) or None
 
 
 def cue_duration(value):
@@ -286,8 +286,6 @@ class Marks:
             if name in ("#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
                 if name[-4:] == "CONT":
                     elapsed, whole = cue_progress(value)
-                    if self.open and not whole:
-                        continue    # a packager can report zero for an unknown total
                     if whole is not None and not 0 < whole <= LONGEST:
                         self.program, self.open = True, None
                     elif whole is not None and whole > (elapsed or 0):
@@ -295,14 +293,12 @@ class Marks:
                     if self.program or self.open:
                         continue
                     left = whole and whole - (elapsed or 0.0)
+                    if left is not None and left <= 0:
+                        continue
                     if self.lost and not left:
                         continue
                 else:
                     left = cue_duration(value)
-                    self.program = left is not None and not 0 < left <= LONGEST
-                    if self.program:
-                        self.open = None
-                        continue
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
                 self.open, self.lost, self.program = None, False, False
@@ -310,7 +306,7 @@ class Marks:
                 if said[0]:
                     self._start(said[2])
                 elif said[4] != "cancel":
-                    self.open = None
+                    self.open, self.lost, self.program = None, False, False
         if not self.open:
             return []
         ident, left, so_far = self.open
@@ -320,7 +316,9 @@ class Marks:
         return [(0.0, left, ident, "cue")]
 
     def _start(self, left):
-        if left is not None and not 0 < left <= LONGEST:
+        self.program = left is not None and not 0 < left <= LONGEST
+        if self.program:
+            self.open = None
             return
         if self.open and left is None:        # a second tag for the same break, which says less
             return

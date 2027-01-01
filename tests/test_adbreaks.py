@@ -962,6 +962,13 @@ class AdsTests(RelayCase):
         with mock.patch.object(adbreaks.admarks, "_is_ad", return_value=False):
             self.assertEqual(self.bridge(), "ready")
 
+    def test_binary_program_with_plain_continuations_and_return(self):
+        out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
+        for cont in ("#EXT-X-CUE-OUT-CONT", "#EXT-X-CUE-OUT-CONT:10/0", "#EXT-X-CUE-OUT-CONT:ElapsedTime=10,Duration=0"):
+            self.assertTrue(adbreaks._playlist_cues([cont]))
+            self.assertFalse(adbreaks._playlist_cues([out, cont, "#EXT-X-CUE-IN"]))
+            self.assertTrue(adbreaks._playlist_cues([out, "#EXT-X-CUE-IN", cont]))
+
     def test_binary_program_return_matches_only_its_own_splice(self):
         out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
         back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()

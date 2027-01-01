@@ -397,6 +397,22 @@ class PlaylistTests(unittest.TestCase):
         _, got = self.read("#EXT-X-CUE-OUT-CONT\nb\n#EXT-X-CUE-OUT-CONT:5/30\nc\n#EXT-X-CUE-IN\nd", m, 1)
         self.assertEqual(got, {1: [], 2: [25.0], 3: []})
 
+    def test_binary_and_plain_cues_share_program_state(self):
+        out = "#EXT-OATCLS-SCTE35:" + base64.b64encode(splice_insert(None, 3600)).decode()
+        back = "#EXT-OATCLS-SCTE35:" + base64.b64encode(splice_insert(None, None, False)).decode()
+        text = "#EXT-X-CUE-OUT:30\na\n%s\nb\n#EXT-X-CUE-OUT-CONT\nc\n#EXT-X-CUE-IN\nd"
+        self.assertEqual(self.read(text % out)[1], {0: [30], 1: [], 2: [], 3: []})
+        text = "#EXT-X-CUE-OUT:3600\na\n%s\nb\n#EXT-X-CUE-OUT-CONT\nc"
+        self.assertEqual(self.read(text % back)[1], {0: [], 1: [], 2: [None]})
+
+    def test_zero_total_when_joining_or_after_a_gap(self):
+        for progress in ("10/0", "ElapsedTime=10,Duration=0"):
+            text = "#EXT-X-CUE-OUT-CONT:%s\na\n#EXT-X-CUE-OUT-CONT\nb" % progress
+            m, _ = self.read("#EXT-X-CUE-OUT:3600\na")
+            self.assertEqual(self.read(text)[1], {0: [None], 1: [None]})
+            self.assertEqual(self.read(text, m, 1)[1], {1: [], 2: []})
+            self.assertEqual(self.read(text, m, 5)[1], {5: [None], 6: [None]})
+
     def test_unknown_total_keeps_an_open_break(self):
         for progress in ("10/0", "ElapsedTime=10,Duration=0", "ElapsedTime=10"):
             text = "#EXT-X-CUE-OUT\na\n#EXT-X-CUE-OUT-CONT:%s\nb\n#EXT-X-CUE-OUT-CONT\nc\n#EXT-X-CUE-IN\nd"

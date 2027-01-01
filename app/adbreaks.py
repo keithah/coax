@@ -99,11 +99,14 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             out, _, length, ident, kind = cue
             # Splice inserts and segmentation descriptors have separate ID spaces.
             if not out:
+                skip_return = False
                 returns.add((kind, ident))
             elif length is None or 0 < length <= admarks.LONGEST:
                 return True
-            elif ident is not None:
-                non_ads.add((kind, ident))
+            else:
+                skip_return = True
+                if ident is not None:
+                    non_ads.add((kind, ident))
     if programs is not None:
         # The OUT can scroll away before the IN appears. Remember only recent
         # program IDs for this playlist, even when it has no segment dates.
