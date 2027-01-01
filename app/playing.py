@@ -249,7 +249,7 @@ class Plays:
             pending = self._pending_removals
             retry = self.history_path + ".pending"
             log = logging.getLogger("coax.playing")
-            readable = True
+            writable = True
             try:
                 if os.path.exists(retry):
                     with open(retry) as handle:
@@ -257,27 +257,36 @@ class Plays:
                     if not isinstance(saved, list) or not all(isinstance(v, str) for v in saved):
                         raise ValueError("invalid device removal list")
                     pending.update(saved)
-            except (OSError, ValueError) as exc:
-                readable = False
+            except ValueError as exc:
+                log.warning("Invalid pending device removals: %s", exc)
+                try:
+                    # Keep the latest damaged list for recovery, even if pruning succeeds.
+                    os.replace(retry, retry + ".damaged-latest")
+                except OSError as error:
+                    writable = False
+                    log.warning("Cannot quarantine pending device removals: %s", error)
+            except OSError as exc:
+                writable = False
                 log.warning("Cannot read pending device removals: %s", exc)
             try:
                 if os.path.exists(self.history_path):
-                    with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
+                    # A device removal must not wait for SQLite's writer lock. Leave
+                    # busy removals for the next pass and age out history only in daily cleanup.
+                    with closing(sqlite3.connect(self.history_path, timeout=0 if removed else 0.2)) as db, db:
                         db.execute("BEGIN IMMEDIATE")
-                        self._setup(db)
-                        db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
+                        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                            self._setup(db)
+                        if not removed:
+                            db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
                         db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in pending))
-                if readable and os.path.exists(retry):
+                if writable and os.path.exists(retry):
                     os.remove(retry)
                 pending.clear()
             except (OSError, sqlite3.Error) as exc:
                 log.warning("Cannot prune device-history.db: %s", exc)
-                if pending:
+                if pending and writable:
                     from app.config import atomic_write
                     try:
-                        if not readable:
-                            # Keep damaged data for recovery without blocking later removal attempts.
-                            os.replace(retry, retry + ".damaged-" + os.urandom(6).hex())
                         atomic_write(retry, json.dumps(sorted(pending)).encode())
                     except OSError as error:
                         log.warning("Cannot save pending device removals: %s", error)
@@ -294,6 +303,11 @@ class Plays:
                     (device["id"], now - days * 86400, now - PLAY_FOR))]
         except sqlite3.Error as exc:
             raise HistoryUnavailable from exc
+
+    def missing_program(self, user, device, ip, play):
+        with self._lock:
+            row = self._plays.get((user, device["id"] if device else ip, play))
+            return not row or row["program"] is None
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""

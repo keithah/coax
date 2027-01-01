@@ -148,6 +148,15 @@ class ReportTests(RelayCase):
         device = self.app.devices.lookup(self.token)
         self.assertEqual(self.app.playing.history(device, time.time(), 1)[0]["title"], "The Verdict")
 
+    def test_end_only_report_uses_title_only_when_the_play_fits(self):
+        now = int(time.time())
+        self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
+        for seconds in (60, 1200):
+            self.assertEqual(self.send(report("e", play="playtime-" + str(seconds), elapsed=seconds))[0], 204)
+        device = self.app.devices.lookup(self.token)
+        rows = self.app.playing.history(device, time.time(), 1)
+        self.assertEqual({r["watched_s"]: r["title"] for r in rows}, {60: "The Game", 1200: None})
+
     def test_the_program_is_read_once(self):
         now = int(time.time())
         self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
@@ -206,6 +215,8 @@ class HistoryTests(unittest.TestCase):
                 handle.write("broken")
             with self.assertLogs("coax.playing", "WARNING"):
                 plays.prune()
+            self.assertFalse(os.path.exists(plays.history_path + ".pending"))
+            self.assertTrue(os.path.exists(plays.history_path + ".pending.damaged-latest"))
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
             ident, _ = devices.create("Sam", "TV", "tv", "viewer")
@@ -213,10 +224,12 @@ class HistoryTests(unittest.TestCase):
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
                 db.execute("UPDATE plays SET device=? WHERE device='gone'", (ident,))
+            with open(plays.history_path + ".pending", "w") as handle:
+                handle.write("broken again")
             with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("busy")), \
                     self.assertLogs("coax.playing", "WARNING"):
                 devices.revoke(ident)
-            self.assertTrue(any(".pending.damaged-" in name for name in os.listdir(folder)))
+            self.assertEqual(sum(".pending.damaged-" in name for name in os.listdir(folder)), 1)
             self.assertTrue(os.path.exists(plays.history_path + ".pending"))
             playing.Plays(plays.history_path).prune()
             self.assertFalse(os.path.exists(plays.history_path + ".pending"))

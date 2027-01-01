@@ -3270,6 +3270,12 @@ class Handler(BaseHTTPRequestHandler):
         report["home_user"] = self._home_user()
         if not self.device:
             report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
+        # An end may be the first report. Use the guide only when one program covers the play.
+        if (ended and self.device and report["kind"] == "channel" and found and report.get("elapsed", 0) >= 10
+                and self.app.playing.missing_program(*me, report["play"])):
+            program = self._program_now(int(what))
+            if program and program["start"] <= time.time() - report["elapsed"]:
+                recording_title = program["title"]
         # Commit final totals before acknowledging an end so history is immediately available.
         # A live player need not wait for a disk write on each heartbeat.
         deferred = []
@@ -3282,10 +3288,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_no_content()
         finally:
+            if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
+                self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
             for save in deferred:
                 save()
-        if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
-            self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
 
     def _program_now(self, uid):
         """{"title", "start", "end"} of what the guide has on a channel now, else None."""
@@ -3299,7 +3305,7 @@ class Handler(BaseHTTPRequestHandler):
                 row = next((r for r in rows if r["start"] <= now < r["end"]), None)
                 if row:
                     return {key: row[key] for key in ("title", "start", "end")}
-        except Exception:  # noqa: BLE001 - the answer is sent already; Status only lacks the program
+        except Exception:  # noqa: BLE001 - a guide failure must not block a playback report
             log.warning("the program on channel %s was not read", uid, exc_info=True)
         return None
 
