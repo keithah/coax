@@ -68,7 +68,14 @@ def _playlist_cues(lines):
         if tag == "#EXT-X-CUE-IN" and skip_return:
             skip_return = False
             continue
-        if tag in ("#EXT-X-CUE-IN", "#EXT-X-CUE-OUT-CONT"):
+        if tag == "#EXT-X-CUE-OUT-CONT":
+            whole = re.search(r"(?i)(?:^\s*[\d.]+/|\bduration=)([\d.]+)", value)
+            length = admarks._number(whole[1]) if whole else None
+            if length is None or 0 < length <= admarks.LONGEST:
+                return True
+            skip_return = True
+            continue
+        if tag == "#EXT-X-CUE-IN":
             return True
         if tag == "#EXT-X-DATERANGE":
             attrs = dict(re.findall(r'([A-Z0-9-]+)=("[^"]*"|[^,]*)', value))
@@ -82,7 +89,8 @@ def _playlist_cues(lines):
             if "SCTE35-IN" in attrs:
                 returns.add(ident)
         elif (cue := admarks.binary_cue(tag, value)) and cue[4] != "cancel":
-            return True
+            if not cue[0] or cue[2] is None or 0 < cue[2] <= admarks.LONGEST:
+                return True
     return bool(returns - non_ads)
 
 

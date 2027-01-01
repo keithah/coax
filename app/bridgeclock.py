@@ -135,7 +135,7 @@ class Pictures:
         # rates on already matched players adds their different resume costs.
         if self.can_adjust and self.joiner in delays and now + 3 < self.join_until and spread < 0.18:
             peers = [d for v, d in delays.items() if v != self.joiner]
-            if max(peers) - min(peers) <= 0.025:
+            if max(peers) - min(peers) <= 0.030:
                 delta = delays[self.joiner] - statistics.median(peers)
                 stamp, position, _ = self.samples[self.joiner]
                 origin = position - stamp + delta

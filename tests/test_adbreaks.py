@@ -699,7 +699,15 @@ class AdsTests(RelayCase):
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
             self.assertTrue(stream.joining())
+            for tick in (10.75, 11):
+                now.return_value = tick
+                for player, delay in ((peer, 0), (join, 0.075)):
+                    ages = {i: tick - (9 + delay + i / 10) for i in range(6)}
+                    stream.bridge_time(viewer=player, pictures=True, frames=(tick - 7, ages), catch_up=True)
+            self.assertFalse(stream.advancing(peer))
+            self.assertTrue(stream.advancing(join))
             now.return_value = 20
+            self.assertFalse(stream.advancing(join))
             self.assertFalse(stream.joining())
 
     def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):
@@ -814,6 +822,11 @@ class AdsTests(RelayCase):
         for value in ("0", "0.0", 'DURATION="00:00:00"'):
             self.assertFalse(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:" + value]))
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT"]))
+        for value in ("2500/3600", "ElapsedTime=2500,Duration=3600"):
+            self.assertFalse(adbreaks._playlist_cues(["#EXT-X-CUE-OUT-CONT:" + value, "#EXT-X-CUE-IN"]))
+        self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT-CONT:12/30"]))
+        with mock.patch.object(adbreaks.admarks, "binary_cue", return_value=(True, 1, 3600, None, "out")):
+            self.assertFalse(adbreaks._playlist_cues(["#EXT-X-SCTE35:test"]))
 
     def test_empty_and_program_cues_with_returns_keep_the_normal_join(self):
         self.media = playlist(12, {1: "#EXT-X-CUE-OUT:0", 2: "#EXT-X-CUE-IN",

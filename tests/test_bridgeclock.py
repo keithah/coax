@@ -21,11 +21,11 @@ class PictureTests(unittest.TestCase):
             clock.join_until = 20
             clock.can_adjust = True
             for now in (10, 10.25):
-                for name, offset in (("tv", 0), ("phone", 0.010), ("mac", delay)):
+                for name, offset in (("tv", 0), ("phone", 0.028), ("mac", delay)):
                     self.report(name, 90 + now, offset, now)
             self.assertEqual(set(clock.targets), {"mac"})
             self.assertEqual(clock.advancing, "mac" if delay > 0 else None)
-            self.assertAlmostEqual(clock.target("mac", None, 10.5, 102, 1000, 12), 100.495 + delay)
+            self.assertAlmostEqual(clock.target("mac", None, 10.5, 102, 1000, 12), 100.486 + delay)
             clock.remove(clock.joiner)
             self.assertIsNone(clock.advancing)
             self.assertFalse(clock.targets)
