@@ -311,6 +311,7 @@ _COUNTRY = _aliases(("US", "USA", "UNITED STATES"), ("CA", "CAN", "CANADA"),
                     ("AU", "AUS", "AUSTRALIA"))
 _CONFLICTS = ("Different language", "Different time shift", "Different region", "Different country")
 _AMBIGUOUS = "Multiple feed variants"
+MAIN_MISSING = "Main stream unavailable"
 
 
 def _members(value, aliases):
@@ -436,7 +437,7 @@ def review_candidate(entry, pid, sid, picked):
 
 
 def needs_review(why):
-    return why in _CONFLICTS or why == _AMBIGUOUS
+    return why in _CONFLICTS or why in (_AMBIGUOUS, MAIN_MISSING)
 
 
 def _verified(why):

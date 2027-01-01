@@ -290,7 +290,7 @@ class CatalogCache:
         stamp = self.stamp(provider_id)
         with self._lock:
             entry = self._entries.get(provider_id)
-            if entry and (entry["stamp"] == stamp if stamp is not None else time.time() - entry["at"] < 5):
+            if entry and entry["stamp"] == stamp and (stamp is not None or time.time() - entry["at"] < 5):
                 return entry
             # Share one build per file version. Neither parsing nor waiting holds the cache lock.
             loading = self._loading.get(provider_id)
@@ -534,16 +534,20 @@ class App:
             draft = self.suggestions
         pending = copy.deepcopy(draft.get("pending") or {})
         entries = {}
+        stamps = {}
 
         def entry(pid):
             if pid not in entries:
+                stamp = self.catalogs.stamp(pid)
                 entries[pid] = self.catalogs.get(pid) or {}
+                stamps[pid] = entries[pid].get("stamp", stamp)
             return entries[pid]
 
         def lookup(pid, sid):
             return entry(pid).get("by_id", {}).get(sid)
 
         stale = changed = False
+        missing_main = None
         index = None
         for cid, item in pending.items():
             channel = channels.get(cid)
@@ -564,13 +568,32 @@ class App:
                     continue
                 st = backups.review_candidate(entry(pid), pid, sid,
                                               lambda peers: _picked_streams(providers[pid], peers, allowed))
-                primary = index.primary(channel) if st else None
+                selected = (cid, pid, sid) in requested
+                if not st:
+                    if selected:
+                        label = f"Channel {cid}, backup {pid}/{sid}"
+                        if not entry(pid):
+                            raise ApiError(503, f"{label} cannot be checked. Refresh the {pid} catalog "
+                                                "and retry, or uncheck this backup.")
+                        raise ApiError(422, f"{label} is missing from the catalog. Uncheck this backup "
+                                            "or refresh the provider and retry.")
+                    continue
+                primary = index.primary(channel)
                 if not primary:
                     # Neither a missing candidate nor a missing main feed can
                     # safely clear a conflict. Leave unrelated choices alone.
-                    if (cid, pid, sid) in requested:
-                        stale = True
+                    if changes and not selected:
+                        continue
+                    if not b.get("main_missing"):
+                        if not backups.needs_review(b.get("reason")):
+                            b["reason"] = backups.MAIN_MISSING
+                        b.update(main_missing=True, checked=False, sure=False, score=0)
+                        changed = True
+                    if selected and (not b.get("checked") or rev is None):
+                        missing_main = (cid, pid, sid)
                     continue
+                if b.pop("main_missing", False):
+                    changed = True
                 # Recompute a previous conflict from current evidence. The held copy no
                 # longer has the original match score or reason. Never auto-check it.
                 why = str(b.get("reason") or "")
@@ -605,7 +628,6 @@ class App:
                 if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
                     stale = True
 
-        stamps = {pid: row["stamp"] for pid, row in entries.items() if row}
         if changed:
             def publish(current):
                 if self.suggestions is not draft or any(self.catalogs.stamp(pid) != stamp for pid, stamp in stamps.items()):
@@ -613,6 +635,10 @@ class App:
                 current.update(pending)
                 return True
             self.edit_held(publish)
+        if missing_main:
+            cid, pid, sid = missing_main
+            raise ApiError(409, f"Channel {cid} has no available main stream. Review and check backup "
+                                f"{pid}/{sid} before saving.")
         if changes and (stale or changed or rev is not None and rev != draft.get("rev", 0)):
             raise ApiError(409, "Backup suggestions changed. Review the latest choices before saving.")
         return draft, cfg, stamps

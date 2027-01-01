@@ -1346,20 +1346,63 @@ class OneScreenSetup(ApiTestCase):
         payload["rev"] = self.request("PUT", "/api/suggestions", latest)[1]["rev"]
         self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
 
-    def test_broken_catalog_blocks_only_backups_that_need_it(self):
+    def check_unavailable_backup(self, contents, status, message):
         ref = {"provider": "p1", "stream_id": "3"}
         held = {"1": {"backups": [dict(ref, checked=True)]}}
         rev = self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})[1]["rev"]
         path = self.stubs["app.providers.catalog"].cache_path("p1")
         with open(path, "w") as handle:
-            handle.write("{")
+            handle.write(contents)
         self.app.catalogs.invalidate("p1")
         payload = {"rev": rev, "channels": [{"id": 1, "add_streams": [ref]}]}
-        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 409)
+        code, result, _ = self.request("POST", "/api/channels/apply", payload)
+        self.assertEqual(code, status)
+        self.assertIn("p1/3", result["error"])
+        self.assertIn(message, result["error"])
+        self.assertIn("uncheck", result["error"].lower())
         self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
         payload["channels"] = [{"id": 2, "guide": {"mode": "none"}}]
         self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
         self.assertEqual(self.request("GET", "/api/suggestions")[1]["pending"], held)
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        payload["channels"] = [{"id": 1, "add_streams": [ref]}]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+        self.assertIn(ref, self.store.get()["channels"][0]["streams"])
+
+    def test_broken_catalog_blocks_only_backups_that_need_it(self):
+        self.check_unavailable_backup("{", 503, "Refresh")
+
+    def test_missing_backup_can_be_unchecked_or_restored(self):
+        cat = dict(CATALOG, streams=CATALOG["streams"][:2])
+        self.check_unavailable_backup(json.dumps(cat), 422, "missing")
+
+    def check_missing_main(self, reason):
+        ref = {"provider": "p1", "stream_id": "3"}
+        held = {"1": {"backups": [dict(ref, checked=True, reason=reason)]}}
+        self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
+        payload = {"rev": 1, "channels": [{"id": 1, "add_streams": [ref]}]}
+        status, result, _ = self.request("POST", "/api/channels/apply", payload)
+        self.assertEqual(status, 409)
+        self.assertIn("main stream", result["error"])
+        latest = self.request("GET", "/api/suggestions")[1]
+        item = latest["pending"]["1"]["backups"][0]
+        self.assertEqual(item["reason"], reason or "Main stream unavailable")
+        self.assertFalse(item["checked"])
+        payload["rev"] = latest["rev"]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 409)
+        item["checked"] = True
+        payload["rev"] = self.request("PUT", "/api/suggestions", latest)[1]["rev"]
+        self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
+        self.assertIn(ref, self.store.get()["channels"][0]["streams"])
+
+    def test_missing_main_preserves_conflict_until_explicit_approval(self):
+        self.stubs["app.providers.catalog"].next_catalog = dict(CATALOG, streams=CATALOG["streams"][1:])
+        self.request("POST", "/api/providers/p1/refresh?wait=1")
+        self.check_missing_main("Different language")
+
+    def test_disabled_main_allows_explicit_backup_approval(self):
+        self.store.update(lambda cfg: cfg["channels"][0]["streams"][0].update(disabled=True))
+        self.check_missing_main("")
 
     def test_config_write_between_review_and_commit_rejects_save_then_allows_retry(self):
         ref = {"provider": "p1", "stream_id": "3"}
