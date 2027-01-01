@@ -51,6 +51,21 @@ class PictureTests(unittest.TestCase):
         self.clock.target("first", None, 12, 3, 1000, 12)
         self.assertIsNone(self.clock.playing(["first"], 12, 3, 1000, 12))
 
+    def test_stable_transit_difference_does_not_split_aligned_players(self):
+        for sent in (10, 11, 12):
+            # A 35 ms difference exceeds the correction threshold. Each sender
+            # projects to arrival using half its own recent minimum round trip.
+            for name, trips in (("tv", [12, 6]), ("phone", [78, 76])):
+                transit = min(trips) // 2
+                position = 90 + sent + transit / 1000
+                frames = [f"{i}.{500 + i * 40 + transit}" for i in range(6)]
+                sample = bridgeclock.report(",".join([str(position)] + frames))
+                arrival = sent + transit / 1000
+                self.clock.target(name, sample, arrival, 92 + arrival, 1000, 12)
+            self.assertIsNone(self.clock.pending)
+            self.assertFalse(self.clock.targets)
+            self.assertAlmostEqual(self.clock.playing(["phone"], sent + 1, 93 + sent, 1000, 12), 91 + sent)
+
     def test_one_delayed_request_cannot_trigger_a_large_slowdown(self):
         sample = (100, dict.fromkeys(range(6), 0.5))
         self.clock.target("first", sample, 10, 102, 1000, 12)

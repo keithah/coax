@@ -5,7 +5,7 @@ import statistics
 
 
 def report(header):
-    """Current transport position and ages in ms. No picture bytes or device clocks."""
+    """Transport position and frame ages (ms) projected to receipt by the sender. No picture bytes or device clocks."""
     if header == "wait":
         return None
     if len(header) > 1500:
