@@ -171,6 +171,16 @@ class ReportTests(RelayCase):
 
 
 class ReadTests(unittest.TestCase):
+    def test_only_active_clear_channel_reports_accept_a_fallback(self):
+        for kind in ("channel", "recording"):
+            for stream in playing.STREAMS:
+                for sta in playing.STATES:
+                    with self.subTest(kind=kind, stream=stream, sta=sta):
+                        body = report(sta, kind=kind, stream=stream, fairplay_fallback=["direct timeout"])
+                        eligible = kind == "channel" and stream in ("ts", "hls") and sta in ("s", "p", "r")
+                        self.assertEqual(playing.fairplay_fallback(body, playing.read(body, str)),
+                                         "direct timeout" if eligible else "")
+
     def test_a_wrong_figure_costs_only_itself(self):
         read = playing.read(report(elapsed=float("nan"), cmcd={"br": 10 ** 400, "tb": -1, "bl": float("inf"), "mtp": True, "ltc": 5}), str)
         self.assertEqual((read["quality"], "elapsed" in read), ({"ltc": 5}, False))
