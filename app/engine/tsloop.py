@@ -727,6 +727,7 @@ prim = None
 sl = threading.Lock()
 resumed = False
 rg = 0.0
+switch_depth = None
 oprim = None
 
 def newer(o, x):
@@ -769,6 +770,9 @@ try:
         rstk = bool(j.get("stk")) and RST
         vlj = mono() if xb > JB else 0.0
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        if os.environ.get("COAX_NEWSTREAM"):
+            # TS state reports only queued video, excluding the player's lead.
+            switch_depth = max(j.get("res", 0.0), 0.0)
         resumed = True
         resumed_ads = j.get("ads")
         rg = min(max(j.get("gage", 0.0), 0.0), FAILT)
@@ -1473,8 +1477,14 @@ def budget():
     qs = Qs[0]
     return max(qs + min(max(wlead, 0.0), SIL - (now - wput if qs <= 0 else 0)) - 1.0, 3.0)
 
+def splice_key(keys, packets, target, forward):
+    if forward:
+        return next((i for i in keys if dif(pests(packets[i])[1], target) >= 0), keys[-1])
+    return next((i for i in reversed(keys) if dif(pests(packets[i])[1], target) <= 0), keys[0])
+
 def conn(r):
     global last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
+    manual = switch_depth if pend and cur == src and resumed and gap is None else None
     rem = b""
     pv = True
     rest = []
@@ -1735,7 +1745,7 @@ def conn(r):
                 if -dif(hw, ref) > budget():
                     nowait = True
                     log("reconnected %.1fs behind what was sent and the provider burst only reaches %.1fs of it; replaying instead of stalling" % (-dif(ts, ref), dif(hw, ts)))
-            if pend and gap is not None and (qend is not None):
+            if pend and (gap is not None or manual is not None) and qend is not None:
                 for p in pk if hw is not None else pre:
                     x = pests(p) if (p[1] & 31) << 8 | p[2] == prim else None
                     if x and (hw is None or dif(x[1], hw) > 0):
@@ -1767,10 +1777,14 @@ def conn(r):
                 tt = None
                 if nowait and hw is not None:
                     tt = hw - max(min(RES - Qs[0] - max(wlead, 0.0), 10.0), 3.0)
+                elif pend and manual is not None and hw is not None:
+                    # Use the replacement burst's own clock. Round forward to a
+                    # keyframe so a partially played GOP does not play again.
+                    tt = hw - manual
                 elif pend and gap is not None and (hw is not None):
                     tt = hw - gap - (mono() - got) - 0.5
                 if tt is not None and len(ks) > 1:
-                    ki = next((i for i in reversed(ks) if dif(pests(pre[i])[1], tt) <= 0), ks[0]) if pend else next((i for i in ks if dif(pests(pre[i])[1], tt) >= 0), ks[-1])
+                    ki = splice_key(ks, pre, tt, forward=not pend or manual is not None)
                     pp = {(p[1] & 31) << 8 | p[2] for p in pre if pests(p)}
                     pre = [p for p in pre[:ki] if (p[1] & 31) << 8 | p[2] not in pp] + pre[ki:]
                     ki = next((i for i, p in enumerate(pre) if (p[1] & 31) << 8 | p[2] == prim and pests(p)))

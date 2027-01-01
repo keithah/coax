@@ -1206,6 +1206,7 @@ rpart = None
 dep = 0.0
 wlead = 0.0
 xgap = None
+switch_depth = None
 sl = threading.Lock()
 
 def newer(o, x):
@@ -1264,6 +1265,9 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        if os.environ.get("COAX_NEWSTREAM") and oend is not None:
+            # Only the unsent queue can be replaced. The player already has its lead.
+            switch_depth = max(0.0, j.get("res", 0.0) - max(j.get("lead", 0.0), 0.0))
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
             resumed_ads[0] = src
@@ -1642,6 +1646,17 @@ Qs = [0.0]
 ql = threading.Lock()
 moff = off
 qend = oend
+
+def switch_window(segs, depth, target):
+    # Count whole segments backwards from this provider's edge. Its timestamps
+    # and sequence numbers are unrelated to the old provider's. Always take
+    # at least the newest segment so a drained queue can start immediately.
+    start = len(segs) - 1
+    depth -= segs[start]["d"] or target
+    while start and (segs[start - 1]["d"] or target) <= depth:
+        start -= 1
+        depth -= segs[start]["d"] or target
+    return segs[start:]
 
 def join(segs):
     global dep
@@ -2322,7 +2337,10 @@ while not gone():
         dead = 0
         w = min(max(tgt / 2, 1), 5)
         if last is None:
-            new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
+            if switch_depth is not None and pend and cur == src and gap is None:
+                new = switch_window(segs, switch_depth, tgt)
+            else:
+                new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
             lag = None
         elif segs[-1]["n"] < last:
             if not {q["p"].rsplit("/", 1)[-1] for q in segs} & {x.rsplit("/", 1)[-1] for x in seen} or last - segs[-1]["n"] > 50 or (lag is not None and mono() - lag > 4 * tgt):
