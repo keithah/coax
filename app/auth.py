@@ -926,7 +926,7 @@ class Devices:
 
     def lookup(self, token):
         """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
-        or None."""
+        or None. Only remote viewer grants include viewer_only=True."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
@@ -938,9 +938,12 @@ class Devices:
                     _save(self.path, self.items)
                 except OSError as exc:
                     log.warning("cannot save when a device was last used: %s", type(exc).__name__)
-            return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
-                        linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
-                        profile=item.get("profile"), viewer_only=item.get("viewer_only", False))
+            device = {k: item[k] for k in ("id", "user", "name", "kind", "cap")}
+            device.update(linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"),
+                          top=item.get("top"), profile=item.get("profile"))
+            if item.get("viewer_only"):
+                device["viewer_only"] = True
+            return device
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
