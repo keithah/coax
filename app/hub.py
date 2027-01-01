@@ -475,7 +475,25 @@ class Recovery:
         self.seconds += end - start
         self.totals["covered_seconds"] = round(self.seconds, 1)
 
+    def _minimum(self, value):
+        low = self.totals["minimum_reserve_seconds"]
+        if low is None or value < low:
+            self.totals["minimum_reserve_seconds"] = value
+
     def input_event(self, proc, key, line):
+        if line.startswith("@reserve "):
+            sample = re.fullmatch(r"@reserve (\d{1,10}) (\d{1,12}\.\d{6}) (\d{1,8}\.\d{3})", line)
+            if not sample:
+                return
+            revision, measured, value = int(sample[1]), float(sample[2]), float(sample[3])
+            with self.lock:
+                # A beat can carry the preceding second's low. Only use it
+                # within the current stretch of confirmed program output.
+                if (self.current(proc, key) and self.clock == (proc, key, revision)
+                        and self.playing == (proc, key) and self.since is not None
+                        and self.since <= measured <= self.last + share.FRESH):
+                    self._minimum(value)
+            return
         boundary = re.fullmatch(r"@(handoff|output) (\d{1,10})", line)
         if boundary:
             with self.lock:
@@ -524,9 +542,7 @@ class Recovery:
                     or end <= start or queued <= 0 or self.empty
                     or (self.depleted_at is not None and self.depleted_at >= start)):
                 return
-            low = self.totals["minimum_reserve_seconds"]
-            if low is None or queued < low:
-                self.totals["minimum_reserve_seconds"] = queued
+            self._minimum(queued)
             # Require a video sample on both sides. A delayed stderr reader
             # may already have the second sample available.
             if self.last >= end and self.last - self.since >= RETURN_SECONDS:
@@ -561,9 +577,7 @@ class Recovery:
                 self.pending = None
             elif value and (match[2] in ("refilled to ", "back to ") or "status:" in line):
                 self.empty = False
-            low = self.totals["minimum_reserve_seconds"]
-            if low is None or value < low:
-                self.totals["minimum_reserve_seconds"] = value
+            self._minimum(value)
 
 
 class Session:

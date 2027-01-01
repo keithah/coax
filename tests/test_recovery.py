@@ -129,6 +129,42 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
         self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 0)
 
+    def test_healthy_stream_reports_all_six_measures_before_first_status(self):
+        for engine in ("hlsloop", "tsloop"):
+            with self.subTest(engine=engine):
+                self.s = self.session()
+                self.s.proc = self.s.video_proc = SimpleNamespace()
+                self.pump(engine, ["@input 0 1 1.000000 1.000000 0.000", "@primed",
+                                   "@reserve 0 1.000000 0.000"])
+                for t in range(2, 8):
+                    self.keep(t)
+                self.pump(engine, ["@reserve 0 1.500000 0.000", "@reserve 0 5.200000 7.500",
+                                   "@reserve 0 6.500000 5.125", "@reserve 0 7.100000 9.000",
+                                   "@reserve 0 8.000000 nan", "@reserve 0 80.000000 0.000"])
+                expected = dict(covered_stalls=0, covered_seconds=0.0, reserve_exhaustions=0,
+                                recoveries=0, failovers=0, minimum_reserve_seconds=5.125)
+                self.assertEqual(self.s.recovery.snapshot(), expected)
+                self.h._history(self.s, "live")
+                self.assertEqual(self.h.recovery_history(7)[0]["recovery"], expected)
+
+    def test_reserve_sample_cannot_cross_a_handoff_or_restart(self):
+        self.s.proc = self.s.video_proc = SimpleNamespace()
+        old = self.s.proc
+        self.pump("tsloop", ["@input 0 1 1.000000 1.000000 0.000"])
+        self.keep(1)
+        self.pump("tsloop", ["@handoff 1", "@input 1 1 2.000000 2.000000 0.000",
+                             "@reserve 1 2.000000 0.000", "@output 1"])
+        self.keep(3)
+        self.pump("tsloop", ["@reserve 0 3.000000 0.000", "@reserve 1 3.000000 4.125"])
+        self.s.proc = self.s.video_proc = SimpleNamespace()
+        self.s.recovery.input_event(old, self.s.cur_key, "@reserve 1 3.000000 0.000")
+        self.assertEqual(self.s.recovery.snapshot()["minimum_reserve_seconds"], 4.125)
+        self.pump("tsloop", ["@input 0 1 4.000000 4.000000 0.000"])
+        self.keep(4)
+        self.pump("tsloop", ["@reserve 0 4.000000 0.000"])
+        self.assertEqual(self.s.recovery.snapshot()["minimum_reserve_seconds"], 0)
+        self.assertEqual(self.s.recovery.snapshot()["reserve_exhaustions"], 0)
+
     def test_engine_records_through_stderr(self):
         for engine in ("hlsloop", "tsloop"):
             with self.subTest(engine=engine):
