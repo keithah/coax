@@ -1363,8 +1363,7 @@ def beat():
         INPUT.report_reserve()
         save()
         time.sleep(1)
-bt = threading.Thread(target=beat, daemon=True)
-bt.start()
+
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 def same_line(a, b):
@@ -2305,6 +2304,8 @@ if os.environ.get("COAX_OUT_END"):
     tout = oend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
+# The first heartbeat writes state. Restore the output clock and initialize the queue first.
+threading.Thread(target=beat, daemon=True).start()
 remux()
 threading.Thread(target=pump, daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()

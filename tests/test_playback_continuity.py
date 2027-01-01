@@ -391,9 +391,7 @@ class Tuner(unittest.TestCase):
         self.wait("backup", lambda: self.session.cur_key == ("p2", "b"))
         n = self.client.pictures
         self.wait("stable", lambda: self.client.pictures >= n + 400)
-        self.client.close()
-        inspect_capture(self.work)
-        shutil.rmtree(self.work)
+        self.finish()
 
     def test_switch_ts(self):
         self.takeover("ts", "off")

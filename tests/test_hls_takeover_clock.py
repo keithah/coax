@@ -28,7 +28,7 @@ class TakeoverClock(unittest.TestCase):
         video = round((takeover_time(30, "aac") + 2.8) * 90000)
         first = video - 1920
         self.assertGreaterEqual(first, last + 1920)
-        self.assertEqual(video - first, 1920)
+        self.assertLess(first, last + 2 * 1920)  # no full AAC frame missing at the splice
 
     def test_frame_padding_and_priming_survive_mux_rounding(self):
         for codec, frame, delay in (("aac", 1024, 1024), ("ac3", 1536, 256)):

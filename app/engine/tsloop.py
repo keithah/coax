@@ -858,7 +858,7 @@ def beat():
         if n % 600 == 0:
             threading.Thread(target=status, args=(dict(h0),), daemon=True).start()
             h0 = dict(hc)
-threading.Thread(target=beat, daemon=True).start()
+
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 # Never AV1 where Transcode in Settings is off (COAX_NO_AV1), not even in an engine that transcodes for another reason.
@@ -1494,6 +1494,8 @@ if os.environ.get("COAX_OUT_END"):
     tout = qend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
+# The first heartbeat writes state. Restore the output clock and initialize the queue first.
+threading.Thread(target=beat, daemon=True).start()
 remux()
 threading.Thread(target=pump, daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
