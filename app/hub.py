@@ -399,7 +399,7 @@ class Recovery:
         self.totals = dict.fromkeys(self.fields)
         self.sampled_reserve = False
         self.confirmed = session.cur_key
-        self.producer = self.playing = None
+        self.producer = self.playing = self.first_video = None
         self.last = self.since = self.gap = None
         self.empty = self.interrupted = False
 
@@ -444,6 +444,8 @@ class Recovery:
             if self.since is None or self.last is None or now - self.last > share.FRESH:
                 self.since = now
                 self.pending = None
+            if self.playing is None:
+                self.first_video = now
             self.playing = (proc, key)
             self.last, self.gap = now, None
             if self.totals["recoveries"] is None:
@@ -488,11 +490,11 @@ class Recovery:
                 return
             revision, measured, value = int(sample[1]), float(sample[2]), float(sample[3])
             with self.lock:
-                # A beat can carry the preceding second's low. Only use it
-                # within the current stretch of confirmed program output.
+                # A beat may carry the preceding second's low. Exclude startup,
+                # but keep measuring while the reserve drains during filler.
                 if (self.current(proc, key) and self.clock == (proc, key, revision)
-                        and self.playing == (proc, key) and self.since is not None
-                        and self.since <= measured <= self.last + share.FRESH):
+                        and self.playing == (proc, key)
+                        and self.first_video <= measured <= self.last + share.FRESH):
                     self.sampled_reserve = True
                     self._minimum(value)
             return

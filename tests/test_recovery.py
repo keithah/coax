@@ -149,6 +149,18 @@ class RecoveryTests(unittest.TestCase):
                 self.h._history(self.s, "live")
                 self.assertEqual(self.h.recovery_history(7)[0]["recovery"], expected)
 
+    def test_reserve_keeps_draining_during_filler(self):
+        self.s.proc = self.s.video_proc = SimpleNamespace()
+        self.pump("hlsloop", ["@input 0 1 1.000000 1.000000 0.000"])
+        self.keep(2)
+        self.pump("hlsloop", ["@reserve 0 2.500000 24.000"])
+        self.s.screen = object()
+        for t in range(3, 16):
+            self.keep(t)
+        self.pump("hlsloop", ["@reserve 0 15.000000 4.125", "@reserve 0 1.500000 0.000"])
+        self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 4.125)
+        self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 0)
+
     def test_reserve_sample_cannot_cross_a_handoff_or_restart(self):
         self.s.proc = self.s.video_proc = SimpleNamespace()
         old = self.s.proc
