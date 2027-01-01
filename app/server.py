@@ -40,7 +40,7 @@ from app import audit
 from app import auth as authmod
 from app import clientapi
 from app import config as configmod
-from app import drmrelay
+from app import drmrelay, rewind
 from app import invites as invitesmod
 from app import adbreaks, captionlog, playing
 from app.providers import fcsources
@@ -3403,7 +3403,7 @@ class Handler(BaseHTTPRequestHandler):
     def _remember_rewind(self, provider, entry, system, states, kept, early=False):
         seconds = kept[0] if kept else None
         if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
-            depth = drmrelay.guide_depth(seconds, early) if seconds is not None else None
+            depth = rewind.guide_depth(seconds, early) if seconds is not None else None
             try:
                 lazy("app.providers.fastchannels").mark_rewind(
                     provider, entry, depth, system, snapshot=states.get(provider["id"]))

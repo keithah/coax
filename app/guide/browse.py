@@ -82,10 +82,11 @@ class _Built(NamedTuple):
     covered: dict
     rows: list
     include_dvr_hidden: bool = False    # export rows keep channels hidden only in Channels DVR; the page's do not
+    history_ids: frozenset | None = None
 
-    def same(self, config, stamps, include_dvr_hidden=False):
+    def same(self, config, stamps, include_dvr_hidden=False, history_ids=None):
         return (self.config is config and self.stamps == stamps
-                and self.include_dvr_hidden == include_dvr_hidden)
+                and self.include_dvr_hidden == include_dvr_hidden and self.history_ids == history_ids)
 
     def fresh(self, now):
         return 0 <= now - self.at < MAX_AGE
@@ -100,9 +101,9 @@ class Browser:
         self._catalogs = catalogs
         self._now = now
         self._lock = threading.Lock()     # held for a build
-        self._built = {}                  # include_dvr_hidden -> _Built, each replaced whole, so a request
-        # never sees half of one; keyed because the Guide page (False) and livetv exports (True)
-        # alternate, and one shared slot would rebuild the rows on every alternation
+        # Replace each build whole. Boolean keys separate the Guide page from exports that include hidden
+        # DVR channels. ("history", visibility) keeps one missing-channel subset per view across lineups.
+        self._built = {}
         self._prepared = None             # the index stamps prepare() last built for
 
     def rows(self, filters, also=""):
@@ -392,7 +393,7 @@ class Browser:
         # Keep live source priority intact. Only fill missing rows from the retained schedule.
         missing = {row.channel_id for row in rows if not row.source}
         if missing and start < int(self._now()):
-            rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history=True)
+            rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history_ids=frozenset(missing))
                         if row.channel_id in missing)
         # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.
         groups = {}
@@ -461,26 +462,27 @@ class Browser:
             self._all_rows()
             self._prepared = stamps   # only once the build landed: a failed build retries next tick
 
-    def _all_rows(self, include_dvr_hidden=False, config=None, history=False):
+    def _all_rows(self, include_dvr_hidden=False, config=None, history_ids=None):
+        history = history_ids is not None
         slot = ("history", include_dvr_hidden) if history else bool(include_dvr_hidden)
         built = self._built.get(slot)
         config, stamps, _entries = self._inputs(config)
-        if built and built.same(config, stamps, include_dvr_hidden) and built.fresh(self._now()):
+        if built and built.same(config, stamps, include_dvr_hidden, history_ids) and built.fresh(self._now()):
             return built.rows
         with self._lock:
             config, stamps, entries = self._inputs(config)     # again: another request may have built them meanwhile
             built, now = self._built.get(slot), self._now()
-            same = built is not None and built.same(config, stamps, include_dvr_hidden)
+            same = built is not None and built.same(config, stamps, include_dvr_hidden, history_ids)
             if same and built.fresh(now):
                 return built.rows
             covered = _Covered(stamps, now - index.KEEP_BEFORE if history else now)
             if same and all(covered[source] == channels for source, channels in built.covered.items()):
                 rows = built.rows       # no channel ran out of programs since
             elif history:
-                rows = _build(config, entries, covered, include_dvr_hidden, coax_only=True)
+                rows = _build(config, entries, covered, include_dvr_hidden, history_ids=history_ids)
             else:
                 rows = _build(config, entries, covered, include_dvr_hidden)
-            self._built[slot] = _Built(config, stamps, now, covered, rows, include_dvr_hidden)
+            self._built[slot] = _Built(config, stamps, now, covered, rows, include_dvr_hidden, history_ids)
             return rows
 
     def _inputs(self, config=None):
@@ -1315,12 +1317,12 @@ def _quality(name, flags=()):
     return (by_name if by_name in ("4k", "fhd") else "hd") if any(flags) else "sd"
 
 
-def _build(config, entries, covered, include_dvr_hidden=False, coax_only=False):
+def _build(config, entries, covered, include_dvr_hidden=False, history_ids=None):
     dvr = _Dvr(config, _dvr_channels(config), covered["dvr"])
     dvr.fallback = _fastchannels_stations(config, entries, covered)
     allowed, logins = match.regions(config), guide.Logins(config)
-    coax = _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden)
-    if coax_only:
+    coax = _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden, history_ids)
+    if history_ids is not None:
         return coax
     rows = _dvr_rows(dvr, covered, allowed, logins) + coax
     rows.sort(key=lambda r: (output._num_key(r.number), output._name_key(r.name), r.key))
@@ -1351,12 +1353,14 @@ def _dvr_rows(dvr, covered, allowed, logins):
     return rows
 
 
-def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False):
+def _coax_rows(config, dvr, covered, allowed, logins, include_dvr_hidden=False, history_ids=None):
     off = output.off_providers(config)
     hidden_tv_only = output.hidden_tv_only_ids(config)
     providers = {str(p.get("id")): p for p in config.get("providers") or []}
     rows = []
     for ch in config.get("channels") or []:
+        if history_ids is not None and ch.get("id") not in history_ids:
+            continue
         copies = dvr.copies.get("coax-%s" % ch.get("id"), [])
         if not output.listed(config, ch, off) or configmod.lineups_off(config, ch) or (
                 not include_dvr_hidden and not copies and "coax-%s" % ch.get("id") in dvr.hidden) \

@@ -68,6 +68,8 @@ def _abs_url(root, play):
 import requests
 import urllib3
 
+from app import rewind
+from app.recordings.dash import history as dash_history
 from . import catalog, fclog, m3u
 from .net import RETRY_STATUSES, ProviderError, ResponseTooLarge, get, get_json, read_body, read_json, send
 
@@ -591,8 +593,7 @@ def rewind_mark(provider, entry):
 
 
 def _depth(value):
-    from app.guide.index import KEEP_BEFORE
-    return value if type(value) is int and 0 <= value <= KEEP_BEFORE else None
+    return value if type(value) is int and 0 <= value <= rewind.MAX_SECONDS else None
 
 
 def _stamp(value):
@@ -1182,11 +1183,10 @@ def _keep_history(fresh, prior, captured, tune=False):
 
 def _preview_history(fields, text, kind, read_at):
     """Use the manifest already read during pairing, including direct Widevine streams the relay never sees."""
-    from app import drmrelay
-    seconds = drmrelay.dash_history(text) if kind == "dash" else drmrelay.hls_history(text)
+    seconds = dash_history(text) if kind == "dash" else rewind.hls_history(text)
     if seconds is not None:
-        early = kind == "hls" and drmrelay.hls_starts_in_past(text)
-        fields["rewind_seconds"] = drmrelay.guide_depth(seconds, early)
+        early = kind == "hls" and rewind.hls_starts_in_past(text)
+        fields["rewind_seconds"] = rewind.guide_depth(seconds, early)
         fields["rewind_at"] = read_at
 
 
@@ -1277,7 +1277,7 @@ def history_retry_due(entry, now=None):
 def widevine_known(entry, now=None):
     """Whether what FC said about the Widevine stream beside this entry's FairPlay one still counts."""
     companion = entry.get("widevine", {})
-    if not isinstance(companion, dict) or history_retry_due(companion, now):
+    if not isinstance(companion, dict):
         return False
     at = entry.get("widevine_at")
     lasts = WIDEVINE_FOR if entry.get("widevine") else NO_WIDEVINE_FOR
@@ -1315,6 +1315,8 @@ def _widevine_beside(provider, path):
         return None
     if paired != _PAIRED or "widevine" not in types:
         return {}
+    # The companion preview can open a provider session. Retry optional depth with the next weekly pairing.
+    fields.pop("rewind_retry_at", None)
     fields.update(preview_url=manifest, license_type="widevine")
     if manifest_kind == "dash":
         fields["manifest_kind"] = "dash"

@@ -1348,11 +1348,12 @@ Stream ids, URLs and credentials never reach the browser.
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
   FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct play whose live playlist
-  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
+  holds 10 minutes or more (`rewind.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
   Sync reads the first HLS variant or DASH timeShiftBufferDepth (16 MiB limit, 1 MiB during a tune). A tune skips the variant when a session key
-  proves pairing. Transient variant failures allow another sync after one hour. Definite failures use the usual TTL.
+  proves pairing. Transient variant failures allow another sync after one hour on the primary stream.
+  A Widevine companion waits for its weekly preview because asking again can open a provider session. Definite failures use the usual TTL.
   Newer playback measurements, including DASH manifest updates, win for that
-  channel and key system. Unknown channels use a source estimate from plays in the past seven days. Guide refreshes keep completed listings before
+  channel and key system. Unknown channels use a source estimate from plays in the past seven days. Guide refreshes keep completed listings and already-started shows with explicit ends before
   the new feed starts for returning channels on the same source, within the 24-hour window.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the

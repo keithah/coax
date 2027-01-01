@@ -1130,7 +1130,15 @@ class ResolveTests(unittest.TestCase):
         self.assertEqual(got["widevine"]["rewind_seconds"], 720)
         self.assertEqual(got["rewind_seconds"], 0)
         self.assertTrue(fastchannels.widevine_known(got))
-        self.assertFalse(fastchannels.widevine_known(got, now=time.time()+3601))
+        self.assertNotIn("rewind_retry_at", got["widevine"])
+        self.assertFalse(fastchannels.widevine_known(got, now=got["widevine_at"] + fastchannels.WIDEVINE_FOR))
+        self.serve_both()
+        self.fake.requests.clear()
+        with patch.object(fastchannels, "time", wraps=time) as clock:
+            clock.time.return_value = time.time() + 3601
+            again = fastchannels.resolve(self.provider, "2709")
+        self.assertEqual(again["widevine_at"], got["widevine_at"])
+        self.assertEqual([r["query"] for r in self.previews()], [{"detect": "0", "fairplay": "1"}])
 
     def test_history_requires_the_same_preview_and_system_and_no_new_measurement(self):
         captured = time.time()

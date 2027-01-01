@@ -91,6 +91,30 @@ class IndexTest(unittest.TestCase):
         self.assertEqual(self.write("xmltv-a", [(n, n+100, "Different")], origin="b"), 1)
         self.assertEqual(self.write("xmltv-a", [(n+200, n+300, "Other")], now=n+200, channel="c2", origin="b"), 1)
 
+    def test_refresh_keeps_the_current_show_for_replay_but_drops_unstarted_shows(self):
+        n = self.now
+        self.write("xmltv-a", [(n-100, n+100, "Current"), (n+100, n+150, "Unstarted")], origin="a")
+        for now in (n, n+120):
+            self.write("xmltv-a", [(n+150, n+200, "Next")], now=now, origin="a")
+            with index.Reader("xmltv-a") as reader:
+                rows = reader.programs(["c1"], n-100, n+200)["c1"]
+                self.assertEqual([p.title for p in rows], ["Current", "Next"])
+
+    def test_history_reapplies_current_login_redaction(self):
+        n = self.now
+        image = "https://example.test/secretword/img.png"
+        self.write("xmltv-a", [(n-200, n-100, "Keep", "Sub", "secretword", image)], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            old = reader.programs(["c1"], n-300, n)["c1"][0]
+            self.assertEqual((old.desc, old.image), ("secretword", image))
+        logins = guide.Logins({"providers": [{"lines": [{"username": "someone", "password": "secretword"}]}]})
+        with index.Writer("xmltv-a", now=n, origin="a", logins=logins) as writer:
+            writer.program("c1", n, n+100, "New")
+            writer.commit()
+        with index.Reader("xmltv-a") as reader:
+            kept = reader.programs(["c1"], n-300, n)["c1"][0]
+            self.assertEqual((kept.title, kept.desc, kept.image), ("Keep", "", ""))
+
     def test_gap_keeps_completed_history_only_on_declared_channels(self):
         n = self.now
         self.write("dvr", [(n-100, n, "Old"), (n, n+100, "Stale")], origin="same")

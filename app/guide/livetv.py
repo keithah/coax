@@ -3,8 +3,9 @@
 generate(lineup_id, cfg, browser, now=None) writes an XMLTV file (livetv-prog-<lineup_id>.xml) with:
   - A <channel> shell for every listed (non-game) channel in the lineup.
   - <programme> elements from browser.programmes() for channels that have them.
-  - Fallback: for channels with no browser data, <programme> elements copied from today's
-    cached XMLTV file (output.xmltv_path), keeping only in-window ones and dropping fillers.
+  - Copy in-window programmes from today's cached XMLTV file (output.xmltv_path) for channels
+    without browser data, dropping fillers. When the browser has only history, fill just the
+    current and upcoming programmes.
   - Game channel <channel> and <programme> elements from xmltv.game_entries(), verbatim.
 
 Never raises to caller: a failure returns the existing prog_path if present, else None.

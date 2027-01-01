@@ -2197,6 +2197,23 @@ class AiringsTest(GuideCase):
 class ProgrammesCoreTest(GuideCase):
     """Browser.programmes(lineup_id, start, stop) — windowed core."""
 
+    def test_history_fills_only_missing_channels_and_respects_the_lineup(self):
+        self.config["channels"] = [
+            channel(i, f"News {i}", guide={"mode": "xmltv", "xmltv_id": f"ch{i}", "xmltv_provider": "p1"})
+            for i in (1, 2, 3)]
+        self.config["lineups"][0]["channels"] = [1, 2]
+        self.config["lineups"][1]["channels"] = [3]
+        key = MAIN + "/coax-1"
+        self.write("dvr", {key: [(NOW-HOUR, NOW, "Earlier DVR")]}, {key: dvr("1", "News 1", station="123")})
+        self.write("xmltv-p1", {"ch1": [(NOW-60, NOW+HOUR, "Live XMLTV")],
+                                "ch2": [(NOW-HOUR, NOW, "Earlier XMLTV")],
+                                "ch3": [(NOW-HOUR, NOW, "Other")]})
+        for lineup, expected, missing in (("main", {1: ["Live XMLTV"], 2: ["Earlier XMLTV"]}, 2),
+                                          ("other", {3: ["Other"]}, 3)):
+            got = self.browser.programmes(lineup, NOW-HOUR, NOW+HOUR)
+            self.assertEqual({k: [p.title for p in v] for k, v in got.items()}, expected)
+            self.assertEqual([r.channel_id for r in self.browser._built["history", True].rows], [missing])
+
     def test_completed_programs_reach_exports_during_a_full_channel_gap(self):
         self.config["channels"] = [
             channel(1, "News", guide={"mode": "xmltv", "xmltv_id": "ch1", "xmltv_provider": "p1"})]

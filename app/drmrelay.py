@@ -23,14 +23,13 @@ from xml.sax.saxutils import escape, quoteattr
 
 import requests
 
-from app import pvr, renditions
+from app import pvr, renditions, rewind
 from app.guide import output
 from app.recordings.dash import history as dash_history, local_name as _local, timestamp
 
 log = logging.getLogger("coax.server")
 
 DEADLINE = 20
-KEEPS = 600   # seconds of video in a live playlist from which its source is said to rewind (the short ones keep 5 minutes or less)
 PROBE_DEADLINE = 3   # for each playlist read before a play starts: an app gives up on a start after 30 s
 MAX_KEY_REQUEST = 128 << 10
 MAX_ANSWER = 1 << 20
@@ -205,24 +204,6 @@ def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
     return body
 
 
-def guide_depth(seconds, early=False):
-    """Keep only meaningful history and never advertise more than the guide holds."""
-    from app.guide.index import KEEP_BEFORE
-    return int(min(seconds, KEEP_BEFORE)) if early or seconds >= KEEPS else 0
-
-
-def hls_starts_in_past(text):
-    """A nonnegative offset is relative to the beginning. Negative offsets are relative to live."""
-    return bool(re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text))
-
-
-def hls_history(text):
-    """Seconds listed on a live media playlist. Zero for finished, None if no durations were found."""
-    if "#EXT-X-ENDLIST" in text:
-        return 0
-    return sum(float(n) for n in re.findall(r"(?m)^#EXTINF:\s*(\d+(?:\.\d+)?)", text)) or None
-
-
 def probe_hls(provider, url, kept):
     """Return (starts in the past, can relay without the start tag). Cookies and variables require direct play.
     Keep the measured duration even when the source must be played directly."""
@@ -245,9 +226,9 @@ def probe_hls(provider, url, kept):
         return False, False
     if "#EXT-X-ENDLIST" in text:
         return False, False
-    if kept is not None and (seconds := hls_history(text)) is not None:
+    if kept is not None and (seconds := rewind.hls_history(text)) is not None:
         kept.append(seconds)
-    if not hls_starts_in_past(text):
+    if not rewind.hls_starts_in_past(text):
         return False, False
     if jar or "#EXT-X-DEFINE" in text:
         log.info("a FairPlay stream that starts in the past is played at the source: it needs %s",

@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 
 from app import audit
 from app import auth
-from app import drmrelay
+from app import drmrelay, rewind
 from app import egress
 from app import hub as hubmod
 from app import renditions
@@ -652,9 +652,9 @@ class RewindTests(RelayCase):
             self.assertEqual(row.get("rewind_seconds"), first if first == second else None)
 
     def test_depth_limits(self):
-        self.assertEqual(drmrelay.guide_depth(120, early=True), 120)
-        self.assertEqual(drmrelay.guide_depth(120), 0)
-        self.assertEqual(drmrelay.guide_depth(90000), 86400)
+        self.assertEqual(rewind.guide_depth(120, early=True), 120)
+        self.assertEqual(rewind.guide_depth(120), 0)
+        self.assertEqual(rewind.guide_depth(90000), 86400)
 
     def test_unknown_dash_window_does_not_claim_zero(self):
         for body in ('<MPD type="dynamic"/>', '<MPD type="dynamic" timeShiftBufferDepth=""/>',
@@ -734,7 +734,7 @@ class KeptTests(unittest.TestCase):
         with mock.patch.object(renditions, "read", return_value=(200, text, "https://cdn.invalid/v.m3u8", None)):
             early, relay = drmrelay.probe_hls({}, "https://cdn.invalid/v.m3u8", kept)
         self.assertFalse(relay)
-        self.assertEqual(drmrelay.guide_depth(kept[0], early), 60)
+        self.assertEqual(rewind.guide_depth(kept[0], early), 60)
 
     def test_seconds_of_a_live_playlist(self):
         self.assertAlmostEqual(sum(self.kept()), 600.6)

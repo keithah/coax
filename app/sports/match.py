@@ -626,7 +626,7 @@ def _on_provider(guide, recs, game, teams, via):
         for rec in recs:
             if rec["provider"] == pid and rec.get("tvg"):
                 mine.setdefault(rec["tvg"], []).append(rec)
-        for channel, programs in (reader.programs(list(mine), at, at + 1) if mine else {}).items():
+        for channel, programs in (reader.programs(list(mine), at, at + 1, fresh_only=True) if mine else {}).items():
             said = [_names_game(p, teams) for p in programs]
             if False in said and True not in said:
                 elsewhere.update(map(via, mine.get(channel, [])))

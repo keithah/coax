@@ -25,7 +25,7 @@ import time
 import urllib.parse
 from collections import namedtuple
 
-from app import guide
+from app import guide, rewind
 
 log = logging.getLogger("coax.guide.index")
 
@@ -37,7 +37,7 @@ def _no_surrogates(text):
     one poisoned title fails the whole batched commit. Strip them from stored text."""
     return _SURROGATES.sub("", str(text))
 
-KEEP_BEFORE = 86400  # one day of listings for rewind
+KEEP_BEFORE = rewind.MAX_SECONDS  # one day of listings for rewind
 KEEP_AHEAD = 14 * 86400
 FRESH_SECONDS = 4 * 3600
 DESC_MAX = 400
@@ -310,7 +310,7 @@ class Writer:
             raise
 
     def _history(self):
-        """Keep completed airings missing from the start of a refreshed feed, only on returning channels."""
+        """Keep earlier airings on returning channels, including a current show with a known end."""
         if not self._origin:
             return
         old = open_reader(self.source)
@@ -345,6 +345,8 @@ class Writer:
         if count == 0 and not empty and _existing_programs(self.source) > 0:
             raise ValueError("no programs")
         if count:
+            # History is appended after the fresh rows. Sports matching needs the latest schedule alone.
+            db.execute("INSERT INTO meta (k, v) SELECT 'last_fresh_id', MAX(id) FROM program")
             self._history()
             count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         # With what Reader.starting looks at, so it reads only the programs it wants.
@@ -422,6 +424,7 @@ class Reader:
             rows = dict(self._db.execute("SELECT k, v FROM meta").fetchall())
             self.meta = {"read_at": int(rows["read_at"]), "programs": int(rows["programs"])}
             self.origin = rows.get("origin", "")
+            self._last_fresh_id = int(rows["last_fresh_id"]) if "last_fresh_id" in rows else None
             columns = {row[1] for row in self._db.execute("PRAGMA table_info(program)")}
             self._later = [c for c in _LATER if c in columns]
             self._fields = ", ".join([_FIELDS] + ["p." + c if c in columns else "'' AS " + c for c in _LATER])
@@ -469,22 +472,27 @@ class Reader:
         """Stream rows for the next index, preserving whether the end time was inferred."""
         try:
             rows = self._db.execute(f"SELECT {self._fields}, p.explicit_stop FROM program p"
-                                    " WHERE p.stop > ? AND p.stop <= ?", (cutoff, now))
+                                    " WHERE p.stop > ? AND (p.stop <= ? OR (p.start < ? AND p.explicit_stop = 1))",
+                                    (cutoff, now, now))
             for row in rows:
                 yield Program(*row[:-1]), bool(row[-1])
         except sqlite3.Error as e:
             self._damaged(e)
 
     @_guarded(dict)
-    def programs(self, channels, start, stop):
+    def programs(self, channels, start, stop, *, fresh_only=False):
         """Programs overlapping [start, stop) for each wanted channel, in start order."""
         if not channels:
             return {}
         self._want(channels)
         out = {}
-        for row in self._db.execute(
-                f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
-                " WHERE p.stop > ? AND p.start < ? ORDER BY p.channel, p.start, p.id", (start, stop)):
+        sql = (f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
+               " WHERE p.stop > ? AND p.start < ?")
+        params = [start, stop]
+        if fresh_only and self._last_fresh_id is not None:
+            sql += " AND p.id <= ?"
+            params.append(self._last_fresh_id)
+        for row in self._db.execute(sql + " ORDER BY p.channel, p.start, p.id", params):
             out.setdefault(row[0], []).append(Program(*row))
         return out
 
