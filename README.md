@@ -1618,6 +1618,16 @@ coming up in the next 24 hours, how many tuners are in use and how much disk spa
 - **Skip** on an upcoming recording from a series pass skips that one airing; the series pass stays, and
   **Unskip** brings the airing back. **Cancel** removes a one-time recording.
 
+Select a device name in *Now playing* to see current playback and viewing stats. The summary shows the device
+name and type when known. Coax devices also show their account, or **home-user** for the default account.
+Signed-in apps can send `X-Coax-Platform` with their bearer token to identify the platform, including iOS,
+iPadOS, tvOS, macOS, Windows and Linux. Older apps use the detected type when available.
+For Channels devices, an admin can use **Rename** to save the name in Channels DVR. History follows the
+original hostname. Devices with identical hostnames share stats. Use Settings > Outputs to rename those individually.
+For registered coax devices, **Rename** updates the device on its account. Its history follows its device ID.
+Coax saves up to a year of app-reported session times, channel names and titles in `device-history.db`.
+Stats start with new playback reports. Signing in as a new device starts a separate history.
+
 The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
 last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
 searchable and filtered by device. coax reads Channels DVR every 10 seconds to build it and keeps one year of

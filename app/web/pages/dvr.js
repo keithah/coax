@@ -1,31 +1,39 @@
-// DVR: what Channels DVR played, from coax's viewing history (app.dvrmon): totals, hours per day, top devices and
-// channels, and every session, filtered by range, device and text.
+// Channels DVR history and individual device pages. Coax app history follows a registered device ID.
+// Channels history follows the hostname, with the DVR registry supplying its display name.
 import { api } from "../api.js";
-import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt } from "../ui.js";
+import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt, openModal } from "../ui.js";
 
 let root, turn = 0, busy = false, searchTimer = null;
 const view = { days: 7, device: "", q: "", offset: 0 };
+let aliases = new Map(), liveTimer;
+const display = (device) => aliases.get(device) || device;
+const deviceLink = (device) => `<a class="ellip dvr-device-link" href="#/dvr?device=${encodeURIComponent(device)}">${esc(display(device))}</a>`;
 const LIMIT = 50;
 const RANGES = [[1, "24 h"], [7, "7 d"], [30, "30 d"], [365, "1 y"]];
 const KIND = { recording: "Recording", video: "Video", web: "Web player" };
 
 export async function mount(el) {
   root = el;
+  const params = new URLSearchParams(location.hash.split("?")[1]);
+  view.coax = params.get("coax") || "";
+  const device = view.coax || params.get("device") || "";
+  if (device || view.device) Object.assign(view, { device, offset: 0, q: "" });
   let cfg = null;
-  try { cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }
+  try { if (!view.coax) cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }
   if (root !== el || !el.isConnected) return;   // a newer mount has taken over: never render or wire a second set of handlers
   if (cfg && !(cfg.channels_dvr?.url || "").trim()) {
     root.innerHTML = `<div class="card">${emptyState({ art: "tv", title: "Channels DVR is not set up", text: "Add your Channels DVR address in Settings and coax keeps a history of what it plays here.", actions: `<a class="btn btn-primary" href="#/settings/outputs">Open Settings</a>` })}</div>`;
     return;
   }
-  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Channels DVR</div><h1>DVR</h1>
-    <p class="sub">What Channels DVR played on every device, kept for a year.</p></div>
-    <div class="page-actions"><div class="seg" role="group" aria-label="Range">${RANGES.map(([d, l]) => `<button type="button" data-days="${d}" aria-pressed="${d === view.days}">${l}</button>`).join("")}</div></div></div>
+  root.innerHTML = `<div class="page-head"><div><div class="eyebrow">${view.coax ? "Coax device" : "Channels DVR"}</div><h1 id="dvrTitle">${view.coax ? "Device" : esc(device || "DVR")}</h1>
+    <p class="sub" id="dvrSubtitle">${device ? "Viewing history for this device" : "What Channels DVR played on every device, kept for a year."}</p></div>
+    <div class="page-actions">${device ? '<a class="btn btn-sm" id="deviceBack" href="#/dvr">All devices</a><button class="btn btn-sm" id="dvrRename" disabled>Rename</button>' : ""}<div class="seg" role="group" aria-label="Range">${RANGES.map(([d, l]) => `<button type="button" data-days="${d}" aria-pressed="${d === view.days}">${l}</button>`).join("")}</div></div></div>
   <div id="dvrErr"></div>
+  <div id="dvrLive"></div>
   <div class="kpis" id="dvrKpis"></div>
   <section class="card" style="margin-bottom:18px"><div class="card-head"><h2>Hours per day</h2><span class="faint small" id="dvrRange"></span></div><div class="card-body"><div class="dvr-chart" id="dvrChart"></div></div></section>
   <div class="grid grid-2" style="margin-bottom:18px">
-    <section class="card"><div class="card-head"><h2>Top devices</h2></div><div class="card-body" id="dvrDevices"></div></section>
+    <section class="card"><div class="card-head"><h2>${device ? "Top programs" : "Top devices"}</h2></div><div class="card-body" id="dvrDevices"></div></section>
     <section class="card"><div class="card-head"><h2>Top channels</h2></div><div class="card-body" id="dvrChannels"></div></section>
   </div>
   <section class="card">
@@ -37,6 +45,16 @@ export async function mount(el) {
     <div class="table-wrap" id="dvrTable" tabindex="0" role="region" aria-label="Viewing history"></div>
     <div class="pager" id="dvrPager"></div>
   </section>`;
+  if (device) {
+    view.dvr = cfg?.channels_dvr?.url;
+    if (view.coax) {
+      $("#dvrDev", root).hidden = true;
+      const back = $("#deviceBack", root);
+      back.href = "#/status";
+      back.textContent = "Status";
+    }
+    showPlaying(el, device);
+  }
   root.addEventListener("click", (e) => {
     if (busy) return;   // a load is in flight: rapid clicks must not run past the last page
     const r = e.target.closest("[data-days]");
@@ -50,11 +68,82 @@ export async function mount(el) {
     const el2 = e.target;   // keep the debounced callback of this mount only (unmount clears it)
     searchTimer = setTimeout(() => { searchTimer = null; view.q = el2.value.trim(); view.offset = 0; load(); }, 250);
   });
-  $("#dvrDev", root).addEventListener("change", (e) => { view.device = e.target.value; view.offset = 0; load(); });
+  $("#dvrDev", root).addEventListener("change", (e) => {
+    location.hash = e.target.value ? "#/dvr?device=" + encodeURIComponent(e.target.value) : "#/dvr";
+  });
   await load();
 }
 
+async function coaxPlaying(device) {
+  const status = await api.status();
+  const plays = (status.drm_plays || []).filter((p) => p.coax_device === device)
+    .map((p) => ({ ...p, ip: p.client_ip, location: p.client_location }));
+  for (const s of status.sessions || []) {
+    for (const c of s.clients || []) {
+      if ((c.app?.coax_device || c.coax_device) !== device) continue;
+      plays.push({ ...c, ...c.app, ip: c.viewer_ip || c.ip, channel: c.app?.channel || c.channel || s.channel });
+    }
+  }
+  return { now_playing: plays.map((p) => ({
+    ...p, client: device, paused: p.state === "paused", show: p.program?.title || p.channel,
+    channel_name: p.program?.title ? p.channel : "", delivery: p.delivery || p.stream || p.system,
+    resolution: p.resolution || (p.height ? p.height + "p" : ""),
+  })) };
+}
+
+async function showPlaying(page, device) {
+  let monitor;
+  try { monitor = await (view.coax ? coaxPlaying(device) : api.dvrMonitor()); } catch { /* History still works while the DVR is offline. */ }
+  if (root !== page || !page.isConnected) return;
+  const plays = (monitor?.now_playing || []).filter((p) => p.client === device);
+  $("#dvrLive", page).innerHTML = plays.map((p) => {
+    const loc = p.location || {};
+    const details = [p.channel_name, !view.coax && p.device, !view.coax && p.platform, p.delivery, p.resolution,
+      p.seconds && fmtDuration(p.seconds), p.quality?.br && `${p.quality.br} kbps`];
+    const network = [p.ip, loc.org, [loc.city, loc.region, loc.country].filter(Boolean).join(", ")];
+    return `<section class="card dvr-current"><div class="card-body">
+      <div class="stat-label">${monitor.stale ? "Last seen" : p.paused ? "Paused" : "Now playing"}</div>
+      <h2>${esc(p.show || p.title || p.channel_name || "Unknown program")}</h2>
+      <div class="small">${esc(details.filter(Boolean).join(" · "))}</div>
+      <div class="faint small" data-private>${esc(network.filter(Boolean).join(" · "))}</div>
+    </div></section>`;
+  }).join("");
+  liveTimer = setTimeout(() => showPlaying(page, device), 10000);
+}
+
+function renameDevice(cid, current) {
+  const { coax, dvr } = view;
+  const page = root;
+  const m = openModal({
+    title: coax ? "Rename Coax device" : "Rename Channels device",
+    body: `<form id="dvrRenameForm">
+      <label class="field">Device name<input class="input" name="alias" required maxlength="${coax ? 64 : 128}" value="${esc(current)}" autofocus></label>
+      <p class="muted small">${coax ? "Changes the device name on this Coax account." : "Saves the new name in Channels DVR."} Past sessions stay with this device.</p>
+      <div role="alert" class="bad"></div></form>`,
+    foot: '<button class="btn" data-close>Cancel</button><button class="btn btn-primary" type="submit" form="dvrRenameForm">Save</button>',
+  });
+  const form = $("form", m.body), save = $('button[type="submit"]', m.el);
+  form.elements.alias.select();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    try {
+      const name = form.elements.alias.value.trim();
+      if (coax) await api.renameDevice(coax, name);
+      else await api.dvrRenameClient(cid, name, dvr);
+      m.close();
+      if (root === page && page.isConnected) await load();
+    } catch (err) {
+      save.disabled = false;
+      $('[role="alert"]', form).textContent = err.message || "Could not rename this device.";
+    }
+  };
+}
+
 export function unmount() {
+  clearTimeout(liveTimer);
+  root = null;
   turn++;   // an in-flight load's answer is dropped
   if (searchTimer !== null) { clearTimeout(searchTimer); searchTimer = null; }   // no stale search on the next mount
 }
@@ -64,7 +153,7 @@ async function load() {
   busy = true;
   let d;
   try {
-    d = await api.dvrHistory({ days: view.days, device: view.device, q: view.q, offset: view.offset, limit: LIMIT });
+    d = await api.dvrHistory({ days: view.days, device: view.device, ...(view.coax ? { coax: view.coax } : {}), q: view.q, offset: view.offset, limit: LIMIT });
   } catch (e) {
     busy = false;
     if (t === turn && root.isConnected) $("#dvrErr", root).innerHTML = `<div class="callout" style="margin-bottom:14px">${icon("alert")}<div>The viewing history could not be read: ${esc(e.message || "error")}</div></div>`;
@@ -73,19 +162,31 @@ async function load() {
   busy = false;
   if (t !== turn || !root.isConnected) return;
   $("#dvrErr", root).innerHTML = "";
+  aliases = new Map(Object.entries(d.aliases || {}));
+  if (view.device) {
+    const name = d.coax?.name || display(view.device);
+    $("#dvrTitle", root).textContent = name;
+    const owner = d.coax ? [d.coax.user, d.coax.platform].join(" · ") : aliases.has(view.device) ? view.device : "";
+    $("#dvrSubtitle", root).textContent = [owner, "Totals include finished sessions."].filter(Boolean).join(" · ");
+    const rename = $("#dvrRename", root);
+    rename.hidden = rename.disabled = !(d.coax?.rename || (view.dvr && d.cid));
+    rename.onclick = () => renameDevice(d.cid, name);
+  }
   const s = d.stats || {};
   const kpi = (label, value, ic, sub = "") => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value ellip">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
   $("#dvrKpis", root).innerHTML = kpi("Sessions", fmtInt(s.sessions || 0), "play")
     + kpi("Hours watched", hours(s.hours), "clock")
-    + kpi("Devices", fmtInt(s.devices || 0), "users")
+    + (view.device ? kpi("Avg. session", s.sessions ? fmtDuration(s.average_seconds) : "–", "clock") : kpi("Devices", fmtInt(s.devices || 0), "users"))
     + kpi("Top channel", esc(s.top_channel || "None"), "channels");
   drawChart(s.per_day || []);
-  $("#dvrDevices", root).innerHTML = topList(s.top_devices, (x) => `${brandIcon(x.brand)}<span class="ellip">${esc(x.name)}</span>`);
+  $("#dvrDevices", root).innerHTML = view.device
+    ? topList(s.top_titles, (x) => `<span class="ellip">${esc(x.name)}</span>`)
+    : topList(s.top_devices, (x) => `${brandIcon(x.brand)}${deviceLink(x.name)}`);
   $("#dvrChannels", root).innerHTML = topList(s.top_channels, (x) => `<span class="ellip">${esc(x.name)}</span>`);
   const sel = $("#dvrDev", root);
   // The chosen device stays listed in a range where it watched nothing, so the select shows the filter in force.
   const devs = (d.devices || []).some((x) => x.name === view.device) || !view.device ? (d.devices || []) : [...(d.devices || []), { name: view.device }];
-  const opts = `<option value="">All devices</option>` + devs.map((x) => `<option value="${esc(x.name)}"${x.name === view.device ? " selected" : ""}>${esc(x.name)}</option>`).join("");
+  const opts = `<option value="">All devices</option>` + devs.map((x) => `<option value="${esc(x.name)}"${x.name === view.device ? " selected" : ""}>${esc(display(x.name))}</option>`).join("");
   if (sel._html !== opts) { sel.innerHTML = opts; sel._html = opts; }
   drawTable(d.sessions || [], d.total || 0);
 }
@@ -117,7 +218,7 @@ function drawTable(rows, total) {
     const when = new Date((r.started || 0) * 1000);
     const ep = [r.season != null && r.episode != null ? `S${r.season} E${r.episode}` : "", r.episode_title && r.episode_title !== r.title ? r.episode_title : ""].filter(Boolean).join(" · ");
     return `<tr><td class="num nowrap">${esc(when.toLocaleDateString(undefined, { month: "short", day: "numeric" }))} ${esc(when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}</td>
-      <td><div class="dvr-dev">${brandIcon(r.brand)}<span class="ellip">${esc(r.client || "Unknown device")}</span></div></td>
+      <td><div class="dvr-dev">${brandIcon(r.brand)}${view.coax ? `<a class="ellip dvr-device-link" href="#/dvr?coax=${encodeURIComponent(view.coax)}">${esc(r.client)}</a>` : r.client ? deviceLink(r.client) : "Unknown device"}</div></td>
       <td><div class="ellip"><b>${esc(r.show || r.title || "Untitled")}</b>${KIND[r.kind] ? ` <span class="faint small">${KIND[r.kind]}</span>` : ""}</div>${ep ? `<div class="faint small ellip">${esc(ep)}</div>` : ""}</td>
       <td class="ellip">${esc(r.channel_name || r.channel || "")}</td>
       <td class="num nowrap">${fmtDuration(r.watched_s)}</td></tr>`;

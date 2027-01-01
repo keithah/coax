@@ -27,6 +27,14 @@ class PasswordTests(unittest.TestCase):
 
 
 class StoreTests(unittest.TestCase):
+    def test_device_platform(self):
+        for agent, kind, label in (("okhttp/4.12", "tv", "Android TV"), ("okhttp/5", "app", "Android"),
+                                   ("Coax/1 CFNetwork/12 Darwin/24", "tv", "tvOS"),
+                                   ("Mozilla/5.0 (Tizen 8.0)", "tv", "Samsung"),
+                                   ("Mozilla/5.0 (Web0S)", "tv", "LG"),
+                                   ("Mozilla/5.0 Chrome/133", "tv", "Web TV"), ("", "app", "")):
+            self.assertEqual(auth.device_platform(agent, kind), label)
+
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)

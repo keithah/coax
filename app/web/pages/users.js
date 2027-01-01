@@ -147,8 +147,8 @@ export function profilesHtml(u, d = {}, signinHome) {
 }
 
 export function userDeviceRow(d) {
-  return `<div class="line-row dv-row us-device"><div style="min-width:0"><div class="ac-name" title="${esc(d.name)}">${esc(d.name)}</div>
-      <div class="faint small" style="overflow-wrap:anywhere">${esc(DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.profile)} · last used ${esc(fmtAgo(d.used))}</div></div>
+  return `<div class="line-row dv-row us-device"><div style="min-width:0"><a class="ac-name dvr-device-link" href="#/dvr?coax=${encodeURIComponent(d.id)}" title="${esc(d.name)}">${esc(d.name)}</a>
+      <div class="faint small" style="overflow-wrap:anywhere">${esc(d.platform || DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.profile)} · last used ${esc(fmtAgo(d.used))}</div></div>
     <div class="row" style="gap:8px"><button type="button" class="btn btn-sm" data-act="rename" data-dv="${esc(d.id)}" data-f="rn-${esc(d.id)}" aria-label="Rename ${esc(d.name)}">Rename</button>
       <button type="button" class="btn btn-sm btn-danger" data-act="signout" data-dv="${esc(d.id)}" data-f="so-${esc(d.id)}" aria-label="Sign out ${esc(d.name)}">Sign out</button></div></div>`;
 }

@@ -26,6 +26,44 @@ class ReportTests(RelayCase):
     def send(self, body, token=True):
         return self.ask("POST", "/playing", self.token if token is True else token, body)
 
+    def test_apple_platform_survives_generic_player_requests(self):
+        for platform in ("iOS", "iPadOS", "tvOS", "macOS"):
+            headers = {"X-Coax-Platform": platform, "User-Agent": "Coax/1 CFNetwork/12 Darwin/24"}
+            self.assertEqual(self.ask("POST", "/playing", self.token, report(), **headers)[0], 204)
+            headers["X-Coax-Platform"] = "unknown"
+            self.assertEqual(self.ask("POST", "/playing", self.token, report(), **headers)[0], 204)
+            self.assertEqual(self.rows()[0]["platform"], platform)
+
+    def test_device_stats_and_rename_follow_the_registered_device(self):
+        from tests.web_browser import chromium
+
+        headers = {"User-Agent": "okhttp/4.12"}
+        self.assertEqual(self.ask("POST", "/playing", self.token, report(elapsed=180), **headers)[0], 204)
+        row, = self.rows()
+        ident = row["coax_device"]
+        self.assertEqual(row["platform"], "Android")
+        other = self.login(device_name="Den TV")[1]["device_id"]
+        with chromium() as browser:
+            page = browser.new_page(viewport={"width": 375, "height": 800})
+            page.set_default_timeout(10000)
+            page.route("**/api/network*", lambda r: r.fulfill(json={}))
+            page.goto("http://127.0.0.1:%d/#/status" % self.port)
+            link = page.locator('a[href="#/dvr?coax=%s"]' % ident).first
+            self.assertEqual(link.locator("..").inner_text(), "Sam · Den TV – Android")
+            link.click()
+            page.wait_for_selector("#dvrLive h2")
+            self.assertIn("Sam · Android", page.locator("#dvrSubtitle").inner_text())
+            page.locator("#dvrRename").click()
+            page.locator("[name=alias]").fill("Room 2")
+            page.locator("[name=alias]").press("Enter")
+            page.wait_for_selector('#dvrTitle:has-text("Room 2")')
+        self.assertEqual(self.rows()[0]["device"], "Room 2")
+        self.send(report("e", elapsed=240))
+        history = self.request("GET", "/api/dvr/history?coax=" + ident)[1]
+        self.assertEqual(history["stats"]["average_seconds"], 240)
+        self.assertEqual(history["sessions"][0]["client"], "Room 2")
+        self.assertEqual(self.request("GET", "/api/dvr/history?coax=" + other)[1]["total"], 0)
+
     def test_a_protected_play_stays_on_status_with_its_quality(self):
         now = int(time.time())
         self.browser.programmes.return_value = {3: [_prog(now - 600, now + 3000, "The Game", "", "", "", "")]}
@@ -115,6 +153,7 @@ class ReportTests(RelayCase):
         self.assertEqual(self.request("GET", "/stream/%s.ts" % uuid, headers={"Authorization": "Bearer " + self.token})[0], 200)
         self.send(report(stream="ts"))
         self.assertEqual(viewer.device, self.app.playing.rows()[0]["device_id"])
+        self.assertEqual(viewer.viewer_device, "Den TV")
 
     def test_a_late_report_of_the_play_before_leaves_the_new_one(self):
         self.drm("/3/fairplay/manifest")
@@ -134,6 +173,19 @@ class ReadTests(unittest.TestCase):
 class JoinTests(unittest.TestCase):
     def play(self, ip="10.0.0.5", uid="3", stream="hls", **more):
         return dict({"target": ("channel", uid), "stream": stream, "client_ip": ip, "user": "Sam", "seconds": 5.0}, **more)
+
+    def test_viewer_output_uses_the_player_then_the_actual_encoding_path(self):
+        session = {"input": {"video": "H.264 · 1024x576 · 30 fps"}, "transcode": {"on": False, "profile": "off"}}
+        home = {"viewer_user": "home-user"}
+        self.assertEqual(playing.viewer_details(session, home), {"delivery": "passthrough", "resolution": "576p"})
+        limited = dict(home, output_step="720p60, 4.5 Mbps")
+        self.assertEqual(playing.viewer_details(session, limited), {"delivery": "transcode", "resolution": "576p"})
+        session["transcode"] = {"on": True, "profile": "1080p60"}
+        self.assertEqual(playing.viewer_details(session, home)["resolution"], "1080p")
+        self.assertEqual(playing.viewer_details(session, limited)["resolution"], "720p")
+        self.assertEqual(playing.viewer_details(session, dict(limited, app={"height": 480}))["resolution"], "480p")
+        self.assertNotIn("resolution", playing.viewer_details(session, dict(limited, output_step="")))
+        self.assertEqual(playing.viewer_details(session, {"ip": "192.168.1.1"}), {})
 
     def test_a_clear_play_is_the_viewer_at_its_address(self):
         session = {"channel_id": 3, "clients": [{"ip": "10.0.0.9", "channel_id": 3}, {"ip": "10.0.0.5", "channel_id": 3}]}

@@ -136,6 +136,25 @@ class JoinTests(SharedCase):
         self.assertTrue(wait_for(lambda: self.used(h) == 0))
         self.assertEqual((s.closed, h.status()), (True, []))
 
+    def test_stop_one_viewer_is_scoped_to_one_connection_even_at_the_same_address(self):
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        a, first = self.play(h, 1)
+        b, second = self.play(h, 1)
+        a.viewer_id, b.viewer_id = "a" * 32, "b" * 32
+        self.assertEqual([c["viewer_id"] for c in h.status()[0]["clients"]], [a.viewer_id, b.viewer_id])
+        h.stop_viewer(a.viewer_id)
+        self.assertTrue(first.finished.wait(5))
+        again, third = self.play(h, 1)
+        again.viewer_id = "c" * 32
+        with self.assertRaises(LookupError):
+            h.stop_viewer(a.viewer_id)
+        before = second.bytes, third.bytes
+        self.assertTrue(wait_for(lambda: second.bytes > before[0] and third.bytes > before[1]))
+        self.assertEqual(self.used(h), 1)
+        h.stop_viewer(b.viewer_id)
+        h.stop_viewer(again.viewer_id)
+        self.assertTrue(wait_for(lambda: self.used(h) == 0))
+
     def test_a_second_connection_on_the_same_channel_shares_too(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
         a, _ = self.play(h, 1)

@@ -3,6 +3,10 @@ never passes through coax, so only the player knows that it still plays, how far
 
 Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Kept in memory only.
 """
+from contextlib import closing
+import ipaddress
+import logging
+import sqlite3
 import re
 import threading
 import time
@@ -47,7 +51,8 @@ def read(body, text):
 
 
 class Plays:
-    def __init__(self):
+    def __init__(self, history_path=None):
+        self.history_path = history_path
         self._lock = threading.Lock()
         self._plays = {}   # {(user, device id or address, play): row}
 
@@ -78,7 +83,44 @@ class Plays:
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
-            return row["failed"] and not same.get("failed")
+        if device and self.history_path:
+            self._remember(row)
+        return row["failed"] and not same.get("failed")
+
+    @staticmethod
+    def _setup(db):
+        db.execute("""CREATE TABLE IF NOT EXISTS plays (
+            device TEXT, play TEXT, started INTEGER, seen REAL, finished INTEGER,
+            kind TEXT, channel_name TEXT, title TEXT, watched_s INTEGER,
+            PRIMARY KEY(device, play))""")
+        db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
+
+    def _remember(self, row):
+        # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
+        now = time.time() - (time.monotonic() - row["seen"])
+        seconds = max(0, round(row["seen"] - row["started"]))
+        try:
+            with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
+                self._setup(db)
+                db.execute("DELETE FROM plays WHERE seen < ?", (now - 365 * 86400,))
+                db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen,
+                    finished=excluded.finished, watched_s=excluded.watched_s,
+                    title=coalesce(excluded.title, plays.title)
+                    WHERE excluded.seen >= plays.seen""",
+                    (row["device_id"], row["play"], int(now - seconds), now, row["state"] == "ended",
+                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), seconds))
+        except sqlite3.Error as exc:
+            logging.getLogger("coax.playing").warning("Cannot save device history: %s", exc)
+
+    def history(self, device, now, days):
+        with closing(sqlite3.connect(self.history_path)) as db:
+            self._setup(db)
+            db.row_factory = sqlite3.Row
+            return [dict(r, client=device["name"]) for r in db.execute(
+                """SELECT started, kind, channel_name, title, watched_s FROM plays
+                   WHERE device=? AND started>=? AND (finished OR seen<=?)""",
+                (device["id"], now - days * 86400, now - PLAY_FOR))]
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""
@@ -144,3 +186,44 @@ def join(plays, sessions):
             continue
         session["clients"].append({"ip": p["client_ip"], "user_agent": "", "connected": p["seconds"], "channel_id": channel_id, "app": p})
     return left
+
+
+def viewer_details(session, client):
+    """Status fields for a coax viewer. The player's picture takes priority over the engine's output."""
+    app = client.get("app") or {}
+    if not (app or client.get("viewer_user")):
+        return {}
+    result = {}
+    # A device may fetch the video locally and send its playback reports through the public endpoint.
+    # Keep the transport address intact for DVR matching and look up the address we actually display.
+    reported = app.get("client_ip")
+    if reported and reported != client.get("ip"):
+        try:
+            if ipaddress.ip_address(reported).is_global and not ipaddress.ip_address(client.get("ip")).is_global:
+                result["viewer_ip"] = reported
+        except ValueError:
+            pass
+
+    tc = session.get("transcode") or {}
+    step = client.get("output_step", client.get("quality"))
+    if step is not None or tc.get("on"):
+        result["delivery"] = "transcode"
+    elif tc.get("profile") in (None, "off") and tc.get("on") is False:
+        result["delivery"] = "passthrough"
+
+    height = app.get("height")
+    if not height:
+        video = (session.get("input") or {}).get("video") or ""
+        source = re.search(r"\b[0-9]+[x×]([0-9]+)\b", video)
+        profile = re.match(r"([0-9]+)p", tc.get("profile") or "")
+        if tc.get("on"):
+            height = int(profile[1]) if profile else None
+        elif source and tc.get("profile") in (None, "off"):
+            height = int(source[1])
+        if step is not None:
+            # A viewer's encoder scales down to its current step, never up.
+            cap = re.match(r"([0-9]+)p", step)
+            height = min(height, int(cap[1])) if height and cap else None
+    if height:
+        result["resolution"] = "%dp" % height
+    return result

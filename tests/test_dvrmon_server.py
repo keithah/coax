@@ -34,6 +34,10 @@ class FakeDvr:
                 if self.path in fake.images:
                     ctype, payload = fake.images[self.path]
                     status = 200
+                elif method == "PUT" and self.path == "/dvr/clients/info/a1/alias":
+                    body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                    fake.data["/dvr/clients/info"][0]["alias"] = body["Alias"]
+                    ctype, payload, status = "application/json", b"{}", 200
                 elif method == "GET" and self.path in fake.data:
                     ctype, payload, status = "application/json", json.dumps(fake.data[self.path]).encode(), 200
                 elif method in ("PUT", "DELETE") and self.path.startswith("/dvr/jobs/"):
@@ -114,6 +118,25 @@ class DvrMonitorRoutes(ApiTestCase):
                 mock.patch.dict(viewers._dvr, maps=maps):
             body = self.request("GET", "/api/dvr/monitor")[1]
         self.assertEqual([p.get("coax_id") for p in body["now_playing"]], [12, None])
+
+    def test_four_viewers_join_a_split_source_before_the_watcher_cache_is_ready(self):
+        device = "M3U-coaxmainhls"
+        self.fake.data["/devices"].append({"DeviceID": device, "Channels": [{"GuideNumber": "1111", "ID": "coax-12"}]})
+        self.mon._cache.pop("devices")
+        streams = []
+        for i, source in enumerate([device] * 4 + ["M3U-other"]):
+            key = f"7-ch1111-d{source}-session{i}"
+            text = f"Watching ch1111 CNN from Room {i}"
+            streams.append({"key": key, "activity": text, "kind": "live", "channel": "1111",
+                            "tuner": {"device_id": source, "channel": "1111"}})
+        self.fake.data["/dvr/activity"]["streams"] = streams
+        self.fake.data["/dvr"]["activity"] = {s["key"]: s["activity"] for s in streams}
+        self.mon.poll()
+        place = {"org": "Example ISP", "city": "Portland"}
+        with mock.patch.dict(viewers._dvr, maps={}), mock.patch.object(viewers, "describe", return_value={"location": place}):
+            plays = self.request("GET", "/api/dvr/monitor")[1]["now_playing"]
+        self.assertEqual([p.get("coax_id") for p in plays], [12, 12, 12, 12, None])
+        self.assertTrue(all(p["location"] == place for p in plays))
 
     def test_coax_and_dvr_connections_to_the_stream_address_are_not_viewers(self):
         self.store.update(lambda cfg: (
@@ -210,6 +233,51 @@ class DvrMonitorRoutes(ApiTestCase):
         status, _, _ = self.request("POST", "/api/dvr/jobs/delete", {"id": "1797130800-ch2.1"})
         self.assertEqual(status, 404)
 
+    def test_device_alias_keeps_the_original_history_and_live_identity(self):
+        path = "/api/dvr/clients/rename"
+        device = "Den Streamer"
+        for client in (device, "Other"):
+            self.mon._write(dict(client=client, started=NOW - 4000, ended=NOW - 400, watched_s=3600, title="News"))
+        for bad in (None, [], "x" * 129, "two\nlines"):
+            self.assertEqual(self.request("POST", path, {"cid": "a1", "alias": bad})[0], 400)
+        self.assertEqual(self.request("POST", path, {"cid": "a1", "alias": "Living room TV"})[0], 200)
+        self.assertEqual(self.fake.data["/dvr/clients/info"][0]["alias"], "Living room TV")
+        history = self.request("GET", "/api/dvr/history?device=Den%20Streamer&q=living")[1]
+        self.assertEqual((history["stats"]["hours"], history["total"]), (1, 1))
+        self.assertEqual(history["sessions"][0]["client"], device)
+        self.assertEqual(history["stats"]["average_seconds"], 3600)
+        monitor = self.request("GET", "/api/dvr/monitor")[1]
+        play, = [p for p in monitor["now_playing"] if p.get("client") == device]
+        self.assertEqual((play["client"], play["alias"]), (device, "Living room TV"))
+        self.assertEqual(history["aliases"][device], "Living room TV")
+        self.assertEqual(history["cid"], "a1")
+        self.fake.data["/dvr/clients/info"].append({"hostname": device, "id": "other"})
+        self.mon._cache.pop("clients")
+        self.mon.poll()
+        self.assertNotIn("cid", self.request("GET", "/api/dvr/history?device=Den%20Streamer")[1])
+
+    def test_open_a_live_device_rename_and_return_to_status(self):
+        from tests.web_browser import chromium
+
+        with mock.patch.object(viewers, "describe", return_value={}), chromium() as browser:
+            page = browser.new_page()
+            page.set_default_timeout(15000)
+            page.route("**/api/network*", lambda r: r.fulfill(json={}))
+            page.route("**/api/status", lambda r: r.fulfill(json={"sessions": [], "lines": [], "refresh": {},
+                                                                   "channels": {"total": 0, "enabled": 0}}))
+            page.goto("http://127.0.0.1:%d/#/status" % self.port)
+            page.locator("a.dvr-device-link", has_text="Den Streamer").first.click()
+            page.wait_for_selector("#dvrLive h2")
+            page.wait_for_selector("#dvrRename:enabled")
+            self.assertIn("device=Den%20Streamer", page.url)
+            self.assertEqual(page.locator("#dvrCount").text_content(), "0 sessions")
+            page.locator("#dvrRename").click()
+            page.locator("[name=alias]").fill("Room 1 & TV")
+            page.locator("[name=alias]").press("Enter")
+            page.wait_for_selector('#dvrTitle:has-text("Room 1 & TV")')
+            page.go_back()
+            page.locator("a.dvr-device-link", has_text="Room 1 & TV").first.wait_for()
+
     def test_history(self):
         status, data, _ = self.request("GET", "/api/dvr/history?days=30&limit=10")
         self.assertEqual(status, 200, data)
@@ -243,6 +311,6 @@ class DvrMonitorRoutes(ApiTestCase):
 
     def test_routes_need_sign_in(self):
         with mock.patch.object(auth, "is_local_ip", return_value=False):
-            for method, path in (("GET", "/api/dvr/monitor"), ("GET", "/api/dvr/history"),
+            for method, path in (("GET", "/api/dvr/monitor"), ("GET", "/api/dvr/history"), ("POST", "/api/dvr/clients/rename"),
                                  ("GET", "/api/dvr/art/logo/1003"), ("POST", "/api/dvr/monitor/stop")):
                 self.assertEqual(self.request(method, path, {} if method == "POST" else None)[0], 401, path)

@@ -343,7 +343,7 @@ class App:
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
         self.ads = adbreaks.Ads()
-        self.playing = playing.Plays()
+        self.playing = playing.Plays(os.path.join(store.data_dir, "device-history.db"))
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.recorders.ended = self._recording_ended
         if hub is not None:
@@ -1790,7 +1790,8 @@ class Handler(BaseHTTPRequestHandler):
         media = self._media_device()
         scheme, _, token = (self.headers.get("Authorization") or "").strip().partition(" ")
         if scheme.lower() == "bearer":   # before home's trust: a viewer's device is a viewer at home too
-            device = self.app.devices.lookup(token.strip())
+            device = self.app.devices.lookup(token.strip(), self.headers.get("User-Agent", ""),
+                                             self.headers.get("X-Coax-Platform", ""))
             account = self.app.users.get(device["user"]) if device else None
             # Unknown, revoked, its profile deleted, or its user gone or blocked: never a fall back to local or the cookie.
             if account is None or account["blocked"] or self._profile_gone(account, device["profile"]):
@@ -3262,6 +3263,9 @@ class Handler(BaseHTTPRequestHandler):
                 target = ("channel", str(found[0]["id"]))   # as the hub knows it: a game channel's uid is another number
             name = found[1] if found else ""
         me = (self.user, self.device, self.client_address[0])
+        report["home_user"] = self._home_user()
+        if not self.device:
+            report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
         failed = self.app.playing.note(*me, target, name, report)
         if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
@@ -3332,7 +3336,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _drm_play(self, uid, channel, system, asked=0):
         self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked)
+                                            self._drm_stream, asked, home_user=self._home_user())
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -4255,6 +4259,10 @@ class Handler(BaseHTTPRequestHandler):
     def _place(self):
         return "home" if self.via == "local" else "away"
 
+    def _home_user(self):
+        """The default account or unsigned home access, regardless of the account's display name."""
+        return bool(self.account.get("default") if self.account else self.trusted)
+
     def _viewer(self):
         """(the place whose quality limit of Settings this request has, what its address asks for): App.limit_of. At home
         only a device of coax's apps has one: Channels DVR and other machines there are never limited, None. Away,
@@ -4268,6 +4276,8 @@ class Handler(BaseHTTPRequestHandler):
         if hub is None:
             raise ApiError(503, "stream hub is not running")
         viewer = self._viewer()      # a bad limit takes no line
+        # The DVR's one response can carry many viewers and recordings. Its app controls each viewer.
+        individual = self.device or self.account or not lazy("app.hdhr")._from_dvr(self.app.store.get(), self.client_address[0])
         self._drm_ended()   # the device's protected play is over: its place can be this tune's
         # One attempt says both: the session, or why there is none (every line taken is the stream limit).
         session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
@@ -4280,6 +4290,10 @@ class Handler(BaseHTTPRequestHandler):
             on_tuned()
         session.limit_by(viewer, self.app.limit_of)
         session.device = self.device and self.device["id"]
+        if individual:
+            session.viewer_user = "home-user" if self._home_user() else self.user
+            session.viewer_device = self.device and self.device.get("name")
+            session.viewer_id = os.urandom(16).hex()
         self.close_connection = True
         sent = 0
         # A DVR that vanishes without closing the socket must not hold the line forever.
@@ -6671,6 +6685,17 @@ class Handler(BaseHTTPRequestHandler):
         """The Status page's Stop button: end a live channel's session now. The provider line is released."""
         body = self._body_object()
         what = body.get("type")
+        if what == "viewer":
+            viewer_id = body.get("viewer_id")
+            if not isinstance(viewer_id, str) or not re.fullmatch("[0-9a-f]{32}", viewer_id):
+                raise bad_request("viewer_id is required")
+            if self.app.hub is None:
+                raise bad_request("nothing is playing")
+            try:
+                self.app.hub.stop_viewer(viewer_id)
+            except LookupError as exc:
+                raise ApiError(409, str(exc))
+            return {"ok": True}
         if what == "channel":
             hub = self.app.hub
             if hub is None:
@@ -6688,7 +6713,7 @@ class Handler(BaseHTTPRequestHandler):
             except LookupError as exc:
                 raise bad_request(str(exc))
             return {"ok": True, "text": "%s stopped." % self._named({"channel_id": cid, "channel": name})["channel"]}
-        raise bad_request("type must be channel")
+        raise bad_request("type must be channel or viewer")
 
     # -- Channels DVR monitor (app.dvrmon): what the DVR plays and records, its viewing history
     def _dvrmon(self, method, *args):
@@ -6706,8 +6731,12 @@ class Handler(BaseHTTPRequestHandler):
         snap = self._dvrmon("snapshot")
         if snap and snap.get("now_playing"):
             snap["now_playing"] = self._viewer_plays(snap["now_playing"])
+        names, _ = self._dvr_registry()
         # Which plays are coax channels: Status shows those on the channel's own card.
         for p in (snap or {}).get("now_playing") or []:
+            p.update(viewers.describe(p.get("ip")))
+            if p.get("client") in names:
+                p["alias"] = names[p["client"]]
             cid = viewers.channel_of(p.get("device_id"), p.get("channel")) if p.get("kind") == "live" else None
             if cid is not None:
                 p["coax_id"] = cid
@@ -6763,6 +6792,23 @@ class Handler(BaseHTTPRequestHandler):
         self._dvrmon("job_action", job_id, op)
         return {"ok": True}
 
+    def _dvr_registry(self):
+        mon = self.app.dvrmon
+        return mon.registry() if mon else ({}, {})
+
+    def _coax_history(self, ident, days, offset, limit, shown):
+        device = next((d for d in self.app.devices.list() if d["id"] == ident), None)
+        account = self.app.users.get(device["user"]) if device else None
+        if not account:
+            raise not_found("This device is no longer registered.")
+        now, days = time.time(), max(1, min(days, 365))
+        rows = self.app.playing.history(device, now, days)
+        page = lazy("app.dvrmon").history_page(rows, now, days, "", self.query.get("q") or "", offset, limit, shown)
+        page["coax"] = dict(name=device["name"], user="home-user" if account.get("default") else account["name"],
+                            platform=device.get("platform") or device["kind"], used=device["used"],
+                            rename=self._full_account() and (self.is_admin or self.account["id"] == device["user"]))
+        return self._named(page)
+
     def h_dvrmon_history(self):
         try:
             days, offset, limit = (int(self.query.get(k) or d) for k, d in (("days", 7), ("offset", 0), ("limit", 50)))
@@ -6770,8 +6816,17 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("days, offset and limit must be numbers")
         # A search is of what is shown: it never tells what a hidden login is.
         shown = str if self.is_admin else lazy("app.guide").Logins(self.app.store.get()).text
-        return self._named(self._dvrmon("history", days, self.query.get("device") or "", self.query.get("q") or "",
-                                        max(0, offset), max(1, min(limit, 500)), shown))
+        device = self.query.get("device") or ""
+        if self.query.get("coax"):
+            return self._coax_history(self.query["coax"], days, offset, limit, shown)
+        names, ids = self._dvr_registry()
+        history = self._dvrmon("history", days, device, self.query.get("q") or "",
+                               max(0, offset), max(1, min(limit, 500)), shown, names)
+        if device in ids and self.is_admin:
+            history["cid"] = ids[device]
+        if names:
+            history["aliases"] = names
+        return self._named(history)
 
     def h_dvrmon_art(self, kind, ident):
         """An image the monitor names (a channel logo, a program's or job's artwork, a recording preview), looked up
@@ -6867,7 +6922,10 @@ class Handler(BaseHTTPRequestHandler):
         value passes through as None (DELETE/inherit downstream), an absent value is a 400."""
         body = self._body_object()
         if op == "rename":
-            return self._dvradm("rename_client", body.get("cid"), body.get("alias"))
+            result = self._dvradm("rename_client", body.get("cid"), body.get("alias"))
+            if self.app.dvrmon:
+                self.app.dvrmon.renamed(body["cid"], body["alias"])
+            return result
         if op == "remove":
             return self._dvradm("remove_client", body.get("cid"), body.get("confirm") is True)
         if op == "setting":
@@ -7733,6 +7791,8 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         left = False
         try:
+            if getattr(watch, "session", None):
+                watch.session.viewer_user = "home-user" if self._home_user() else self.user
             chunks = watch.pipe.chunks()
             first = next(chunks, None)
             starting.set()
@@ -9421,13 +9481,29 @@ class Handler(BaseHTTPRequestHandler):
                 log.warning("hub status failed: %s", exc)
         off = {p["id"] for p in cfg["providers"] if p.get("enabled", True) is False}
         shown = [c for c in cfg["channels"] if not switched_off(cfg, c, off)]
-        plays = playing.join(self.app.playing.rows(), sessions)
+        devices = {d["id"]: d for d in self.app.devices.list()}
+
+        def describe_device(row):
+            device = devices.get(row.get("device_id") or row.get("coax_device"))
+            if device:
+                row.update(coax_device=device["id"], device=device["name"],
+                           platform=device.get("platform") or {"tv": "TV", "home": "Home device"}.get(device["kind"], "App"))
+
+        reports = self.app.playing.rows()
+        for report in reports:
+            describe_device(report)
+        for session in sessions:
+            for client in session.get("clients") or []:
+                describe_device(client)
+        plays = playing.join(reports, sessions)
         # Each viewer's host name and place, once a background lookup has answered (never waited for here).
         for s in sessions:
             for c in s.get("clients") or []:
-                c.update(viewers.describe(c.get("ip")))
+                c.update(playing.viewer_details(s, c))
+                c.update(viewers.describe(c.get("viewer_ip") or c.get("ip")))
         # The people behind Channels DVR's connection, from its activity (browser watches have no DVR in between).
         watching = viewers.dvr_watchers(cfg, [l["id"] for l in cfg["lineups"]]) if sessions else {}
+        names, _ = self._dvr_registry() if watching else ({}, {})
         for s in sessions:
             if s.get("kind") == "watch":
                 continue
@@ -9439,15 +9515,21 @@ class Handler(BaseHTTPRequestHandler):
                 if watching.get(cid) and not self._dvr_plays_itself(cfg, dict(s, channel_id=cid, clients=seen)):
                     # Channels DVR has one connection for all of its people on a channel; an app's or Plex's stays a row.
                     named, on = True, {"channel": seen[0]["channel"]} if seen and seen[0].get("channel") else {}
-                    rows += [dict(w, **viewers.describe(w["ip"]), **on) for w in watching[cid]]
-                    dvr = next((c for c in seen if lazy("app.hdhr")._from_dvr(cfg, c.get("ip"))), None) \
-                        or next((c for c in seen if not c.get("app")), None)
+                    for w in watching[cid]:
+                        row = dict(w, **viewers.describe(w["ip"]), **on)
+                        if w.get("name") in names:
+                            row["alias"] = names[w["name"]]
+                        rows.append(row)
+                    transports = [c for c in seen if not c.get("app") and not c.get("viewer_id")]
+                    dvr = next((c for c in transports if lazy("app.hdhr")._from_dvr(cfg, c.get("ip"))), None) \
+                        or next(iter(transports), None)
                     seen = [c for c in seen if c is not dvr]
                 rows += seen
             if named:
                 s["watchers"] = rows
         direct = plays + self.app.drm.plays()
         for p in direct:
+            describe_device(p)
             seen = viewers.describe(p.get("client_ip"))
             if seen:
                 p.update(client_host=seen.get("host"), client_location=seen.get("location"))

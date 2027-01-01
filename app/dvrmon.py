@@ -201,9 +201,14 @@ def match_client(name, ip, clients):
     by_name = {}
     for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
         by_name[c.get("hostname")] = c
+    hosts = list(by_name.values())
+    for c in hosts:
+        alias = c.get("alias") or c.get("Alias")
+        if isinstance(alias, str) and alias:
+            by_name.setdefault(alias, c)
     if name in by_name:
         return by_name[name]
-    at = [c for c in by_name.values() if ip and ip in (lan_ip(c), c.get("remote_ip"))]
+    at = [c for c in hosts if ip and ip in (lan_ip(c), c.get("remote_ip"))]
     return at[0] if len(at) == 1 else {}
 
 
@@ -505,7 +510,7 @@ class Monitor:
             self._view = view
         log.info("dvrmon: %s job %s", op, job_id)
 
-    def history(self, days=7, device="", q="", offset=0, limit=50, shown=str):
+    def history(self, days=7, device="", q="", offset=0, limit=50, shown=str, aliases=None):
         """Finished sessions that started within `days` (1 to 365), newest first, filtered by device (client name)
         and text (title, show, episode, channel or client, any case, as `shown` gives it to who asks):
 
@@ -518,19 +523,7 @@ class Monitor:
         now, days = self.clock(), max(1, min(int(days or 7), KEEP_DAYS))
         # By start, as the per-day chart counts them, so its bars add up to the hours.
         rows = [r for r in self._load() if (r.get("started") or 0) >= now - days * 86400]
-        devices = {}
-        for r in rows:
-            if r.get("client"):
-                devices[r["client"]] = r.get("brand") or "other"
-        if device:
-            rows = [r for r in rows if r.get("client") == device]
-        if q:
-            q = q.casefold()
-            rows = [r for r in rows if any(q in shown(r.get(k) or "").casefold() for k in SEARCH)]
-        rows.sort(key=lambda r: r.get("started") or 0, reverse=True)
-        offset, limit = max(0, int(offset or 0)), max(1, min(int(limit or 50), 500))
-        return {"sessions": rows[offset:offset + limit], "total": len(rows), "stats": _stats(rows, days, now),
-                "devices": [{"name": n, "brand": b} for n, b in sorted(devices.items(), key=lambda d: d[0].casefold())]}
+        return history_page(rows, now, days, device, q, offset, limit, shown, aliases)
 
     def prune(self):
         """Drop history older than KEEP_DAYS (rewritten through a temp file)."""
@@ -557,6 +550,33 @@ class Monitor:
                 log.exception("dvrmon: a pass failed")
             if self._halt.wait(POLL):
                 return
+
+    def registry(self):
+        """Only a unique hostname can identify a client for a write from history."""
+        if self._source != self.source():
+            return {}, {}
+        clients = self._cached("clients") or []
+        unique = {}
+        for c in clients:
+            host = c.get("hostname")
+            if isinstance(host, str) and host:
+                unique[host] = c if host not in unique else {}
+        names, ids = {}, {}
+        for host, c in unique.items():
+            alias = c.get("alias") or c.get("Alias")
+            cid = c.get("id") or c.get("cid") or c.get("ID")
+            if isinstance(alias, str) and alias:
+                names[host] = alias
+            if isinstance(cid, str) and cid:
+                ids[host] = cid
+        return names, ids
+
+    def renamed(self, cid, alias):
+        with self._lock:
+            expires, clients = self._cache.get("clients", (0, []))
+            self._cache["clients"] = (expires, [
+                dict(c, alias=alias) if (c.get("id") or c.get("cid") or c.get("ID")) == cid else c
+                for c in clients])
 
     def _cached(self, name):
         with self._lock:
@@ -595,6 +615,8 @@ class Monitor:
                     and a["Time"] + a["Duration"] > now]
             expires = min([expires] + ends)
         with self._lock:
+            if name == "clients" and self._cache.get(name) is not hit:
+                return self._cache.get(name, (0, []))[1]  # a rename or DVR change during the read
             self._cache[name] = (expires, value)
         return value
 
@@ -608,6 +630,7 @@ class Monitor:
                                                                    c.get("machine_id")))
             a["ip"] = a["ip"] or lan_ip(c) or c.get("remote_ip") or ""
         a["channel"] = str(stream.get("channel") or a["channel"])
+        a["coax_id"] = None
         a["device_id"] = (stream.get("tuner") or {}).get("device_id") or ""
         if a["channel"]:
             a["channel_name"] = (channels.get(a["channel"]) or {}).get("Name") or a["channel_name"]
@@ -641,6 +664,11 @@ class Monitor:
                 ids = {(d.get("DeviceID"), str(c.get("GuideNumber"))): str(c.get("ID") or "")
                        for d in self._read("devices", now) or [] for c in d.get("Channels") or [] if isinstance(c, dict)}
             channel_id = ids.get((tuner["device_id"], str(tuner.get("channel"))))
+            # Status can join the viewers even before the separate watcher cache has read this source.
+            play = found.get(row.get("key"))
+            if play and play["kind"] == "live" and tuner["device_id"].startswith("M3U-coax"):
+                if match := re.fullmatch(r"coax-([0-9]{1,10})", channel_id or ""):
+                    play["coax_id"] = int(match[1])
             on = self.tuner_of(channel_id) if channel_id else ""
             if on:
                 fed.setdefault(on, []).append(row.get("key"))
@@ -713,6 +741,8 @@ class Monitor:
         elif s["reported"] is not None:
             # shortcut: carried forward at most one poll, so a pause found 20 s later may step back up to 10 s
             position = s["reported"] + (0 if s["paused"] else min(now - s["moved_at"], POLL))
+        if s.get("coax_id") is not None:
+            p["coax_id"] = s["coax_id"]
         p.update(position=position, duration=duration, paused=s["paused"], device_id=s.get("device_id", ""),
                  stoppable=s["kind"] != "web" and private_ip(s["ip"]),
                  logo="/api/dvr/art/logo/%s" % s["channel"] if s["channel"] else "",
@@ -864,6 +894,23 @@ class Monitor:
                 pass
 
 
+def history_page(rows, now, days, device, q, offset, limit, shown, aliases=None):
+    devices = {}
+    for r in rows:
+        if r.get("client"):
+            devices[r["client"]] = r.get("brand") or "other"
+    if device:
+        rows = [r for r in rows if r.get("client") == device]
+    if q:
+        q = q.casefold()
+        rows = [r for r in rows if any(q in shown(r.get(k) or "").casefold() for k in SEARCH)
+                or q in (aliases or {}).get(r.get("client"), "").casefold()]
+    rows.sort(key=lambda r: r.get("started") or 0, reverse=True)
+    offset, limit = max(0, int(offset or 0)), max(1, min(int(limit or 50), 500))
+    return {"sessions": rows[offset:offset + limit], "total": len(rows), "stats": _stats(rows, days, now),
+            "devices": [{"name": n, "brand": b} for n, b in sorted(devices.items(), key=lambda d: d[0].casefold())]}
+
+
 def _stats(rows, days, now):
     def top(field):
         out = {}
@@ -886,7 +933,9 @@ def _stats(rows, days, now):
     devices = top(lambda r: r.get("client"))
     brands = {r.get("client"): r.get("brand") or "other" for r in rows}
     channels = top(lambda r: r.get("channel_name") or r.get("channel"))
-    return {"sessions": len(rows), "hours": round(sum((r.get("watched_s") or 0) for r in rows) / 3600, 2),
+    watched = sum((r.get("watched_s") or 0) for r in rows)
+    return {"sessions": len(rows), "hours": round(watched / 3600, 2),
+            "average_seconds": round(watched / len(rows)) if rows else 0,
             "devices": len({r.get("client") for r in rows if r.get("client")}),
             "top_channel": channels[0]["name"] if channels else "",
             "per_day": [{"day": d, "hours": round(h, 2)} for d, h in per_day.items()],

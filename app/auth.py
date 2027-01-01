@@ -859,6 +859,30 @@ class Sessions:
             self._keep({k: v for k, v in self.items.items() if k == kept or str(v.get("user", "")).casefold() != key})
 
 
+PLATFORMS = ("iOS", "iPadOS", "tvOS", "macOS", "Android", "Android TV", "Fire TV", "Windows", "Linux", "Web TV", "LG", "Samsung", "Kodi")
+
+
+def device_platform(agent, kind):
+    """Display only. A name chosen by the user is never evidence of the platform."""
+    ua = agent.lower()
+    tv = kind == "tv"
+    for label, markers in (("Samsung", ("tizen", "samsung smarttv")),
+                           ("LG", ("webos", "web0s", "netcast")),
+                           ("Fire TV", ("aft", "fire tv")),
+                           ("Android TV", ("android tv", "androidtv", "google tv")),
+                           ("tvOS", ("tvos", "appletv")), ("iPadOS", ("ipad",)),
+                           ("iOS", ("iphone",)), ("Kodi", ("kodi",))):
+        if any(marker in ua for marker in markers):
+            return label
+    if "mozilla/" in ua or "electron/" in ua:
+        return "Web TV"
+    if "okhttp/" in ua or "android" in ua:
+        return "Android TV" if tv else "Android"
+    if "cfnetwork/" in ua or "darwin/" in ua:
+        return "tvOS" if tv else "Apple"
+    return ""
+
+
 class Devices:
     """Bearer tokens, one per device: stored as their SHA-256, ended by a revoke, with the account, or after
     DEVICE_DAYS unused."""
@@ -916,7 +940,7 @@ class Devices:
                 log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
         return device_id, token
 
-    def lookup(self, token):
+    def lookup(self, token, agent="", reported=""):
         """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
         or None."""
         now = time.time()
@@ -924,7 +948,16 @@ class Devices:
             item = self.items.get(Sessions._key(token))
             if not item or now - item["used"] > DEVICE_DAYS * 86400:
                 return None
-            if now - item["used"] > TOUCH_EVERY:
+            platform = reported if reported in PLATFORMS else ""
+            if not platform and not item.get("platform_explicit"):
+                platform = device_platform(agent, item["kind"])
+            explicit = reported in PLATFORMS and not item.get("platform_explicit")
+            if explicit:
+                item["platform_explicit"] = True
+            changed = platform and platform != item.get("platform")
+            if changed:
+                item["platform"] = platform
+            if changed or explicit or now - item["used"] > TOUCH_EVERY:
                 item["used"] = now
                 try:   # as in Sessions.user_for
                     _save(self.path, self.items)
@@ -937,7 +970,7 @@ class Devices:
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home")}, profile=v.get("profile"))
+            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home", "platform_explicit")}, profile=v.get("profile"))
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 

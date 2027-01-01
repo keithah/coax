@@ -211,7 +211,12 @@ def watchers_from(streams, clients, maps):
     by_name = {}
     for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
         by_name[c.get("hostname")] = c
-    ips = [ip for c in by_name.values() for ip in {c.get("local_ip"), c.get("remote_ip")} if ip]
+    hosts = list(by_name.values())
+    for c in hosts:
+        alias = c.get("alias") or c.get("Alias")
+        if isinstance(alias, str) and alias:
+            by_name.setdefault(alias, c)
+    ips = [ip for c in hosts for ip in {c.get("local_ip"), c.get("remote_ip")} if ip]
     # An address several clients share (one household behind one router) names none of them.
     by_ip = {ip: c for c in by_name.values() for ip in (c.get("local_ip"), c.get("remote_ip")) if ips.count(ip) == 1}
     out = {}
