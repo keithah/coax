@@ -2208,11 +2208,13 @@ class ProgrammesCoreTest(GuideCase):
         self.write("xmltv-p1", {"ch1": [(NOW-60, NOW+HOUR, "Live XMLTV")],
                                 "ch2": [(NOW-HOUR, NOW, "Earlier XMLTV")],
                                 "ch3": [(NOW-HOUR, NOW, "Other")]})
-        for lineup, expected, missing in (("main", {1: ["Live XMLTV"], 2: ["Earlier XMLTV"]}, 2),
-                                          ("other", {3: ["Other"]}, 3)):
+        builds = []
+        for lineup, expected in (("main", {1: ["Live XMLTV"], 2: ["Earlier XMLTV"]}), ("other", {3: ["Other"]})):
             got = self.browser.programmes(lineup, NOW-HOUR, NOW+HOUR)
             self.assertEqual({k: [p.title for p in v] for k, v in got.items()}, expected)
-            self.assertEqual([r.channel_id for r in self.browser._built["history", True].rows], [missing])
+            builds.append(self.browser._built["history", True])
+        self.assertIs(builds[0], builds[1])
+        self.assertEqual({r.channel_id for r in builds[0].rows}, {2, 3})
 
     def test_completed_programs_reach_exports_during_a_full_channel_gap(self):
         self.config["channels"] = [

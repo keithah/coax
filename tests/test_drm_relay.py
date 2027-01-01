@@ -667,8 +667,12 @@ class RewindTests(RelayCase):
         self.resolve(WIDEVINE, manifest_own=True)
         body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT1H" ')
         self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
-        self.assertEqual(self.drm("/3/widevine/warp/manifest")[0], 302)
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
         self.assertEqual(self.depth(), 3600)
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body.replace(b"PT1H", b"PT2H")))
+        self.assertEqual(self.drm(location.split("/client/v1/drm")[1], token=False)[0], 200)
+        self.assertEqual(self.depth(), 7200)
 
     def test_live_dash_window(self):
         self.resolve(WIDEVINE, manifest_own=True)
@@ -905,6 +909,19 @@ class WarpTests(RelayCase):
                                or real(play, sources, starts)):
             self.open()
         self.assertEqual(started, [True])
+
+    def test_warp_measures_video_without_an_extra_request_or_a_short_audio_override(self):
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTINF:6.0,", b"#EXTINF:900,")
+        status, master = self.get(self.open())
+        self.assertEqual(status, 200)
+        lines = master.decode().splitlines()
+        self.assertEqual(self.get(lines[4])[0], 200)
+        audio = lines[2].partition('URI="')[2].partition('"')[0]
+        self.source[urljoin(CDN, "audio/en")] = VARIANT
+        self.assertEqual(self.get(audio)[0], 200)
+        self.assertEqual(len(self.asked), 3)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual(row["streams"][0]["drm"]["rewind_seconds"], 900)
 
     def test_the_whole_stream_goes_through_warp(self):
         status, master = self.get(self.open())

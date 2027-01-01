@@ -282,7 +282,7 @@ def warp_playlist(text, url, name, limit=None):
                     continue
             if "URI" in attrs:
                 address, start, end = attrs["URI"]
-                rest = rest[:start] + own(address, "m3u8" if tag in LISTS else None) + rest[end:]
+                rest = rest[:start] + own(address, "track.m3u8" if tag in LISTS else None) + rest[end:]
                 line = "#%s:%s" % (tag, rest)
             out.append(line)
     if master and not left:
@@ -324,7 +324,7 @@ def clock_time(text):
         return None
 
 
-def warp_mpd(provider, body, url, name, limit=None, ahead=None):
+def warp_mpd(provider, body, url, name, limit=None, ahead=None, history=None):
     """(a DASH manifest (bytes) read from url, where the source says to read it next or None). In place of every address
     in it is coax's, as name() gives it, resolved (a clock's is the time itself: coax's, plus ahead(its address) seconds): it has only local timing and single-file BaseURLs, and no
     Location, which is coax's to follow. name(address, ending) is coax's address of one file, and
@@ -347,6 +347,8 @@ def warp_mpd(provider, body, url, name, limit=None, ahead=None):
         root = None
     if root is None or _local(root) != "MPD":
         raise RelayError("manifest: the source sent no DASH manifest")
+    if history is not None:
+        history.append(dash_history(root))
     # A nested default namespace must not change the namespace of an unqualified root.
     if not root.tag.startswith("{"):
         for uri, prefix in spaces.items():

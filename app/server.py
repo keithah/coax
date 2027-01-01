@@ -105,7 +105,7 @@ RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/ma
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + ")"   # the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.track\.m3u8)"   # the same t=
 DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
@@ -3502,7 +3502,8 @@ class Handler(BaseHTTPRequestHandler):
         live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")
-        channel, provider, _entry, addresses = self._drm_source(uid, system, "stream", repeats=True)
+        states, kept = {}, []
+        channel, provider, entry, addresses = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
         found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
         if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")) \
                 or (under is None) == name.endswith(".dir"):
@@ -3547,7 +3548,8 @@ class Handler(BaseHTTPRequestHandler):
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
                 body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
-                                                lambda address: self.app.drm.ahead(address, clock))
+                                                lambda address: self.app.drm.ahead(address, clock), history=kept)
+                self._remember_rewind(provider, entry, system, states, kept)
                 self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
@@ -3558,12 +3560,18 @@ class Handler(BaseHTTPRequestHandler):
                 query = "?t=" + self.media_token if self.media_token else ""
                 # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
                 limit = None if live else self.app.limit_of(*self._viewer())
+                playlist = body.decode("utf-8", "replace")
                 text, master = drmrelay.warp_playlist(
-                    body.decode("utf-8", "replace"), at,
-                    lambda address, ending: address if live and ending != "m3u8" else
+                    playlist, at,
+                    lambda address, ending: address if live and not (ending or "").endswith("m3u8") else
                     self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
                 if limit and not master and url == origin[1]:
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
+                # Measure the selected video playlist before stripping its start tag. Audio, subtitles
+                # and I-frame playlists can have shorter windows and must not overwrite this measurement.
+                if not live and not master and not name.endswith(".track.m3u8"):
+                    self._remember_rewind(provider, entry, system, states, [rewind.hls_history(playlist)],
+                                          rewind.hls_starts_in_past(playlist))
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
             self._drm_failed(channel, system, "stream", "not read%s: %s" % ("" if live else " through WARP", exc), True)

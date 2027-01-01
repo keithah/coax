@@ -975,7 +975,14 @@ An index is given up when less than 500 MB of the volume is free (`RESERVE`), wi
 enough disk space"), to keep room for the downloads and lineup files. That is checked at the start and at each batch of
 programs, not while the SQL and search indexes are built: a finished index can leave less than that free.
 
-**Rows.** `Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
+`Writer.commit()` carries earlier listings only for returning channels with the same source `origin` (including XMLTV).
+Within the 24-hour window, completed shows and already-started shows with explicit stops must end by the first
+new listing. A declared channel with no listings keeps only completed shows. The index records `last_fresh_id`
+before copying history. Sports matching uses `Reader.programs(..., fresh_only=True)` to exclude copied rows.
+
+**Rows.** `Browser.programmes()` first uses live source selection. For past windows it caches a second set of
+rows across lineups for only the channels missing live sources, then filters to the requested lineup.
+`Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
 (`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls
 `Browser.prepare` at every check (60 s): once a request has built rows in this process, it builds them again when an index
 file is new (at least hourly, after the `events` rebuild), so the next request does not wait. Before that it does nothing:
@@ -1353,8 +1360,7 @@ Stream ids, URLs and credentials never reach the browser.
   proves pairing. Transient variant failures allow another sync after one hour on the primary stream.
   A Widevine companion waits for its weekly preview because asking again can open a provider session. Definite failures use the usual TTL.
   Newer playback measurements, including DASH manifest updates, win for that
-  channel and key system. Unknown channels use a source estimate from plays in the past seven days. Guide refreshes keep completed listings and already-started shows with explicit ends before
-  the new feed starts for returning channels on the same source, within the 24-hour window.
+  channel and key system. Unknown channels use a source estimate from plays in the past seven days.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

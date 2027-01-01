@@ -388,13 +388,13 @@ class Browser:
         cfg = cfg if cfg is not None else self._get_config()
         listed = {ch["id"] for ch in output.listed_channels(cfg, lineup_id)}
         ch_names = {ch.get("id"): ch.get("name") or "" for ch in cfg.get("channels") or []}
-        rows = [row for row in self._all_rows(include_dvr_hidden=include_dvr_hidden, config=cfg)
-                if row.kind == "coax" and row.channel_id in listed]
-        # Keep live source priority intact. Only fill missing rows from the retained schedule.
-        missing = {row.channel_id for row in rows if not row.source}
-        if missing and start < int(self._now()):
-            rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history_ids=frozenset(missing))
-                        if row.channel_id in missing)
+        live = self._all_rows(include_dvr_hidden=include_dvr_hidden, config=cfg)
+        rows = [row for row in live if row.kind == "coax" and row.channel_id in listed]
+        # Build once for all missing sources across lineups. Never replace a live source.
+        if start < int(self._now()) and any(not row.source for row in rows):
+            missing = frozenset(row.channel_id for row in live if row.kind == "coax" and not row.source)
+            rows.extend(row for row in self._all_rows(include_dvr_hidden, cfg, history_ids=missing)
+                        if row.channel_id in listed)
         # Group coax channel_ids by their (source, channel) index key — one Reader.programs call per group.
         groups = {}
         for row in rows:
