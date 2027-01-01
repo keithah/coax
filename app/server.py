@@ -532,7 +532,13 @@ class App:
         # keeping a lock over catalog reads, grouping or matching.
         with self.suggestions_lock:
             draft = self.suggestions
-        pending = copy.deepcopy(draft.get("pending") or {})
+        pending = draft.get("pending") or {}
+        if changes:
+            # A save (including a single-channel retry) only applies requested additions.
+            # A provider refresh still revisits every affected held choice.
+            ids = {cid for cid, _, _ in requested}
+            pending = {cid: pending[cid] for cid in ids if cid in pending}
+        pending = copy.deepcopy(pending)
         entries = {}
         stamps = {}
 
@@ -557,6 +563,9 @@ class App:
                 if not isinstance(b, dict):
                     continue
                 pid, sid = str(b.get("provider")), str(b.get("stream_id"))
+                selected = (cid, pid, sid) in requested
+                if changes and not selected:
+                    continue
                 if refreshed and pid != refreshed and not any(r["provider"] == refreshed for r in channel["streams"]):
                     continue
                 if index is None:
@@ -568,7 +577,6 @@ class App:
                     continue
                 st = backups.review_candidate(entry(pid), pid, sid,
                                               lambda peers: _picked_streams(providers[pid], peers, allowed))
-                selected = (cid, pid, sid) in requested
                 if not st:
                     if selected:
                         label = f"Channel {cid}, backup {pid}/{sid}"
@@ -582,8 +590,6 @@ class App:
                 if not primary:
                     # Neither a missing candidate nor a missing main feed can
                     # safely clear a conflict. Leave unrelated choices alone.
-                    if changes and not selected:
-                        continue
                     if not b.get("main_missing"):
                         if not backups.needs_review(b.get("reason")):
                             b["reason"] = backups.MAIN_MISSING
@@ -613,7 +619,7 @@ class App:
                         if not unmatched:
                             b.update(reason="", checked=False, sure=False, score=0)
                             changed = True
-                        if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
+                        if selected and (not b.get("checked") or rev is None):
                             stale = True
                         continue
                 if st["_station"] and st["_station"] == channel.get("guide", {}).get("station_id"):
@@ -625,7 +631,7 @@ class App:
                     score = b.get("score")
                     b.update(reason=reason, checked=False, sure=False, score=min(score, .60) if isinstance(score, (float, int)) else .60)
                     changed = True
-                if (cid, pid, sid) in requested and (not b.get("checked") or rev is None):
+                if selected and (not b.get("checked") or rev is None):
                     stale = True
 
         if changed:
