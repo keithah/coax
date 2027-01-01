@@ -51,6 +51,8 @@ class Discovery:
         mode = state.get("mode", "free")
         if state.get("state") == "connected" and mode != "off":
             return remote_origin(state.get("url")), mode, False
+        if state.get("state") == "starting" and mode != "off" and not self.published:
+            return "", mode, True
         if state.get("state") in ("starting", "restarting") and mode == self.tunnel_mode:
             # A quick tunnel has no address until cloudflared reports one.
             # An account tunnel already knows its configured hostname.
@@ -60,10 +62,6 @@ class Discovery:
             if self.published and (not url or remote_origin(url) == self.published):
                 return self.published, mode, True
         return "", None, False
-
-    def address(self):
-        url, _, restarting = self._target()
-        return "" if restarting else url
 
     def call(self, path, **body):
         if not SERVICE.startswith("https://"):
@@ -90,7 +88,7 @@ class Discovery:
 
     def sync(self):
         url, mode, restarting = self._target()
-        if restarting:
+        if restarting and url:
             self.until = 0
             return
         if self.published and url != self.published:
@@ -100,7 +98,7 @@ class Discovery:
             if time.monotonic() < self.remove_until:
                 self.call("/remove")
                 self.remove_until = 0
-            if self.app.store.get()["access"]["remote_discovery"]:
+            if not restarting and self.app.store.get()["access"]["remote_discovery"]:
                 return "check that an account exists and the tunnel or public HTTPS address is available"
             return
         now = time.monotonic()
@@ -144,14 +142,14 @@ class Discovery:
             self.wake.clear()
             try:
                 failure = self.sync()
+                if previous and failure is None and self.active():
+                    log.info("Remote discovery sync recovered.")
             except Unavailable as exc:
                 failure = str(exc)
             except Exception as exc:  # noqa: BLE001 - never log request details or credentials
                 failure = type(exc).__name__
             if failure != previous:
-                if failure is None:
-                    log.info("Remote discovery sync recovered.")
-                else:
+                if failure is not None:
                     log.warning("Remote discovery unavailable (%s). Retrying.", failure)
                 previous = failure
             self.wake.wait(15)

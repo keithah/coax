@@ -14,6 +14,22 @@ PAIRING = Path(__file__).resolve().parents[1] / "pairing"
 
 @unittest.skipUnless(NODE, "node is not installed")
 class PairWorkerTests(unittest.TestCase):
+    def test_upgrade_preserves_live_budgets_on_repeat(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE claim_attempts(id TEXT PRIMARY KEY, handle TEXT, bucket TEXT, expires INTEGER);
+            CREATE INDEX claim_failures ON claim_attempts(bucket,expires) WHERE bucket IS NOT NULL;
+            INSERT INTO claim_attempts VALUES ('a','h','network',unixepoch()+60),('b','h',NULL,unixepoch()+60);
+        """)
+        for _ in range(2):
+            for file in ("schema.sql", "upgrade-claims.sql"):
+                db.executescript((PAIRING / file).read_text())
+            self.assertEqual(db.execute("SELECT bucket FROM claim_attempts ORDER BY id").fetchall(),
+                             [("network",), ("b",)])
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("INSERT INTO claim_attempts VALUES ('c','h',NULL,1)")
+
     def test_worker(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "db.sqlite"

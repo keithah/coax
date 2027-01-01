@@ -89,7 +89,10 @@ class TunnelTests(unittest.TestCase):
         return self.t
 
     def test_free_reads_address_and_connects(self):
-        t = self.start(mode="free")
+        connected = mock.Mock()
+        self.t = t = tunnelmod.Tunnel(FakeStore({"mode": "free"}), binary=self.binary, on_connected=connected)
+        t.apply()
+        self.assertTrue(self.wait(lambda: connected.called))
         self.assertTrue(self.wait(lambda: t.status()["state"] == "connected"), t.status())
         self.assertEqual(t.status()["url"], "https://quiet-fox-runs.trycloudflare.com")
         run = self.runs()[0]

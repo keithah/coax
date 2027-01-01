@@ -410,7 +410,7 @@ def main(argv=None):
                   servermod.TUNNEL_PORT, exc)
     try:
         if tunnel is not None:
-            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
+            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store, on_connected=app.discovery.wake.set)
             store.listeners.append(app.tunnel.on_config)
             app.tunnel.apply()
     except Exception:  # noqa: BLE001 - coax works without remote access

@@ -25,10 +25,11 @@ CONNECTED = "Registered tunnel connection"
 
 
 class Tunnel:
-    def __init__(self, store, binary="cloudflared", port=PORT):
+    def __init__(self, store, binary="cloudflared", port=PORT, *, on_connected=None):
         self.store = store
         self.binary = binary
         self.port = port
+        self.on_connected = on_connected
         self._lock = threading.Lock()      # one apply or stop at a time
         self._run = None                   # the current run: {"stop": Event, "thread", "proc"}
         self._state = {"state": "off", "url": "", "error": ""}
@@ -125,6 +126,8 @@ class Tunnel:
                     self._set(url=found.group(0))
                 if CONNECTED in line:
                     self._set(state="connected", error="")
+                    if self.on_connected:
+                        self.on_connected()
                 elif " ERR " in line:
                     log.warning("tunnel: %s", line[:300])
         except (OSError, ValueError):   # the pipe was closed under it

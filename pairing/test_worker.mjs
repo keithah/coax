@@ -61,7 +61,7 @@ test("reject invalid requests before rate accounting and separate poll limits", 
   assert.deepEqual(keys, []);
   assert.equal((await post("/start", "{".padEnd(2048), env)).status, 400);
   assert.equal(keys.length, 1);
-  for (const ip of ["2001:db8::1", "2001:0db8:0:0:1:2:3:4", "2001:db8:1::1"]) {
+  for (const ip of ["2001:db8::1", "2001:0db8:0:0:1:2:3:4", "2001:db8:0:1::1"]) {
     assert.equal((await post("/claim", {}, env, ip)).status, 400);
   }
   assert.equal(keys[1], keys[2]);
@@ -257,19 +257,21 @@ test("claim limits follow handles across networks and networks across handles", 
   await post("/remove", {key: keys[0]}, env);
   await register(keys[0]);
   assert.equal(await claim(keys[0], "223458"), 429);
-  // Use different handles and IPv6 privacy addresses in one /64.
+  // Use different handles and /64s in one /48.
   for (let i = 0; i < 9; i++) {
-    assert.equal(await claim(keys[1 + i % 3], "123456", "2001:db8::" + i), 400);
+    assert.equal(await claim(keys[1 + i % 3], "123456", `2001:db8:0:${i}::1`), 400);
   }
   const statuses = await Promise.all(keys.slice(1, 3).map(key => claim(key, "123456", "2001:db8::a")));
   assert.deepEqual(statuses.sort(), [400, 429]);
   assert.equal(await claim(keys[4], "123457", "2001:db8::b"), 429);
   // Same URL and prefix on an independent network can still claim the code.
   assert.equal(await claim(keys[4], "123457", "2001:db8:1::b"), 200);
+  DB.prepare(`WITH RECURSIVE rows(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM rows WHERE i<1500)
+    INSERT INTO claim_attempts SELECT 'old'||i,'old','old',unixepoch() FROM rows`).run();
   now += 60000;
   assert.equal(await claim(keys[0], "223458", "2001:db8::b"), 200);
   await worker.scheduled(null, {DB});
-  const bucket = createHash("sha256").update("network:2001:db8:0:0::/64").digest("hex");
+  const bucket = createHash("sha256").update("network:2001:db8:0::/48").digest("hex");
   assert.deepEqual(DB.prepare("SELECT bucket FROM claim_attempts").first(), {bucket});
   assert.deepEqual(DB.prepare("SELECT count(*) AS n FROM claim_attempts").first(), {n: 1});
 });

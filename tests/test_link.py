@@ -406,7 +406,7 @@ class LinkApiTests(ClientApiCase):
             post.assert_not_called()
 
     def test_discovery_retries_unexpected_errors_without_logging_private_details(self):
-        service = self.app.discovery
+        service = self.discovery()
         with mock.patch.object(service, "sync", side_effect=[RuntimeError("private"), None]) as sync, \
                 mock.patch.object(service.wake, "wait", lambda _: setattr(service, "stopped", sync.call_count >= 2)), \
                 self.assertLogs("coax.discovery") as logs:
@@ -471,6 +471,26 @@ class LinkApiTests(ClientApiCase):
         service.call.assert_called_once_with("/remove")
         self.assertFalse(service.active())
         self.assertFalse(self.app.links.items)
+
+    def test_discovery_waits_for_tunnel_and_disable_is_not_recovery(self):
+        service = self.app.discovery
+        self.store.update(lambda c: c["access"].update(remote_discovery=True))
+        with mock.patch.object(self.app, "tunnel") as tunnel, mock.patch.object(service, "call") as call:
+            tunnel.status.return_value = {"state": "starting", "mode": "free"}
+            self.assertIsNone(service.sync())
+            call.assert_not_called()
+            tunnel.status.return_value = {"state": "error", "mode": "free"}
+
+            def advance(_):
+                if self.store.get()["access"]["remote_discovery"]:
+                    self.store.update(lambda c: c["access"].update(remote_discovery=False))
+                else:
+                    service.stopped = True
+
+            with mock.patch.object(service.wake, "wait", advance), self.assertLogs("coax.discovery") as logs:
+                service.run()
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("unavailable", logs.output[0])
 
     def test_discovery_logs_missing_origin_once_until_recovery(self):
         service = self.app.discovery
@@ -692,7 +712,7 @@ class LinkApiTests(ClientApiCase):
 
         service.call.side_effect = reply
         for failure in ("/claim", "/ready", "timeout"):
-            service.published = service.address()
+            service.published = "https://tv.example.org"
             self.assertEqual(self.approve("123456", "Sam")[0], 503)
             self.assertEqual(self.poll(link)[1]["status"], "expired")
 
@@ -705,7 +725,7 @@ class LinkApiTests(ClientApiCase):
             self.store.update(lambda c: c["access"].update(remote_url="https://other.example.org"))
             if sync:
                 service.sync()
-                service.call.assert_called_with("/register", id=self.app.identity["id"], url=service.address())
+                service.call.assert_called_with("/register", id=self.app.identity["id"], url="https://other.example.org")
             else:
                 self.assertEqual(self.poll(link)[1]["status"], "expired")
             self.store.update(lambda c: c["access"].update(remote_url="https://tv.example.org"))

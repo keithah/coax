@@ -15,16 +15,16 @@ function origin(url) {
 }
 
 // Group IPv6 privacy addresses on the same /64. Cloudflare supplies this header.
-function clientNetwork(ip) {
+function clientNetwork(ip, bits) {
   if (!ip?.includes(":")) return ip;
   const [left, right] = ip.split("::");
   const start = left ? left.split(":") : [];
   const end = right ? right.split(":") : [];
   const words = [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill("0"), ...end];
-  return words.slice(0, 4).map(word => parseInt(word, 16).toString(16)).join(":") + "::/64";
+  return words.slice(0, bits / 16).map(word => parseInt(word, 16).toString(16)).join(":") + "::/" + bits;
 }
 
-async function api(path, b, db, network) {
+async function api(path, b, db, ip) {
   const now = Math.floor(Date.now() / 1000);
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   if (path === "/start" && valid(b.proof)) {
@@ -68,7 +68,7 @@ async function api(path, b, db, network) {
     // D1 runs a batch as one transaction. Only an admitted attempt checks
     // the code. Its unique id gates consumption even across simultaneous claims.
     const attempt = crypto.randomUUID();
-    const bucket = await digest("network:" + network);
+    const bucket = await digest("network:" + clientNetwork(ip, 48));
     const [lease, admission, claim] = await db.batch([
       query("SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch()", handle),
       query(`INSERT INTO claim_attempts(id,handle,bucket,expires)
@@ -96,9 +96,7 @@ export default {
   async scheduled(_, env) {
     // Keep the old address for renewal checks while a claimed ticket is live.
     await env.DB.batch([
-      env.DB.prepare(`DELETE FROM claim_attempts WHERE rowid IN (
-        SELECT rowid FROM claim_attempts WHERE expires<=unixepoch() ORDER BY expires LIMIT 1000
-      )`),
+      env.DB.prepare("DELETE FROM claim_attempts WHERE expires<=unixepoch()"),
       env.DB.prepare("DELETE FROM pairs WHERE expires<=unixepoch()"),
       env.DB.prepare("DELETE FROM servers WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM pairs WHERE pairs.handle=servers.handle)")
     ]);
@@ -113,12 +111,12 @@ export default {
     if (req.method !== "POST" || req.headers.get("content-type")?.split(";")[0] !== "application/json"
         || !/^\d+$/.test(length) || Number(length) > 2048) return invalid();
     if (!["/poll", "/start", "/resolve", "/register", "/remove", "/claim", "/ready"].includes(u.pathname)) return invalid();
-    const network = clientNetwork(req.headers.get("cf-connecting-ip"));
-    const key = u.pathname + ":" + network;
+    const ip = req.headers.get("cf-connecting-ip");
+    const key = u.pathname + ":" + clientNetwork(ip, 64);
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
     if (!(await limiter.limit({key})).success) return reply({}, 429);
     const b = await req.json().catch(() => null);
-    return b && typeof b === "object" ? api(u.pathname, b, env.DB, network) : invalid();
+    return b && typeof b === "object" ? api(u.pathname, b, env.DB, ip) : invalid();
   }
 };
 

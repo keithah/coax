@@ -85,15 +85,25 @@ For an existing deployment, apply `schema.sql` to D1 before deploying the
 updated Worker. It adds the claim_attempts table and indexes and preserves
 existing registrations and tickets.
 
+If claim_attempts already has a nullable bucket, CREATE TABLE IF NOT EXISTS
+leaves it unchanged. After schema.sql, run
+`wrangler d1 execute coax-pair --remote --file=upgrade-claims.sql` before
+deploying. Use --local for a development database. This rebuilds only
+claim_attempts with a required bucket and replaces the old claim_failures
+index. Repeating the upgrade preserves live attempts. A legacy null bucket
+uses its attempt ID to retain the handle count without grouping unrelated
+networks. Existing IPv6 hashes cannot be regrouped and count only toward
+the handle limit for their remaining lifetime of at most one minute.
+
 D1 checks two rolling limits before consuming a code. Each registered
 handle gets five attempts per minute across networks and renewals. Each
-source IPv4 address or IPv6 /64 gets ten per minute across handles and
-Cloudflare locations. The edge limits also apply. Successful and failed
+source IPv4 address or IPv6 /48 gets ten per minute across handles and
+Cloudflare locations. The edge still groups IPv6 by /64. Successful and failed
 claims count. An expired registration or a throttled claim spends no D1
 budget. Each row holds a random ID, handle, SHA-256 digest of the network
 from CF-Connecting-IP and expiry. Treat network hashes as sensitive because
-addresses can be guessed. The scheduled task removes up to 1,000 expired
-rows per run. Older bucket values expire normally.
+addresses can be guessed. The scheduled task removes all expired
+attempts every five minutes.
 
 Registration is open and server addresses are self-reported. Sharing a
 limit by address would let another registration block your server. Servers
