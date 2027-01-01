@@ -402,13 +402,18 @@ class App:
     def approve_remote(self, code, url, user, cap, linked_by, still, pin, top, profile, credential):
         """Keep the approval bound to the same address through both calls to the pairing service."""
         service = self.discovery
+        generation = service.generation
+
+        def unchanged():
+            return generation == self.store.discovery_generation and still()
+
         claimed = service.claim(code)
-        if service.active_url() != url:
+        if service.active_url() != url or generation != service.generation:
             raise lazy("app.discovery").Unavailable("remote address changed")
         if not claimed:
             return None
         proof, deadline = claimed
-        pending = self.links.remote(proof, url, user, cap, linked_by, still, pin, top, profile, deadline, credential)
+        pending = self.links.remote(proof, url, user, cap, linked_by, unchanged, pin, top, profile, deadline, credential)
         if not pending:
             return None
         device = None
@@ -416,7 +421,7 @@ class App:
             service.call("/ready", code=code, proof=proof, version=2)
             if service.active_url() != url:
                 raise lazy("app.discovery").Unavailable("remote address changed")
-            device = self.links.finish_remote(proof, pending, still)
+            device = self.links.finish_remote(proof, pending, unchanged)
             return device
         finally:
             if not device:
@@ -2574,6 +2579,8 @@ class Handler(BaseHTTPRequestHandler):
         token = self._cookie(authmod.COOKIE) if self.user and not local else None
         if not token:
             return body
+        if self.account and self.query.get("pairing") == "1":
+            body["pairing"] = self._pairing_identity(self.account, self.profile)
         # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
         self._send_bytes(200, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8",
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
@@ -2934,6 +2941,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "Sign in first.")
         tv = os.path.join(self.app.store.data_dir, "tv")
         return {"name": self.account["name"], "xtream_user": self.account["name"],
+                "pairing": self._pairing_identity(self.account, self.profile),
                 "web_player": not os.path.islink(tv) and os.path.isfile(os.path.join(tv, "index.html"))}
 
     def _need_device_or_home(self):
@@ -3980,6 +3988,13 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, KeyError, ValueError) as exc:
             log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
+    @staticmethod
+    def _pairing_identity(account, profile=None):
+        """Non-secret preconditions for the identity displayed at confirmation."""
+        profile = profile or next(p for p in account["profiles"] if p["owner"])
+        return {"expected_user": account["name"], "expected_profile": profile["name"],
+                "expected_profile_id": profile["id"]}
+
     def h_discovery(self):
         service = self.app.discovery
         active = service.active()
@@ -3987,7 +4002,7 @@ class Handler(BaseHTTPRequestHandler):
         account = self._cookie_account() if self.trusted else self.account
         signed_role = account["role"] if account and not self.device else None
         return {"signed_role": signed_role, "signed_user": account["name"] if signed_role else None, "enabled": self.app.store.get()["access"]["remote_discovery"],
-                "active": active,
+                "active": active, "pairing": self._pairing_identity(account) if signed_role else None,
                 "remember": lazy("app.discovery").SERVICE + "/#" + service.handle if active and signed_role == "admin" else ""}
 
     def h_client_link_approve(self):
@@ -4015,6 +4030,9 @@ class Handler(BaseHTTPRequestHandler):
                 self._as_cookie_account()
             if self.trusted or self.account.get("default"):
                 raise ApiError(403, "Sign in on your phone first.")
+            expected = self._pairing_identity(self.account, self.profile)
+            if any(key in body and body[key] != value for key, value in expected.items()):
+                raise ApiError(409, "Account or profile changed. Reopen Link a TV and confirm the code again.")
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()

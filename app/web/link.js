@@ -3,6 +3,7 @@
 // default user, and the page asks for the role without picking one (and for that user's PIN when it has one).
 // QR links use ?code= for local codes and ?away= for eight-character codes. The latter takes precedence
 // and hides the QR code on arrival.
+import { confirmDialog } from "./ui.js";
 import { qrcode } from "./vendor/qrcode.mjs";
 
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
@@ -11,6 +12,7 @@ import { isAwayCode, awayWarning, approvalMessage } from "./pairing.js";
 const $ = (id) => document.getElementById(id);
 const form = $("linkForm");
 const SIGN_IN = "/login.html?next=" + encodeURIComponent(location.pathname + location.search);
+let pairing;
 let resetAccount = () => {};
 let most = null;     // the highest role the TV can be given
 let away = false;
@@ -68,7 +70,7 @@ function drawQr() {
 
 async function start() {
   try {
-    const me = await ask("/api/auth/me");
+    const me = await ask("/api/auth/me?pairing=1");
     if (!me.user) { location.replace(SIGN_IN); return; }
     local = me.local;
     let status, discoveryError;
@@ -86,6 +88,7 @@ async function start() {
     }
     // Without a sign-in the profiles are the default user's, and its main one has its role.
     const main = local && (await ask("/client/v1/profiles")).find((p) => p.owner);
+    pairing = me.local ? status?.pairing : me.pairing;
     resetAccount = () => {
       const remote = awayCode();
       if (most && !remote && !away) return;
@@ -128,7 +131,14 @@ form.addEventListener("submit", async (e) => {
     const body = { user_code: form.elements.code.value, role: form.elements.role.value };
     if (away) {
       form.elements.role.value = "viewer";
-      Object.assign(body, { away: true, own: true, role: "viewer" });
+      if (!pairing) throw new Error("Reload this page and sign in before linking a remote TV.");
+      const approved = await confirmDialog({
+        title: `Link TV with code ${body.user_code}?`,
+        message: `${awayWarning} Approving as ${pairing.expected_user}, profile ${pairing.expected_profile} at ${location.origin}.`,
+        confirm: "Approve",
+      });
+      if (!approved || form.elements.code.value !== body.user_code) return;
+      Object.assign(body, pairing, { away: true, own: true, role: "viewer" });
     }
     if (!$("linkPinField").hidden) body.pin = form.elements.pin.value;
     const done = await ask("/client/v1/link/approve", body);

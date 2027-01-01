@@ -54,6 +54,7 @@ const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", 
 el("linkNote").textContent = %s;
 el("linkForm").elements = { code: el("linkCode"), role: el("linkRole"), pin: el("linkPin") };
 const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
+let confirmDialog = async () => true;
 const sentBodies = [];
 const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (%s && url === "/api/discovery") throw Error(); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
 %s
@@ -64,7 +65,7 @@ setTimeout(async () => {
   %s
   console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
 }, 20);""" % (json.dumps(address), json.dumps(re.search(r'id="linkNote">([^<]+)', source("../link.html"))[1]),
-                json.dumps(fail_discovery), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
+                json.dumps(fail_discovery), json.dumps(list(profiles)), json.dumps(dict(me, pairing={"expected_user": "Sam", "expected_profile": "Kids", "expected_profile_id": "p_1"})), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
 
     def test_at_home_without_a_sign_in_the_visitor_picks_only_the_role(self):
         look = "more.push([els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
@@ -107,7 +108,17 @@ setTimeout(async () => {
             await pending;
             more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
         """, edit=False)
-        self.assertEqual(got["more"], [True, 1, "9P2D7K4M", False])
+        self.assertEqual(got["more"], [True, 0, "9P2D7K4M", False])
+
+    def test_remote_confirmation_cancellation_sends_nothing(self):
+        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+            confirmDialog = async ({title, message}) => { more.push(title, message); return false; };
+            await els.linkForm.on.submit({preventDefault() {}});
+            more.push(sentBodies.length, els.linkBtn.disabled);
+        """, edit=False)
+        self.assertIn("7K4M9P2D", got["more"][0])
+        self.assertIn("Sam, profile Kids", got["more"][1])
+        self.assertEqual(got["more"][2:], [0, False])
 
     def test_active_discovery_without_a_handle_never_shows_a_tunnel_error(self):
         got = self.page("https://coax.example.org/link.html",
@@ -159,7 +170,8 @@ setTimeout(async () => {
                 if signed:
                     self.assertEqual(got["more"][2], ["viewer"])
                 self.assertEqual(got["more"][3:], [
-                    {"user_code": "7K4M9P2D", "role": "viewer", "away": True, "own": True} if signed else None,
+                    {"user_code": "7K4M9P2D", "role": "viewer", "away": True, "own": True,
+                     "expected_user": "Sam", "expected_profile": "Kids", "expected_profile_id": "p_1"} if signed else None,
                     "", False, {"user_code": "ABC123", "role": "viewer", "pin": "246824"}])
 
     def test_manual_entry_note_returns_after_clearing_away_code(self):
@@ -216,7 +228,7 @@ setTimeout(async () => {
         got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})
         self.assertEqual(got["shown"], ["k7m2xq", False, "http://192.168.1.50:7780/link.html?code=k7m2xq", True])
         self.assertEqual(got["then"], "http://192.168.1.50:7780/link.html?code=abc9")
-        self.assertEqual(got["asked"], [["/api/auth/me", False]])
+        self.assertEqual(got["asked"], [["/api/auth/me?pairing=1", False]])
 
     def test_the_code_survives_the_sign_in(self):
         got = self.page("https://coax.example.com/link.html?code=k7m2xq", {})

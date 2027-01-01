@@ -672,6 +672,8 @@ paths:
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
         For Away from home, show the eight characters and ask the user to confirm they match their TV
         before submitting, even for a prefilled or nearby code. Require a signed-in account even at home.
+        Display the account, open profile and origin. Send the expected identity below for remote codes.
+        A mismatch returns 409 before consuming the code. Reload the account and confirm again.
         The TV receives Viewer access only. Approval lasts for the remaining time on the original ten-minute code.
         If the TV shows six digits, get a new code.
         A browser requesting its own account without a session gets 401.
@@ -694,6 +696,9 @@ paths:
                   description: The most the TV can do. Remote codes grant persistent Viewer-only access; remote-paired devices cannot elevate with a profile PIN, manage the account, or approve other devices. Local codes default to the caller's role.
                   $ref: "#/components/schemas/Role"
                 away: {type: boolean, description: "True requires an eight-character Crockford Base32 code or returns 400. Eight-character codes automatically use remote discovery. Legacy six-digit remote codes are rejected. A signed-in browser or app can approve. Local codes always contain a letter."}
+                expected_user: {type: string, description: "Displayed account name from /client/v1/me or profiles/select."}
+                expected_profile: {type: string, description: "Displayed profile name, when supplied by the server."}
+                expected_profile_id: {type: string, description: "Displayed profile's stable profile_id, when available."}
                 own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
@@ -715,6 +720,7 @@ paths:
                   role: {$ref: "#/components/schemas/Role"}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
+        "409": {description: "Account or profile changed. No code was claimed."}
         "403":
           description: |
             A remote approval without a named account or with a role above Viewer, any approval by

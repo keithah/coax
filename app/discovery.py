@@ -33,6 +33,7 @@ class Discovery:
         self.app = app
         self.key = hmac.digest(app.identity["key"].encode(), b"coax remote registration v1", "sha256").hex()
         self.handle = hashlib.sha256(self.key.encode()).hexdigest()
+        self.generation = app.store.discovery_generation
         self.published = ""
         self.tunnel_mode = None
         self.until = 0
@@ -84,6 +85,16 @@ class Discovery:
         raise Unavailable(f"{path} invalid response")
 
     def sync(self):
+        # An off/on cycle may be invisible to the wake event, even during a
+        # successful renewal. Withdraw the previous registration before reuse.
+        generation = self.app.store.discovery_generation
+        if generation != self.generation:
+            self.published, self.until, self.tunnel_mode = "", 0, None
+            self.app.links.cancel_all_remote()
+            if time.monotonic() < self.remove_until:
+                self.call("/remove")
+            self.remove_until = 0
+            self.generation = generation
         url, mode, restarting = self._target()
         if restarting and url:
             self.until = 0
@@ -103,14 +114,18 @@ class Discovery:
             # Even a lost response may have registered this server.
             self.remove_until = now + 305
             self.call("/register", id=self.app.identity["id"], url=url)
+            if generation != self.app.store.discovery_generation:
+                self.wake.set()
+                return
             self.published, self.until = url, now + 295
         self.tunnel_mode = mode
 
     def registration(self, *, check_accounts=True):
         """Keep the eligible address during a renewal lapse, but suspend redemption."""
+        generation = self.generation
         url = self.published
         target, _, restarting = self._target(check_accounts=check_accounts)
-        if not url or url != target:
+        if not url or url != target or generation != self.app.store.discovery_generation:
             return "", False
         return url, not restarting and time.monotonic() < self.until
 

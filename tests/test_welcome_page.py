@@ -27,7 +27,8 @@ const submit = async () => { await el("tvCode").listeners.submit({ preventDefaul
 const shown = () => ["welcome", "watchHere", "apple", "android", "kodi", "iptv", "tvCode"].filter((id) => !el(id).hidden);
 """
 
-WELCOME = {"name": "Mia", "web_player": False, "xtream_user": "Mia"}
+PAIRING = {"expected_user": "Mia", "expected_profile": "Family", "expected_profile_id": "p_1"}
+WELCOME = {"pairing": PAIRING, "name": "Mia", "web_player": False, "xtream_user": "Mia"}
 NONE = {"APPLE_APP_URL": "", "ANDROID_APP_URL": "", "KODI_ADDON_URL": ""}
 # Ids that start hidden in welcome.html; test_the_markup_hides_what_the_fake_says keeps the two alike.
 HIDDEN = ["welcome", "welcomeError", "watchHere", "apple", "android", "kodi", "codeError", "codeDone", "appOut"]
@@ -80,7 +81,7 @@ console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
         got = self.run_js("""el("code").value = "0A23 B45C"; await submit();
 console.log(JSON.stringify([sent.at(-1)[2], el("codeDone").textContent]));""",
                           approve=(200, {"away": True, "device_name": "Remote TV abc123", "away_url": "https://tv.example.org"}))
-        self.assertEqual(got, [{"user_code": "0A23 B45C", "own": True, "role": "viewer"},
+        self.assertEqual(got, [{"user_code": "0A23 B45C", "own": True, "role": "viewer", **PAIRING},
                                "Approved Remote TV abc123. Choose Connect only if the TV shows https://tv.example.org."])
 
     def test_a_wrong_code_says_why(self):

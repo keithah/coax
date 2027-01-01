@@ -1155,7 +1155,7 @@ class Links:
             if approval["url"] != url or not authorized(approval):
                 del self.items[key]
                 return "expired"
-            if approval["redeeming"] or too_soon(approval):
+            if approval["redeeming"] or time.monotonic() < approval.get("retry_at", 0) or too_soon(approval):
                 return "slow_down"
             ready = approval["ready"] and active
 
@@ -1173,7 +1173,7 @@ class Links:
             if not create:
                 del self.items[key]
                 return "expired"
-            if approval["redeeming"]:
+            if approval["redeeming"] or time.monotonic() < approval.get("retry_at", 0):
                 return "slow_down"
             approval["redeeming"] = True
 
@@ -1189,10 +1189,10 @@ class Links:
         with self.lock:
             if not current(approval):
                 return "expired"
-            url, active = registration()
             # Automatic eviction takes only the credential store lock. Hold it
             # through insertion, in the same sessions-before-devices order as restore.
             with credential_lock(approval["credential"]):
+                url, active = registration()
                 if not current(approval):
                     return "expired"
                 if not authorized(approval) or approval["url"] != url:
@@ -1200,6 +1200,7 @@ class Links:
                     return "expired"
                 if result == "slow_down":
                     approval["redeeming"] = False
+                    approval["retry_at"] = time.monotonic() + 60  # Worker Retry-After, never extend deadline
                     return result if active else "pending"
                 del self.items[key]
                 return create() if active and result == "ready" else "expired"

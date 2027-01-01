@@ -1138,6 +1138,7 @@ class ConfigStore:
         self._lock = threading.RLock()
         self._cfg = None
         self._unseen = None       # the config listeners last saw, while a newer one waits to be delivered
+        self.discovery_generation = 0  # changes even when consecutive saves coalesce before notification
         self._notifying = False   # one thread delivers at a time, so listeners see saves in commit order
         # Change hooks: each is called as listener(old_cfg, new_cfg) after update() or replace() swaps in a config.
         self.listeners = []
@@ -1213,6 +1214,10 @@ class ConfigStore:
             cfg = fill_defaults(cfg)
             validate(cfg)
             self._write(cfg)
+            before, after = self._cfg["access"], cfg["access"]
+            if before["remote_discovery"] and (not after["remote_discovery"] or
+                                               remote_origin(before["remote_url"]) != remote_origin(after["remote_url"])):
+                self.discovery_generation += 1
             old, self._cfg = self._cfg, cfg
             if self._unseen is None:
                 self._unseen = old

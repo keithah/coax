@@ -25,6 +25,7 @@ async function ask(url, method = "GET", body) {
   return data;
 }
 
+let pairing;
 async function start() {
   for (const [id, url] of [["apple", APPLE_APP_URL], ["android", ANDROID_APP_URL], ["kodi", KODI_ADDON_URL]]) {
     if (!url) continue;
@@ -33,6 +34,7 @@ async function start() {
   }
   try {
     const me = await ask("/api/welcome");
+    pairing = me.pairing;
     $("address").textContent = location.origin;
     $("xtreamUser").textContent = me.xtream_user;
     $("watchHere").hidden = !me.web_player;
@@ -63,16 +65,17 @@ $("tvCode").addEventListener("submit", async (e) => {
   try {
     const body = { user_code: $("code").value, own: true };
     if (isAwayCode(body.user_code)) {
+      if (!pairing) throw new Error("Reload this page and sign in before linking a remote TV.");
       const approved = await confirmDialog({
         title: `Link TV with code ${body.user_code}?`,
-        message: `${awayWarning} Approving as ${$("xtreamUser").textContent} at ${location.origin}.`,
+        message: `${awayWarning} Approving as ${pairing.expected_user}, profile ${pairing.expected_profile} at ${location.origin}.`,
         confirm: "Approve",
       });
-      if (!approved) {
+      if (!approved || $("code").value !== body.user_code) {
         $("code").focus();
         return;
       }
-      body.role = "viewer";
+      Object.assign(body, pairing, { role: "viewer" });
     }
     const done = await ask("/client/v1/link/approve", "POST", body);
     show("codeDone", approvalMessage(done));

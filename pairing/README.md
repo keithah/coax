@@ -69,7 +69,11 @@ entered HTTPS address. A signed-in app or web browser can submit the code direct
 While showing the code, the TV advertises `coax-ABCD1234` (using the actual code)
 as a `_coax-pair._tcp` service via Bonjour or Android NSD. Phones read only the
 instance name. They never connect to an advertised endpoint. The approval prompt
-requires confirmation and uses viewer access. After sign-in, the server claims
+requires confirmation of all eight characters, the server, account and profile,
+and uses Viewer access. The approving client passes the displayed account as
+`expected_user` and, when available, `expected_profile` and `expected_profile_id`.
+A mismatch with the current identity returns 409 before any claim. Refresh and
+confirm again. These fields are preconditions only and cannot select another account. After sign-in, the server claims
 once via `/claim` `{key,code,version:2}`, receiving `{proof,remaining}`, where
 `remaining` is the positive integer number of seconds left at the directory's
 transaction time. The server caps its local approval to that deadline, not a
@@ -81,6 +85,11 @@ original secret directly to the server's link/poll endpoint with the prefix
 `{key,proof,version:2}`; the directory atomically verifies the live ready session,
 matching handle and active registration, then retires it. Neither the TV secret
 nor the coax device token ever transits the Worker.
+
+A directory 429 on redemption suspends further redemption attempts for that proof
+for 60 seconds, even when the TV polls sooner. The original expiry still applies.
+Disabling discovery or changing its configured origin invalidates previous
+approvals even if the same address is restored before the next renewal.
 
 The TV can retire its attempt with `/cancel` `{ticket}`, including before claim
 or after the target has been revealed. `/cancel` and `/redeem` are competing
