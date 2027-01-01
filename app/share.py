@@ -264,6 +264,8 @@ class Share:
             viewer.at, viewer.tables = plan[1:3]
             viewer.join_clock = True
             self._pictures.join_until = time.monotonic() + 10
+            self._pictures.joiner = viewer
+            self._pictures.can_adjust = False
             return True
 
     def remove(self, viewer):
@@ -338,11 +340,15 @@ class Share:
                     self.ads.pictures.feed(data)
             return self.ads.during(at)
 
+    def advancing(self, viewer):
+        with self.cond:
+            return viewer is self._pictures.advancing and time.monotonic() < self._pictures.next_check
+
     def joining(self):
         with self.cond:
             return time.monotonic() < self._pictures.join_until
 
-    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None):
+    def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic()
@@ -357,6 +363,8 @@ class Share:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
                         if pictures:
+                            if viewer is self._pictures.joiner and frames is not None:
+                                self._pictures.can_adjust = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY)
                             if target is not None:
                                 viewer.join_clock = False

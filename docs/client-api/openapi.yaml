@@ -788,6 +788,10 @@ paths:
         at the request midpoint. Missing or null pts means keep playing without correction.
       parameters:
         - {$ref: "#/components/parameters/Uid"}
+        - name: catch_up
+          in: query
+          description: During a handoff only, a buffered player can opt into a brief speed increase for a confirmed picture offset.
+          schema: {type: integer, enum: [1]}
         - name: X-Coax-Frames
           in: header
           description: |
@@ -831,6 +835,9 @@ paths:
                 required: [bridge]
                 properties:
                   bridge: {type: string, enum: [direct, start, warming, ready]}
+                  advance:
+                    type: boolean
+                    description: Only the joining player may briefly accelerate toward pts, while buffered and joining are both true.
                   joining:
                     type: boolean
                     description: For ten seconds after a handoff, sample the clock every 250 ms once pictures are available. Otherwise use the normal two-second interval.

@@ -14,6 +14,34 @@ class PictureTests(unittest.TestCase):
         frames = {i: now - (9 - i / 10 + delay) for i in range(6)}
         return self.clock.target(name, (position, frames), now, edge, 1000, 12)
 
+    def test_buffered_join_leaves_aligned_peers_at_normal_speed(self):
+        for delay in (0.075, -0.075):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.joiner = "mac"
+            clock.join_until = 20
+            clock.can_adjust = True
+            for now in (10, 10.25):
+                for name, offset in (("tv", 0), ("phone", 0.010), ("mac", delay)):
+                    self.report(name, 90 + now, offset, now)
+            self.assertEqual(set(clock.targets), {"mac"})
+            self.assertEqual(clock.advancing, "mac" if delay > 0 else None)
+            self.assertAlmostEqual(clock.target("mac", None, 10.5, 102, 1000, 12), 100.495 + delay)
+            clock.remove(clock.joiner)
+            self.assertIsNone(clock.advancing)
+            self.assertFalse(clock.targets)
+
+    def test_no_speedup_without_buffer_or_when_peers_disagree(self):
+        for buffered, peer, until in ((False, 0, 20), (True, 0.045, 20), (True, 0, 11)):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.joiner = "mac"
+            clock.join_until = until
+            clock.can_adjust = buffered
+            for now in (10, 10.25):
+                for name, offset in (("tv", 0), ("phone", peer), ("mac", 0.075)):
+                    self.report(name, 90 + now, offset, now)
+            self.assertIsNone(clock.advancing)
+            self.assertIn("tv", clock.targets)
+
     def test_join_projects_only_live_fresh_peers_across_wrap(self):
         self.report("first", 999, edge=1)
         self.report("gone", 995, edge=1)

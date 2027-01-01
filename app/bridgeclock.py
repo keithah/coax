@@ -34,9 +34,16 @@ class Pictures:
         self.targets = {}
         self.next_check = 0
         self.join_until = 0
+        self.joiner = None
+        self.can_adjust = False
+        self.advancing = None
         self.pending = None
 
     def remove(self, viewer):
+        if viewer is self.joiner:
+            self.joiner = None
+        if viewer is self.advancing:
+            self.advancing = None
         self.recent.pop(viewer, None)
         self.samples.pop(viewer, None)
         self.targets.pop(viewer, None)
@@ -62,6 +69,8 @@ class Pictures:
         self.samples = {v: s for v, s in self.samples.items() if now - s[0] < 3}
         self.recent = {v: t for v, t in self.recent.items() if now - t < 8}
         self.targets = {v: t for v, t in self.targets.items() if t[1] > now}
+        if self.advancing not in self.targets:
+            self.advancing = None
         # A burst of new packets can put one member outside the rolling
         # history while the group is slowing. Finish the accepted correction
         # on every player instead of cancelling only one side of it.
@@ -122,6 +131,20 @@ class Pictures:
                 self.pending = now, lead
                 return
         self.pending = None
+        # Correct a small, confirmed offset on the newcomer alone. Changing
+        # rates on already matched players adds their different resume costs.
+        if self.can_adjust and self.joiner in delays and now + 3 < self.join_until and spread < 0.18:
+            peers = [d for v, d in delays.items() if v != self.joiner]
+            if max(peers) - min(peers) <= 0.025:
+                delta = delays[self.joiner] - statistics.median(peers)
+                stamp, position, _ = self.samples[self.joiner]
+                origin = position - stamp + delta
+                if (edge - (origin + now)) % wrap <= history:
+                    self.next_check = now + 3
+                    self.targets = {self.joiner: (origin, self.next_check)}
+                    self.advancing = self.joiner if delta > 0 else None
+                    self.samples.clear()
+                    return
         # During handoff players check the end of the slowdown more often.
         allowance = 0.12 if now < self.join_until else 0.20
         margin = allowance if any(0.020 < d < 0.18 for d in lead.values()) else 0
