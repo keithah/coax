@@ -627,12 +627,21 @@ class Relay:
         with self._lock:
             return self._plays.get(viewer)
 
-    def refresh(self, viewer, play, uid, system):
+    def refresh(self, viewer, play, uid, system, warp_token=None):
         with self._lock:
             if play is None or self._plays.get(viewer) is not play or play["uid"] != uid or play["system"] != system:
                 return False
+            if play.get("warp_token") != warp_token:
+                return False
             play["seen"] = time.monotonic()
             return True
+
+    def switched(self, viewer, play):
+        """A successful bridge tune supersedes pending answers, even if there was no direct play."""
+        with self._lock:
+            if self._plays.get(viewer) is play:
+                self._left[viewer] = time.monotonic()
+                self._plays.pop(viewer, None)
 
     def ended(self, user, device, ip, play=None):
         """The device plays something else now, or this play (from note) did not start: a later one stays."""
@@ -656,7 +665,7 @@ class Relay:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None, asked=0):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, restore=False, warp_token=None):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
@@ -666,6 +675,8 @@ class Relay:
             if self._left.get(key, 0) > asked > 0:
                 return None
             play = self._plays.get(key)
+            if restore and (play is not None or key in self._left):
+                return None   # only a missing row after expiry or a server restart
             if play and play["uid"] != uid and play["started"] > asked > 0:
                 return None     # the device plays another channel since
             if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
@@ -673,6 +684,8 @@ class Relay:
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
                 play = self._plays[key] = dict(play, app_before=play.get("app"))
                 play.pop("app", None)
+            if not asked or restore:
+                play["warp_token"] = warp_token
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
@@ -698,5 +711,5 @@ class Relay:
         with self._lock:
             self._drop_ended(now)
             return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before")}}
+                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before", "warp_token")}}
                     for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now and "app" not in p]

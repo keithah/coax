@@ -320,6 +320,19 @@ class RelayTests(RelayCase):
         self.assertEqual((status, body["location"].partition("?")[0]),
                          (200, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
 
+    def test_mpd_restores_a_lost_play_but_not_one_the_viewer_left(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        relay = self.app.drm
+        (viewer, *fields), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(relay.held(), [])
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(relay.held(), [(viewer, *fields)])
+        relay.switched(viewer, relay.current(viewer))
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(relay.held(), [])
+
     def test_delayed_mpd_leaves_replacement_hls_play_alone(self):
         self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
         self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
@@ -1051,6 +1064,20 @@ class WarpTests(RelayCase):
             for item in period.iter():
                 found.setdefault(period.get("id"), {}).setdefault((item.tag.rpartition("}")[2], item.get("id")), item)
         return body, found
+
+    def test_warp_manifest_matches_a_copy_of_its_token(self):
+        location = self.dash(DASH_MPD)
+        lookup = self.app.renditions.url
+
+        def copied(*args):
+            url, (provider, source, token) = lookup(*args)
+            return url, (provider, source, token.encode().decode())
+
+        self.source[DASH] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        with mock.patch.object(self.app.renditions, "url", copied):
+            self.manifest(location)
+        viewer, = self.app.ads._sources
+        self.assertTrue(self.app.ads._sources[viewer]["marked"])
 
     def test_previous_warp_manifest_cannot_mark_a_restarted_dash_play(self):
         old = self.dash(DASH_MPD)
@@ -1826,7 +1853,10 @@ class StatusTests(RelayCase):
             self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
             self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
+        (who, *_), = self.app.drm.held()
+        asked = time.monotonic()
         tune(self.token)
+        self.app.drm.note("Sam", {"id": who[0], "name": "TV"}, "ip", 3, "One", "fairplay", ("fc1", "9"), asked)
         self.assertEqual(self.app.drm.held(), [])
         self.assertEqual((engine.count(), len(hub._sessions[0].share.live)), (1, 2))
         share = hub._sessions[0].share
@@ -1909,6 +1939,18 @@ class StatusTests(RelayCase):
         self.ask("GET", "/channels/1/media-token", self.token)
         self.request("GET", "/stream/unknown.ts", headers={"Authorization": "Bearer " + self.token})
         self.assertEqual(self.playing(), [])
+
+    def test_bridge_without_a_direct_play_discards_pending_answers_and_leaves_new_plays(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        args = ("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        asked = time.monotonic()
+        relay.switched(("tv",), None)
+        self.assertIsNone(relay.note(*args, asked))
+        first = relay.note(*args)
+        second = relay.note(*args)
+        relay.switched(("tv",), None)
+        relay.switched(("tv",), first)
+        self.assertIs(relay.current(("tv",)), second)
 
     def test_a_play_that_fails_late_leaves_the_next_one(self):
         relay, tv = self.app.drm, {"id": "tv", "name": "TV"}

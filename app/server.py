@@ -3339,7 +3339,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("the program on channel %s was not read", uid, exc_info=True)
         return None
 
-    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None):
+    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None, warp_token=None):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
@@ -3361,7 +3361,7 @@ class Handler(BaseHTTPRequestHandler):
 
             def take(row):
                 self._drm_stream = row[1]
-                return self._claim(row, lambda: self._drm_play(uid, found[1], system), me) and [row]
+                return self._claim(row, lambda: self._drm_play(uid, found[1], system, warp_token=warp_token), me) and [row]
             sources = self._first_free([row for row in sources if fields(row) == fields(sources[0])], take, found[1], me)
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
@@ -3381,9 +3381,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system, asked=0):
+    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False):
         self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked)
+                                            self._drm_stream, asked, warp_token=warp_token, restore=restore)
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -3483,8 +3483,8 @@ class Handler(BaseHTTPRequestHandler):
         if not own:
             self._drm_play(uid, channel, system, self._drm_asked)
             self._ads_in(uid, provider, url, self._drm_noted)
-        elif self.app.drm.refresh(viewer, play, int(uid), system) and isinstance(url, bytes):
-            self.app.ads.dash_update(viewer, int(uid), url, play)
+        elif isinstance(url, bytes):
+            self._dash_refresh(viewer, play, uid, channel, system, provider, url)
         self._remember_rewind(provider, entry, system, states, kept, early)
         if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
@@ -3496,6 +3496,14 @@ class Handler(BaseHTTPRequestHandler):
         if "as" in self.query:   # for a client that cannot read where a redirect leads
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
+
+    def _dash_refresh(self, viewer, play, uid, channel, system, provider, body, warp_token=None):
+        if play is None:
+            self._drm_play(uid, channel, system, self._drm_asked, restore=True, warp_token=warp_token)
+            if self._drm_noted is not None:
+                self._ads_in(uid, provider, body, warp_token or self._drm_noted, self._warp() if warp_token else None)
+        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token):
+            self.app.ads.dash_update(viewer, int(uid), body, play.get("warp_token") or play)
 
     def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
@@ -3525,8 +3533,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest through WARP"
+        warp_token = os.urandom(16).hex()
         states, kept = {}, []
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states)
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states,
+                                                          warp_token=warp_token)
         with self._drm_starting():
             if self._warp() is None:
                 self._drm_failed(channel, system, step, "no WARP endpoint can be used")
@@ -3535,21 +3545,22 @@ class Handler(BaseHTTPRequestHandler):
                 url = self.app.drm.manifest(provider, found, history=kept)
         self._remember_rewind(provider, entry, system, states, kept)
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
-        play = os.urandom(16).hex() if dash else None
-        self._ads_in(uid, provider, url, play, self._warp())
+        if not dash:
+            warp_token = None
+        self._ads_in(uid, provider, url, warp_token, self._warp())
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
             url = drmrelay.at_fastchannels(provider, found["manifest"])
-        url = self._drm_playlist(uid, system, provider, url, "warp", play)
+        url = self._drm_playlist(uid, system, provider, url, "warp", warp_token)
         if "as" in self.query:
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
-    def _drm_playlist(self, uid, system, provider, url, way, play=None):
+    def _drm_playlist(self, uid, system, provider, url, way, warp_token=None):
         """coax's own address of the playlist or DASH manifest at url, of the channel's way "warp" or "live"."""
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         # A DASH Location can change on every refresh and belongs to just this play.
-        origin = (provider["id"], url, play) if play else (provider["id"], url)
-        ending = "mpd" if play else "m3u8"
+        origin = (provider["id"], url, warp_token) if warp_token else (provider["id"], url)
+        ending = "mpd" if warp_token else "m3u8"
         name = self.app.renditions.name("drm/" + uid, url, origin, ending)
         return "%s/client/v1/drm/%s/%s/%s/%s%s" % (self._xc_base(), uid, system, way, name, "?t=" + token if token else "")
 
@@ -3599,8 +3610,7 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
-                if self.app.drm.refresh(viewer, play, int(uid), system):
-                    self.app.ads.dash_update(viewer, int(uid), body, origin[2])
+                self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -4339,8 +4349,7 @@ class Handler(BaseHTTPRequestHandler):
             if session is None:
                 raise ApiError(409, "The shared stream is no longer available.")
             session.bridge_viewer = who
-            if play is not None:
-                self._drm_ended(play)
+            self.app.drm.switched(who, play)
             full = False
         else:
             self._drm_ended()   # the device's protected play is over: its place can be this tune's
