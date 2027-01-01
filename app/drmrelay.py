@@ -665,7 +665,7 @@ class Relay:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, restore=False, warp_token=None):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, restore=False, warp_token=None, expected=...):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
@@ -675,11 +675,20 @@ class Relay:
             if self._left.get(key, 0) > asked > 0:
                 return None
             play = self._plays.get(key)
+            if expected is not ... and play is not expected:
+                return None     # another play took over while the license was pending
             if restore and (play is not None or key in self._left):
                 return None   # only a missing row after expiry or a server restart
             if play and play["uid"] != uid and play["started"] > asked > 0:
                 return None     # the device plays another channel since
-            if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
+            if (asked and play and play["uid"] == uid and play["system"] == system and play["source"] == source
+                    and play["seen"] + PLAY_FOR <= now):
+                # A key can be the first request after a pause. Restart Status timing, but keep
+                # the manifest's play identity and WARP token until the source hold ends.
+                play["started"] = now
+                play.pop("app", None)
+                play.pop("app_before", None)
+            elif play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
                 play = self._plays[key] = dict(play, app_before=play.get("app"))

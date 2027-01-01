@@ -333,6 +333,34 @@ class RelayTests(RelayCase):
         self.assertEqual(self.get(location)[0], 200)
         self.assertEqual(relay.held(), [])
 
+    def test_mpd_redirect_renews_the_play_without_replacing_cues(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        relay = self.app.drm
+        viewer, = self.app.ads._sources
+        play = relay.current(viewer)
+        play["seen"] -= drmrelay.PLAY_FOR
+        self.assertFalse(relay.audience(3, play["source"]))
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        with mock.patch.object(self.app.ads, "dash_update") as update:
+            self.assertEqual(self.get(location)[0], 302)
+            update.assert_not_called()
+        self.assertEqual(relay.audience(3, play["source"]), {viewer})
+
+    def test_delayed_license_cannot_renew_a_replacement_mpd(self):
+        self.self_served(MPD)
+        self.drm("/3/widevine/manifest")
+        viewer, = self.app.ads._sources
+
+        def delayed(*args):
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+            self.app.drm.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+            return b"KEYS"
+
+        with mock.patch.object(self.app.drm, "license", delayed):
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+        self.assertEqual(self.rows(), [])
+
     def test_delayed_mpd_leaves_replacement_hls_play_alone(self):
         self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
         self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
@@ -364,12 +392,14 @@ class RelayTests(RelayCase):
         response = conn.getresponse()
         return response.status, response.getheader("Content-Type"), response.read()
 
-    def test_later_manifest_cues_block_handoff(self):
+    def test_later_mpd_cues_block_handoff_after_license_resume(self):
         self.self_served(MPD)
         _, _, location = self.drm("/3/widevine/manifest")
         self.assertEqual(self.get(location)[0], 200)
         viewer, = self.app.ads._sources
         self.assertFalse(self.app.ads._sources[viewer]["marked"])
+        self.app.drm.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
         self.self_served(MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>'))
         self.assertEqual(self.get(location)[0], 200)
         self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
@@ -1087,7 +1117,7 @@ class WarpTests(RelayCase):
         viewer, = self.app.ads._sources
         self.assertFalse(self.app.ads._sources[viewer]["marked"])
 
-    def test_later_manifest_cues_block_handoff(self):
+    def test_later_mpd_cues_block_handoff_after_license_resume(self):
         location = self.dash(DASH_MPD)
         self.manifest(location)
         viewer, = self.app.ads._sources
@@ -1153,6 +1183,16 @@ class WarpTests(RelayCase):
             "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4"])
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
+
+    def test_warp_mpd_after_license_resume_renews_the_play(self):
+        location = self.dash(DASH_MPD)
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+        relay.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.manifest(location)
+        self.assertEqual(len(relay.plays()), 1)
 
     def test_a_dash_manifest_that_is_read_again_keeps_its_names(self):
         location = self.dash(DASH_MPD)

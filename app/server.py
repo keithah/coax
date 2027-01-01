@@ -3381,9 +3381,9 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False):
+    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=...):
         self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked, warp_token=warp_token, restore=restore)
+                                            self._drm_stream, asked, warp_token=warp_token, restore=restore, expected=expected)
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -3483,7 +3483,7 @@ class Handler(BaseHTTPRequestHandler):
         if not own:
             self._drm_play(uid, channel, system, self._drm_asked)
             self._ads_in(uid, provider, url, self._drm_noted)
-        elif isinstance(url, bytes):
+        else:
             self._dash_refresh(viewer, play, uid, channel, system, provider, url)
         self._remember_rewind(provider, entry, system, states, kept, early)
         if relay:
@@ -3503,7 +3503,8 @@ class Handler(BaseHTTPRequestHandler):
             if self._drm_noted is not None:
                 self._ads_in(uid, provider, body, warp_token or self._drm_noted, self._warp() if warp_token else None)
         elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token):
-            self.app.ads.dash_update(viewer, int(uid), body, play.get("warp_token") or play)
+            if isinstance(body, bytes):
+                self.app.ads.dash_update(viewer, int(uid), body, play.get("warp_token") or play)
 
     def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
@@ -3699,9 +3700,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_drm_license(self, uid, system):
         key_request = self._key_request()
+        viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+        play = self.app.drm.current(viewer)
         channel, provider, entry, _found = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
-        self._drm_play(uid, channel, system, self._drm_asked)
+        self._drm_play(uid, channel, system, self._drm_asked, expected=play)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _recordings_call(self, what, fn, *args):
