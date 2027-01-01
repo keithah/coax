@@ -364,14 +364,15 @@ class Share:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
                         if pictures:
+                            if frames is not None:
+                                viewer.join_clock = False
                             if viewer in self._pictures.joiners and frames is not None:
                                 self._pictures.can_adjust[viewer] = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY, minimum)
-                            if target is not None:
-                                viewer.join_clock = False
                             return target
-                        if viewer.join_clock:
-                            viewer.join_clock = False
+                        # Until the first frame sample, a plain read can be a
+                        # retry of a lost startup response.
+                        if viewer.join_clock and position is None and now < self._pictures.joiners.get(viewer, 0):
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
                             if playing is not None:

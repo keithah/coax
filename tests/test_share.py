@@ -33,7 +33,10 @@ class ConcurrentJoinTests(unittest.TestCase):
                 for k in order:
                     stream.add(players[k])
                     self.assertTrue(stream.align(players[k], (k,)))
-                    stream.bridge_time(viewer=players[k])
+                    self.assertAlmostEqual(stream.bridge_time(viewer=players[k]), 2.1)
+                # A lost response must not consume the peer clock.
+                now.return_value = 10.2
+                self.assertAlmostEqual(stream.bridge_time(viewer=players["late"]), 2.3)
                 for tick in (10.75, 11):
                     now.return_value = tick
                     for name, delay in (("stable", 0), ("late", 0.075), ("near", 0.01)):

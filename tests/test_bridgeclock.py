@@ -15,7 +15,7 @@ class PictureTests(unittest.TestCase):
         return self.clock.target(name, (position, frames), now, edge, 1000, 12, minimum)
 
     def test_minimum_step_is_bounded(self):
-        for value, expected in (("0", 0), ("45", .045), ("112", .112), ("999", .112)):
+        for value, expected in (("0", 0), ("45", .045), ("112", .112), (None, .145), ("999", .145)):
             self.assertEqual(bridgeclock.minimum_step(value), expected)
         for value in ("", "nan", "-1", "1.5", "1_2"):
             with self.assertRaises(ValueError):
@@ -23,9 +23,9 @@ class PictureTests(unittest.TestCase):
 
     def test_handoff_and_later_stall_with_device_switch_costs(self):
         for joining, delays, expected in (
-            (True, (.004342, 0, .048155), (.112, .116342, .068187)),
-            (False, (.01111, .07604, 0), (.17693, .112, .18804)),
-            (False, (.01, 0, .105), (.112, .122, 0)),
+            (True, (.004342, 0, .048155), (.145, .149342, .101187)),
+            (False, (.01111, .07604, 0), (.20993, .145, .22104)),
+            (False, (.01, 0, .105), (.145, .155, .050)),
             (False, (.01, 0, .023), (0, 0, 0)),
         ):
             clock = self.clock = bridgeclock.Pictures()
@@ -33,7 +33,7 @@ class PictureTests(unittest.TestCase):
                 clock.joiners["mac"] = 20
             for now in (10, 10.25):
                 for name, delay in zip(("tv", "xr", "mac"), delays):
-                    self.report(name, 90 + now, delay, now, minimum=.112 if name != "mac" else 0)
+                    self.report(name, 90 + now, delay, now, minimum=.145 if name != "mac" else .040)
             for name, step in zip(("tv", "xr", "mac"), expected):
                 self.assertAlmostEqual(clock.targets.get(name, (90,))[0], 90 - step)
             self.assertFalse(clock.advancing)
@@ -50,9 +50,37 @@ class PictureTests(unittest.TestCase):
         self.report("mac", 102.1, .048, 12.1, edge=104)
         self.assertEqual(set(clock.targets), {"tv", "mac"})
         self.assertTrue(clock.fast_poll(12.35))
-        self.assertFalse(clock.fast_poll(14))
+        self.assertTrue(clock.fast_poll(14))
+        self.assertFalse(clock.fast_poll(15))
         self.assertFalse(clock.joiners)
         self.assertFalse(clock.advancing)
+
+    def test_xr_lead_and_mac_floor_with_staggered_legacy_polls(self):
+        for tick in (10, 12, 14):
+            self.report("xr", 90 + tick, now=tick, edge=92 + tick, minimum=bridgeclock.minimum_step(None))
+            self.report("mac", 91 + tick, .086, tick + 1, edge=93 + tick, minimum=.040)
+        self.assertAlmostEqual(self.clock.targets["xr"][0], 90 - .145)
+        self.assertAlmostEqual(self.clock.targets["mac"][0], 90 - .059)
+
+    def test_group_margin_cannot_land_in_last_players_dead_band(self):
+        for tick in (10, 10.25):
+            self.report("xr", 90 + tick, now=tick, minimum=.145)
+            self.report("mac", 90 + tick, .130, tick, minimum=.040)
+        self.assertAlmostEqual(self.clock.targets["xr"][0], 90 - .170)
+        self.assertAlmostEqual(self.clock.targets["mac"][0], 90 - .040)
+
+    def test_joiner_must_be_able_to_execute_the_median_offset(self):
+        for delay in (.036, .050, -.019):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.joiners["mac"] = 20
+            clock.can_adjust["mac"] = True
+            for tick in (10, 10.25):
+                for name, offset in (("tv", 0), ("phone", .028), ("mac", delay)):
+                    self.report(name, 90 + tick, offset, tick, minimum=.040)
+            self.assertFalse(clock.advancing)
+            self.assertTrue(clock.targets)
+            for origin, _ in clock.targets.values():
+                self.assertGreaterEqual(90 - origin, .040 - 1e-9)
 
     def test_buffered_join_leaves_aligned_peers_at_normal_speed(self):
         for delay in (0.075, -0.075):

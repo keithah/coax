@@ -1954,12 +1954,18 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
             self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
             sample.assert_called_once_with(12.5, viewer=hub._sessions[0].share.live[0], pictures=False,
-                                           frames=None, catch_up=False)
+                                           frames=None, catch_up=False, minimum=0)
             self.assertEqual(self.ask("GET", clock, self.other, **{"X-Coax-Frames": "bad"})[0], 400)
             header = {"X-Coax-Frames": "12.5,a.120,b.96,c.72,d.48,e.24"}
             self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
             self.assertEqual(self.ask("GET", clock, self.other, **header)[1]["pts"], 123.25)
             self.assertEqual(sample.call_args.kwargs["frames"][1][10], 0.120)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .145)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=40", self.other, **header)[0], 200)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .040)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **header)[0], 400)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **{"X-Coax-Frames": "wait"})[0], 200)
+            self.assertEqual(sample.call_args.kwargs["minimum"], 0)
             reply = self.ask("GET", clock + "&catch_up=1", self.other, **header)[1]
             self.assertTrue(sample.call_args.kwargs["catch_up"])
             self.assertFalse(reply["advance"])

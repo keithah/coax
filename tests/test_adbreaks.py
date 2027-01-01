@@ -750,7 +750,7 @@ class AdsTests(RelayCase):
         stream._keep(picture(6))  # program resumed on the bridge
         self.assertEqual(self.bridge(NOON + 30), "direct")
 
-    def test_handoff_starts_near_fresh_viewers_and_uses_their_clock_once(self):
+    def test_handoff_starts_near_fresh_viewers_and_retries_until_sample(self):
         mark = adbreaks.admarks._sei("one", None)
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         frames = [picture(i, more=mark) for i in range(11)]
@@ -766,13 +766,14 @@ class AdsTests(RelayCase):
             self.assertIsNone(stream.bridge_time(viewer=join, pictures=True, frames=None))
             now.return_value = 10.6
             self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
-            self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
+            self.assertAlmostEqual(stream.bridge_time(viewer=join), 2.7)
             self.assertTrue(stream.joining())
             for tick in (10.75, 11):
                 now.return_value = tick
                 for player, delay in ((peer, 0), (join, 0.075)):
                     ages = {i: tick - (9 + delay + i / 10) for i in range(6)}
                     stream.bridge_time(viewer=player, pictures=True, frames=(tick - 7, ages), catch_up=True)
+            self.assertAlmostEqual(stream.bridge_time(viewer=join), 5)
             self.assertFalse(stream.advancing(peer))
             self.assertTrue(stream.advancing(join))
             now.return_value = 20

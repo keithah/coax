@@ -3200,7 +3200,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 clock = lazy("app.bridgeclock")
                 frames = clock.report(header) if header is not None else None
-                minimum = clock.minimum_step(self.query.get("min_step_ms", "0")) if frames is not None else 0
+                minimum = clock.minimum_step(self.query.get("min_step_ms")) if frames is not None else 0
             except ValueError:
                 raise bad_request("invalid frame timing")
             pts, joining, advance = self.app.hub.bridge_time(

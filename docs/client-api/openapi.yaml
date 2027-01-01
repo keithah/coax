@@ -803,11 +803,12 @@ paths:
         - name: min_step_ms
           in: query
           description: |
-            Minimum useful slowdown in milliseconds, capped at 112. Send only with
+            Minimum useful rate correction in milliseconds, capped at 145. Send only with
             actual frame samples. Ignored on wait and without X-Coax-Frames.
             After confirming drift above 30 ms, the server adds only enough shared
-            delay to leave each correction within 30 ms or at least its requested minimum.
-          schema: {type: integer, minimum: 0, default: 0}
+            delay for every moving player to exceed 30 ms and meet its minimum.
+            Use 40 for Mac and 145 for iOS and tvOS. Older clients default to 145.
+          schema: {type: integer, minimum: 0, default: 145}
         - name: X-Coax-Frames
           in: header
           description: |
@@ -816,6 +817,7 @@ paths:
             The checksum is hexadecimal 32-bit FNV-1a over 16 by 10 luma samples in row
             order at floor(width * x / 17), floor(height * y / 11), counting from one.
             Keep even checksums. Age is milliseconds before the current item time (0–4000).
+            Retry a lost initial clock read without this header until a target arrives.
             Send wait during rate adjustment. Omit position when using this header.
             The live share compares recent samples in memory. It can return a different
             pts for each device when their player timelines disagree after an ad splice.

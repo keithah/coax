@@ -6,9 +6,11 @@ import statistics
 
 def minimum_step(value):
     """Optional slowdown cost in milliseconds. Bound a single device's influence."""
+    if value is None:
+        return 0.145  # Older players do not report their rate transition cost.
     if not value or not value.isascii() or not value.isdecimal():
         raise ValueError
-    return min(int(value), 112) / 1000
+    return min(int(value), 145) / 1000
 
 
 def report(header):
@@ -158,8 +160,10 @@ class Pictures:
             return
         margin = self._margin(lead)
         # When the last viewer must slow too, wait for peers still on
-        # two-second polls to return on the 250 ms cadence.
-        if margin and any(now - s[0] > 0.4 for s in self.samples.values()):
+        # two-second polls to return on the 250 ms cadence. Older players
+        # may never change cadence, so accept fresh staggered confirmations
+        # after one polling cycle.
+        if margin and now - then < 2.6 and any(now - s[0] > 0.4 for s in self.samples.values()):
             return
         self.pending = None
         targets = {}
@@ -175,18 +179,15 @@ class Pictures:
         self.targets = targets
         self.samples.clear()
         self.next_check = max(end for _, end in targets.values())
-        self.fast_until = now + 1
+        self.fast_until = now + 2.6
 
     def _margin(self, lead):
-        # Each player rules out an interval above the noise threshold.
-        # Jump to its far end and recheck peers drawn out of tolerance.
-        margin = 0
-        while True:
-            needed = max((self.minimum[v] - d for v, d in lead.items()
-                          if d + margin > 0.030), default=0)
-            if needed <= margin:
-                return margin
-            margin = needed
+        # Leave the last player alone whenever every leader can correct.
+        # Otherwise everyone moves, including the last player. A margin in
+        # its dead band would leave the group apart by that much again.
+        if all(d <= 0.030 or d >= self.minimum[v] for v, d in lead.items()):
+            return 0
+        return max(max(0.031, self.minimum[v]) - d for v, d in lead.items())
 
     def _adjust_joiners(self, delays, now, edge, wrap, history):
         """Keep established players and newcomers already in step at 1x."""
@@ -202,7 +203,8 @@ class Pictures:
             if not self.can_adjust.get(v) or now + 3 >= self.joiners[v]:
                 return False
             stamp, position, _ = self.samples[v]
-            if 0 < anchor - delays[v] < self.minimum[v]:
+            step = abs(anchor - delays[v])
+            if step <= 0.030 or step < self.minimum[v]:
                 return False
             origin = position - stamp + delays[v] - anchor
             if (edge - (origin + now)) % wrap > history:
