@@ -1899,15 +1899,22 @@ async function saveChecked() {
   // device is never replaced by a held suggestion. A reload superseded by a newer one (a background
   // follow reconcile) returns null without failing: run it once more rather than silently cancel.
   const st0 = S, reviewed = draft;
+  // A failed write also clears busy. Applying an older revision could discard local checks on conflict.
+  function ready() {
+    if (S !== st0 || draft !== reviewed) return false;
+    if (reviewed.loaded && reviewed.sent === draftKey(pendingJson(), reviewed.job)) return true;
+    toast("Save stopped", "Your choices are still here. Try saving again when the server is available.", "warn");
+    return false;
+  }
   saveDraft();
   while (reviewed.busy) await reviewed.writing;
-  if (S !== st0 || draft !== reviewed) return;
+  if (!ready()) return;
   let ok = await reload();
   if (ok === null && S === st0) ok = await reload();
   if (!ok) return;
   // Settling against the fresh channels can itself queue a new draft revision.
   while (reviewed.busy) await reviewed.writing;
-  if (S !== st0 || draft !== reviewed) return;
+  if (!ready()) return;
   const rev = reviewed.rev;
   const out = [];
   const sentGuide = new Map();   // channel id -> the guide candidate sent, to clear exactly what was saved
