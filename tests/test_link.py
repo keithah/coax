@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest import mock
 
-from app import auth, config, discovery
+from app import auth, clientapi, config, discovery
 from tests.test_auth_server import remote
 from tests.test_client_api import PASSWORD, ClientApiCase
 
@@ -361,10 +361,19 @@ class LinkApiTests(ClientApiCase):
         for key, value in access.items():
             self.assertEqual(self.store.get()["access"][key], value)
 
+    def test_public_server_address_requires_opt_in_and_accounts(self):
+        tunnel = mock.Mock()
+        tunnel.status.return_value = {"state": "connected", "url": "https://tunnel.example"}
+        for enabled, accounts in ((False, True), (True, False), (True, True)):
+            cfg = {"access": {"remote_discovery": enabled, "remote_url": "https://TV.example:443/"}}
+            expected = "https://tv.example" if enabled and accounts else "https://tunnel.example"
+            self.assertEqual(clientapi.server_info("id", cfg, accounts, tunnel)["remote_url"], expected)
+
     def test_invalid_remote_address_is_never_sent_to_discovery(self):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
         with mock.patch.object(self.app.discovery, "call") as call:
             for url in ("http://tv.example.org", "https://user:pass@tv.example.org", "https://tv.example.org/?t=secret",
+                        "https://tv.home.arpa", "https://tv.localdomain",
                         "https://tv.local", "https://127.0.0.1", "https://tv..example.org", "https://tv.example.org:65536", "https://tv.example.org/private", "https://tv.example.org:invalid"):
                 status, result = self.request("PUT", "/api/config", {"access": {"remote_url": url}})[:2]
                 self.assertEqual(status, 400)
@@ -543,6 +552,27 @@ class LinkApiTests(ClientApiCase):
         service.call.return_value = {}
         for _ in range(auth.FAIL_LIMIT):
             self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_remote_approval_expires_if_approver_is_blocked(self):
+        self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+        self.assertEqual(self.approve("123456", "Mia")[0], 200)
+        user = self.app.users.id_of("Mia")
+        self.app.users.update(user, blocked=True)
+        self.assertEqual(self.poll(link)[1], {"status": "expired"})
+        self.app.users.update(user, blocked=False)
+        self.assertEqual(self.poll(link)[1], {"status": "expired"})
+        self.assertEqual(self.app.devices.list(), [])
+
+    def test_remote_approval_expires_if_profile_is_deleted(self):
+        self.discovery()
+        user = self.app.users.id_of("Mia")
+        profile = self.app.users.add_profile(user, "Family")
+        _, token = self.app.devices.create(user, "Phone", "app", "viewer", profile=profile)
+        self.assertEqual(self.approve("123456", token=token)[0], 200)
+        self.app.users.delete_profile(user, profile)
+        self.assertEqual(self.poll({"device_code": "remote:" + "a" * 64})[1], {"status": "expired"})
+        self.assertEqual(len(self.app.devices.list()), 1)
 
     def test_throttled_remote_polls_skip_account_reads(self):
         service = self.discovery()

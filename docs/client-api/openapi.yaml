@@ -665,7 +665,8 @@ paths:
       description: |
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
         Six digits require a signed-in account even at home. They use the browser session or signed-in device
-        and default to viewer access. A home guest gets 403, or 401 if the browser requests its own account.
+        and default to viewer access. A home guest or a device on the default user gets 403.
+        A browser requesting its own account without a session gets 401.
         For local codes without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
         a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
         `/client/v1/profiles`), that approval needs it. With `own`, a browser's session counts at home too: the TV goes on
@@ -705,7 +706,7 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403":
-          description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
+          description: Six digits without a signed-in account (including a default user's device), a wrong, used or expired code, a role above the caller's, or a missing or wrong PIN.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1810,4 +1811,4 @@ components:
         accounts: {type: boolean, description: "False: no account exists, so nobody can sign in. True also when the server cannot read its accounts: a sign-in then answers 503."}
         signin_at_home: {type: boolean, description: "True: a device at home signs in like one away from home."}
         link: {type: boolean, description: "A TV can be linked with a code."}
-        remote_url: {type: string, description: "The address from outside while the tunnel is connected, else empty."}
+        remote_url: {type: string, description: "The configured public HTTPS address when remote discovery is enabled and accounts exist. Otherwise the connected tunnel address, or empty."}

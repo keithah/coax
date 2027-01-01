@@ -1,6 +1,8 @@
 // Six digits always require a signed-in account and default to viewer access.
 // The page a TV's code is typed into. Signed in, the TV gets that account. At home without a sign-in it gets the
-// default user, and the page asks for the role without picking one (and for that user's PIN when it has one). A QR code opens it with ?code= filled in. Plain fetch, like login.js.
+// default user, and the page asks for the role without picking one (and for that user's PIN when it has one).
+// QR links use ?code= for local codes and ?away= for six digits. The latter takes precedence
+// and hides the QR code on arrival.
 import { qrcode } from "./vendor/qrcode.mjs";
 
 const ROLES = [["viewer", "Viewer"], ["recorder", "Recorder"], ["manager", "Manager"], ["admin", "Admin"]];
@@ -30,7 +32,12 @@ async function ask(url, body) {
 }
 
 const defaultNote = $("linkNote").textContent;
-const signInNote = "Open the remote address and sign in to approve this TV.";
+const waitingNote = "Waiting for remote discovery. Check Logs and the tunnel or the public HTTPS address in Settings > Access, then reload this page.";
+function guestNote(status) {
+  if (!status?.enabled) return "Remote discovery is off. Ask an admin to turn it on in Settings > Access.";
+  if (!status.active) return waitingNote;
+  return "Open the remote address and sign in to approve this TV.";
+}
 let needsSignIn = false;
 let busy = false;
 const ready = () => { $("linkBtn").disabled = busy || needsSignIn || !most || !form.elements.role.value; };
@@ -88,14 +95,14 @@ async function start() {
       needsSignIn = away && local;
       $("linkPinField").hidden = away || !main?.pin;
       draw(initial);
-      show("linkNote", needsSignIn ? discoveryError || signInNote : away ? awayWarning : defaultNote);
+      show("linkNote", needsSignIn ? discoveryError || guestNote(status) : away ? awayWarning : defaultNote);
     };
     resetAccount();
     if (!filled) {
       if (status?.remember) {
         $("rememberServer").href = status.remember;
         $("rememberServer").hidden = false;
-      } else if (status?.enabled && !status.active) show("awayStatus", "Waiting for remote discovery. Check Logs and the tunnel or the public HTTPS address in Settings > Access, then reload this page.");
+      } else if (status?.enabled && !status.active) show("awayStatus", waitingNote);
       else if (status?.active && me.local && !status.signed_role) {
         show("awayStatus", "To remember this server on your phone, open its public HTTPS address on your phone, sign in as an admin and return to Link a TV.");
       }

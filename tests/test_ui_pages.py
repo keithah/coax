@@ -181,8 +181,17 @@ setTimeout(async () => {
                         }""")
         self.assertIn("the public HTTPS address in Settings > Access", got["more"][0])
         self.assertTrue(got["more"][1])
-        self.assertEqual(got["more"][2:], [[True, True, "Open the remote address and sign in to approve this TV."],
+        self.assertEqual(got["more"][2:], [[True, True, got["more"][0]],
                                       [False, False, "Enter the code your TV shows. It works for 10 minutes."]])
+
+    def test_guest_guidance_depends_on_discovery(self):
+        for active, message in ((False, "Remote discovery is off"), (True, "Open the remote address")):
+            got = self.page("http://coax.local/link.html?away=012345",
+                            {"user": "local", "local": True, "enabled": active, "active": active},
+                            [{"role": "admin", "owner": True}],
+                            "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False)
+            self.assertTrue(got["more"][0])
+            self.assertIn(message, got["more"][1])
 
     def test_discovery_failure_does_not_ask_the_account_to_sign_in(self):
         got = self.page("http://coax.local/link.html?away=012345", {"user": "local", "local": True},

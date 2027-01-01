@@ -111,7 +111,9 @@ test("one claim and one ready per code, live lease and ticket required for discl
   assert.match(code, /^\d{6}$/);
   assert.match(ticket, /^[a-f0-9]{64}$/);
   await api("/claim", {key, code}, 410);
-  await api("/register", {key, id, url: "http://coax.example"}, 400);
+  for (const invalid of ["http://coax.example", "https://tv.home.arpa", "https://tv.localdomain"]) {
+    await api("/register", {key, id, url: invalid}, 400);
+  }
   await api("/register", {key, id, url});
   await api("/register", {key: other, id, url});
   assert.deepEqual(await api("/resolve", {handle}), {url});
@@ -232,7 +234,7 @@ test("scheduled cleanup removes only expired codes and registrations", async () 
   }
 });
 
-test("claim limits follow handles across networks and prefixes across handles", async t => {
+test("claim limits follow handles across networks and networks across handles", async t => {
   const clock = Date.now;
   let now = clock() + 1200000;
   t.after(() => { Date.now = clock; });
@@ -240,8 +242,8 @@ test("claim limits follow handles across networks and prefixes across handles", 
   await worker.scheduled(null, {DB});
   const env = {DB, LIMIT: allow};
   let network = 0;
-  const claim = async (key, code) =>
-    (await post("/claim", {key, code}, env, "192.0.2." + ++network)).status;
+  const claim = async (key, code, ip = "192.0.2." + ++network) =>
+    (await post("/claim", {key, code}, env, ip)).status;
   const keys = Array.from({length: 5}, (_, i) => String(i).repeat(64));
   const register = key => post("/register", {key, id: "1".repeat(36), url: "https://coax.example"}, env);
   for (const key of keys) assert.equal((await register(key)).status, 200);
@@ -255,14 +257,19 @@ test("claim limits follow handles across networks and prefixes across handles", 
   await post("/remove", {key: keys[0]}, env);
   await register(keys[0]);
   assert.equal(await claim(keys[0], "223458"), 429);
-  // Four failures and one success. Exactly one more failure can enter.
-  const statuses = await Promise.all(keys.slice(1, 3).map(key => claim(key, "123456")));
+  // Use different handles and IPv6 privacy addresses in one /64.
+  for (let i = 0; i < 9; i++) {
+    assert.equal(await claim(keys[1 + i % 3], "123456", "2001:db8::" + i), 400);
+  }
+  const statuses = await Promise.all(keys.slice(1, 3).map(key => claim(key, "123456", "2001:db8::a")));
   assert.deepEqual(statuses.sort(), [400, 429]);
-  assert.equal(await claim(keys[3], "123457"), 429);
-  assert.equal(await claim(keys[4], "223458"), 200);
+  assert.equal(await claim(keys[4], "123457", "2001:db8::b"), 429);
+  // Same URL and prefix on an independent network can still claim the code.
+  assert.equal(await claim(keys[4], "123457", "2001:db8:1::b"), 200);
   now += 60000;
-  assert.equal(await claim(keys[0], "123457"), 200);
+  assert.equal(await claim(keys[0], "223458", "2001:db8::b"), 200);
   await worker.scheduled(null, {DB});
-  assert.deepEqual(DB.prepare("SELECT bucket FROM claim_attempts").first(), {bucket: null});
+  const bucket = createHash("sha256").update("network:2001:db8:0:0::/64").digest("hex");
+  assert.deepEqual(DB.prepare("SELECT bucket FROM claim_attempts").first(), {bucket});
   assert.deepEqual(DB.prepare("SELECT count(*) AS n FROM claim_attempts").first(), {n: 1});
 });

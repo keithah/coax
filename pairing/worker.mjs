@@ -10,7 +10,7 @@ function origin(url) {
   try {
     const u = new URL(url);
     return u.protocol === "https:" && u.origin === url && /^[a-z0-9.-]+\.(?:[a-z]{2,}|xn--[a-z0-9-]{1,59})$/.test(u.hostname)
-      && !/\.(local|internal|lan|home|localhost)$/.test(u.hostname);
+      && !/\.(local|internal|lan|home|home\.arpa|localdomain|localhost)$/.test(u.hostname);
   } catch { return false; }
 }
 
@@ -24,7 +24,7 @@ function clientNetwork(ip) {
   return words.slice(0, 4).map(word => parseInt(word, 16).toString(16)).join(":") + "::/64";
 }
 
-async function api(path, b, db) {
+async function api(path, b, db, network) {
   const now = Math.floor(Date.now() / 1000);
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   if (path === "/start" && valid(b.proof)) {
@@ -68,20 +68,18 @@ async function api(path, b, db) {
     // D1 runs a batch as one transaction. Only an admitted attempt checks
     // the code. Its unique id gates consumption even across simultaneous claims.
     const attempt = crypto.randomUUID();
-    const bucket = b.code[0];
+    const bucket = await digest("network:" + network);
     const [lease, admission, claim] = await db.batch([
       query("SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch()", handle),
       query(`INSERT INTO claim_attempts(id,handle,bucket,expires)
-        SELECT ?, ?, CASE WHEN NOT EXISTS (
-          SELECT 1 FROM pairs WHERE code=? AND handle IS NULL AND expires>unixepoch()
-        ) THEN ? END, unixepoch()+60
+        SELECT ?, ?, ?, unixepoch()+60
         WHERE EXISTS (SELECT 1 FROM servers WHERE handle=? AND expires>unixepoch())
           AND (SELECT count(*) FROM claim_attempts WHERE handle=? AND expires>unixepoch()) < 5
-          AND (SELECT count(*) FROM claim_attempts WHERE bucket=? AND expires>unixepoch()) < 5
-        RETURNING id`, attempt, handle, b.code, bucket, handle, handle, bucket),
+          AND (SELECT count(*) FROM claim_attempts WHERE bucket=? AND expires>unixepoch()) < 10
+        RETURNING id`, attempt, handle, bucket, handle, handle, bucket),
       query(`UPDATE pairs SET handle=?
-        WHERE code=(SELECT ? FROM claim_attempts WHERE id=? AND bucket IS NULL)
-          AND handle IS NULL RETURNING proof`, handle, b.code, attempt)
+        WHERE code=(SELECT ? FROM claim_attempts WHERE id=?)
+          AND handle IS NULL AND expires>unixepoch() RETURNING proof`, handle, b.code, attempt)
     ]);
     if (!admission.results.length) return reply({}, lease.results.length ? 429 : 410);
     return claim.results.length ? reply(claim.results[0]) : invalid();
@@ -115,11 +113,12 @@ export default {
     if (req.method !== "POST" || req.headers.get("content-type")?.split(";")[0] !== "application/json"
         || !/^\d+$/.test(length) || Number(length) > 2048) return invalid();
     if (!["/poll", "/start", "/resolve", "/register", "/remove", "/claim", "/ready"].includes(u.pathname)) return invalid();
-    const key = u.pathname + ":" + clientNetwork(req.headers.get("cf-connecting-ip"));
+    const network = clientNetwork(req.headers.get("cf-connecting-ip"));
+    const key = u.pathname + ":" + network;
     const limiter = u.pathname === "/poll" ? env.POLL_LIMIT : env.LIMIT;
     if (!(await limiter.limit({key})).success) return reply({}, 429);
     const b = await req.json().catch(() => null);
-    return b && typeof b === "object" ? api(u.pathname, b, env.DB) : invalid();
+    return b && typeof b === "object" ? api(u.pathname, b, env.DB, network) : invalid();
   }
 };
 

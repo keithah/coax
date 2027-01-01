@@ -621,7 +621,8 @@ def remote_origin(value):
     if not match:
         return ""
     host, port = match.groups()
-    if not _REMOTE_HOSTNAME_RE.fullmatch(host) or host.endswith((".local", ".internal", ".lan", ".home", ".localhost")):
+    private = (".local", ".internal", ".lan", ".home", ".localhost", ".home.arpa", ".localdomain")
+    if not _REMOTE_HOSTNAME_RE.fullmatch(host) or host.endswith(private):
         return ""
     if port and int(port) > 65535:
         return ""

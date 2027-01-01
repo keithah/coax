@@ -17,7 +17,7 @@ import uuid
 from app import VERSION
 from app import mdns
 from app import adbreaks, captionlog, playing, pvr
-from app.config import atomic_write
+from app.config import atomic_write, remote_origin
 from app.recordings import hls
 
 log = logging.getLogger("coax.clientapi")
@@ -107,10 +107,12 @@ class MediaUses:
 
 def server_info(server_id, cfg, accounts, tunnel):
     """What anyone may know before signing in. tunnel is app.tunnel.Tunnel, or None."""
-    state = tunnel.status() if tunnel else {}
+    access = cfg.get("access") or {}
+    public = remote_origin(access.get("remote_url")) if accounts and access.get("remote_discovery") else ""
+    state = tunnel.status() if tunnel and not public else {}
     return {"id": server_id, "name": mdns.shown(), "version": VERSION, "api": API, "accounts": accounts,
-            "signin_at_home": bool((cfg.get("access") or {}).get("require_signin_at_home")), "link": True,
-            "remote_url": state["url"] if state.get("state") == "connected" else ""}
+            "signin_at_home": bool(access.get("require_signin_at_home")), "link": True,
+            "remote_url": public or (state["url"] if state.get("state") == "connected" else "")}
 
 
 def playable(rec, store):
