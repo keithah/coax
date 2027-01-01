@@ -79,6 +79,45 @@ class ConcurrentJoinTests(unittest.TestCase):
                         stream._keep(video)
                         self.assertTrue(stream.handoff(("direct",), None))
 
+    def test_break_poll_remembers_only_source_marks_after_history_rolls(self):
+        from tests.test_adbreaks import picture, tables
+
+        for name, left in (("one", 20), ("two", None), ("quiet-1", None)):
+            with self.subTest(name=name):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), reserve_empty=False))
+                marked = picture(50, more=share.adbreaks.admarks._sei(name, left))
+                stream._keep(tables() + marked[:30])
+                stream.breaks(50)
+                self.assertFalse(stream._marked)
+                stream._keep(marked[30:] + picture(0))
+                self.assertTrue(stream.breaks(50))
+                with mock.patch.object(share.time, "monotonic", return_value=time.monotonic() + share.HISTORY + 6):
+                    stream._keep(tables() + picture(1))
+                    self.assertEqual(len(stream.chunks), 1)
+                    self.assertEqual(stream.handoff(("direct",), None), name == "quiet-1")
+
+    def test_break_poll_archives_old_marks_and_discards_partial_packet_on_switch(self):
+        from tests.test_adbreaks import picture, tables
+
+        for poll in (False, True):
+            with self.subTest(poll=poll):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), reserve_empty=False))
+                mark = share.adbreaks.admarks._sei("old", 20)
+                tail = picture(51, more=mark)
+                stream._keep(tables() + picture(50, more=mark) + tail[:30])
+                if poll:
+                    self.assertTrue(stream.breaks(50))
+                stream.session.cur_key = ("fc", "9")
+                stream._keep(tail[30:40])
+                self.assertTrue(stream.breaks(50))
+                stream._keep(tail[40:] + tables() + picture(0))
+                self.assertFalse(stream.breaks(0))
+                self.assertFalse(stream._marked)
+                self.assertTrue(stream.handoff(("direct",), None))
+                stream._keep(picture(1, more=mark))
+                self.assertTrue(stream.breaks(1))
+                self.assertTrue(stream._marked)
+
     def test_first_mark_before_alignment_revokes_unmarked_direct_join(self):
         from tests.test_adbreaks import picture, tables
 

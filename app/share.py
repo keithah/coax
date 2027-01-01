@@ -478,19 +478,25 @@ class Share:
         with self._ad_lock:
             with self.cond:
                 chunks = [(offset, data) for offset, _, data in self.chunks if offset >= self._ad_offset]
+                feed, feed_start = self._feed, self._feed_start
                 gap = chunks and chunks[0][0] != self._ad_offset
                 self._ad_offset = self.end
-            if gap:
-                self.ads.pictures.gap()
-                self._ad_skip = -chunks[0][0] % 188
-            for _, data in chunks:
+            announced = False
+            for offset, data in chunks:
+                if gap or offset == feed_start and offset:
+                    # Archive buffered events, but never finish a previous feed's SEI here.
+                    self.ads.pictures.gap()
+                    self._ad_skip = -offset % 188
+                    gap = False
                 # The next packet can be several short reads (or another poll) away.
                 if self._ad_skip:
                     skip = min(self._ad_skip, len(data))
                     self._ad_skip -= skip
                     data = data[skip:]
-                if data:
-                    self.ads.pictures.feed(data)
+                if data and self.ads.pictures.feed(data) and offset >= feed_start:
+                    announced = True
+            if announced:
+                self._remember_mark(feed, feed_start)
             return self.ads.during(at)
 
     def advancing(self, viewer):

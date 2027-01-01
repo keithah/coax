@@ -214,6 +214,8 @@ class Pictures:
         self.failed = False
 
     def feed(self, chunk):
+        """Return whether this scan found a source announcement, even on an older clock."""
+        self._announced = False
         # A broken picture must never interrupt the shared stream or a segment download.
         data = self.rest + chunk
         end = len(data) // 188 * 188
@@ -226,9 +228,13 @@ class Pictures:
             self.gap()
             self.rest = data[end:]  # the next chunk still starts partway through this packet
             self.failed = True
+        return self._announced
 
     def _read(self, data):
         for i, p, _, at, head, cut in self.reader.pictures(data, outgoing=True):
+            mark = self._mark(head)
+            if mark and not mark[0].startswith("quiet-"):
+                self._announced = True
             if cut is None and len(data) - i < admarks.AHEAD * 188:
                 # Revisit this picture once its header is complete. Count its timestamp only once.
                 self.rest = data[i:] + self.rest
@@ -257,7 +263,6 @@ class Pictures:
                 self.first = (at - round((admarks.LONGEST + NEAR) * admarks.TICKS)) % admarks.WRAP
             if cut is None:
                 continue
-            mark = self._mark(head)
             if mark is None and not key:
                 continue
             if self.events:
