@@ -256,7 +256,7 @@ class Share:
         # two seconds of video buffered after it can cover that gap.
         buffered = False
         if candidates:
-            covered = [c for c in candidates if marks.elapsed(latest_pts, c[2]) >= 2]
+            covered = [c for c in candidates if 2 <= marks.elapsed(latest_pts, c[2]) <= HISTORY]
             match = min(covered if covered and self.session.reserve_empty else candidates)
             error, at, matched_pts = match
             buffered = match in covered
@@ -286,11 +286,11 @@ class Share:
             if at is None or at < self.chunks[0][0] or (self._marked and left is None and not arrival):
                 return False
             now = time.monotonic()
-            if arrival and not self._fresh_video(latest_packet, now):
+            if buffered and not self._fresh_video(latest_packet, now):
                 return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
-            scan = (scanner, base + first + len(whole), latest_pts, latest_packet) if buffered else None
+            scan = (scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts) if buffered else None
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
@@ -302,7 +302,7 @@ class Share:
             return False
         expires, at, tables, feed, buffered, start, scan = plan
         if scan:
-            scanner, offset, previous, latest_packet = scan
+            scanner, offset, previous, latest_packet, matched_pts = scan
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
         while True:
@@ -312,9 +312,8 @@ class Share:
                         or self.session.reserve_empty and not buffered):
                     return False
                 if not scan or self.end - offset < 188:
-                    if start is not None:
-                        marks = adbreaks.admarks
-                        depth = marks.elapsed(previous, round(start * marks.TICKS))
+                    if scan:
+                        depth = adbreaks.admarks.elapsed(previous, matched_pts)
                         if not 2 <= depth <= HISTORY or not self._fresh_video(latest_packet, time.monotonic()):
                             return False
                     viewer.at, viewer.tables = at, tables
