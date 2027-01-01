@@ -629,10 +629,12 @@ threads). `hlsloop.py` is the recommended path.
   snapshot. Through a replacement that accepts no input it keeps the original snapshot (`pending`).
   A fetch pause after accepted input never revives that snapshot. Direct HLS can use published segments
   without `oend`. HLS searches whole segments (`switch_window`) with whole target durations of extra time.
-  Elapsed time alone cannot establish publication. If the candidate video clock and durations line up with
-  the end of the last segment written, even partly, `switch_skip` starts after that segment. Otherwise it
-  takes only whole segments that fit the unsent queue. When none fit it waits for the playlist to advance
-  under the usual stale-feed timeout.
+  An automatic handoff before the first accepted segment uses the same snapshot. Elapsed time alone
+  cannot establish publication. With zoned program dates on both feeds, `switch_skip` takes segments
+  starting at or after the end of the last segment written, even partly. Otherwise it checks the video
+  clock against that boundary, allowing 5% of a segment up to 100 ms for rounded durations. Without
+  either match it takes only whole segments that fit the unsent queue. A drained queue can then cost
+  a publication interval to avoid replay. The usual stale-feed timeout still applies.
   After a switch from the other engine, `newer()` reads that engine's
   state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the
   viewer's depth carry over. hlsloop then joins only as deep as the viewer was behind (`xgap`: the TS engine's

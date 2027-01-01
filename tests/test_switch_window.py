@@ -2,6 +2,7 @@
 
 import ast
 import unittest
+from unittest import mock
 from pathlib import Path
 
 
@@ -60,6 +61,47 @@ class SwitchWindow(unittest.TestCase):
         self.assertEqual(skip(candidates, 1.5, 2, 2, wrap - 2), 2)
         self.assertEqual(skip(candidates, 1.5, 2, 16, 777), 3)
         self.assertEqual(skip(candidates, 4, 2, None, None), 1)
+
+        rounded = [{"d": 10}] * 3
+        self.assertEqual(skip(rounded, 0, 10, 30.02, 10), 2)
+        self.assertEqual(skip(rounded, 0, 10, 30.5, 10), 3)
+        dated = [{"d": 2, "date": start} for start in (100, 102, 104)]
+        self.assertEqual(skip(dated, 0, 2, 16, 777, 102), 1)
+        self.assertEqual(skip(dated, 0, 2, 16, 777, 105), 3)
+        self.check_handoff_fetch()
+
+    def check_handoff_fetch(self):
+        # Run the engine's handoff, playlist selection and fetch loop. Stop
+        # immediately before decoder setup to record which segments survive.
+        path = Path(__file__).resolve().parents[1] / "app/engine/hlsloop.py"
+        tree = ast.parse(path.read_text())
+        select = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
+                      and ast.unparse(n.test) == "last is None" and "manual_depth" in ast.unparse(n))
+        loop = next(n for n in ast.walk(tree) if isinstance(n, ast.For) and ast.unparse(n.iter) == "enumerate(new)")
+        stop = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.If) and ast.unparse(n.test) == "q['m'] != cmap")
+        loop.body = loop.body[:stop] + ast.parse("kept.append(n)").body
+        batch = compile(ast.Module([select, loop], type_ignores=[]), str(path), "exec")
+        for probe in (None, b"unrelated"):
+            with self.subTest(probe=probe):
+                state = dict(oend=20, written_end=16, unsent=0, input_age=6, t=100)
+                env = engine_functions(
+                    "hlsloop", "handoff", "join", "manual_depth", "switch_skip", "switch_window", "dif",
+                    DEADT=60, WR=2**33 / 90000, time=mock.Mock(time=lambda: 100), mono=lambda: 100,
+                    src="dead", cur="dead", ns=0, switch_state=state, last=None, gap=None, stalled=False,
+                    drms=set, not_drm=lambda feeds, *_: feeds, fbad={}, AV1=set(), PXE=[0], mark=lambda _: 1,
+                    ref=str, ROUTES={}, probe=lambda *_: True, PR=[0], BZN={}, INPUT=mock.Mock(),
+                    log=mock.Mock(), inc=mock.Mock(), save=mock.Mock(), seen=[], bad=set(), dq=[], rq=[],
+                    tgt=2, hasseq=True, segs=[dict(n=i, p=str(i), d=2) for i in range(12)],
+                    fetch=mock.Mock(side_effect=[probe, b"fresh"]), tix=lambda _: ([], 777), kept=[])
+                env["handoff"]("410", fl=["dead", "backup"])
+                self.assertEqual(env["cur"], "backup")
+                for end in (12, 12, 13):
+                    env.update(skip=0, depth=None)
+                    if end == 13:
+                        env["segs"].append(dict(n=12, p="12", d=2))
+                    exec(batch, env)
+                    self.assertEqual(env["kept"], [12] if end == 13 else [])
+                self.assertEqual([c.args[0]["n"] for c in env["fetch"].call_args_list], [9, 12])
 
     def test_chained_switch_preserves_original_clock_until_input(self):
         helpers = engine_functions("hlsloop", "switch_origin", "manual_depth", DEADT=60)
