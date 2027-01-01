@@ -1707,14 +1707,34 @@ def switch_window(segs, depth, target):
         depth -= segs[start]["d"] or target
     return segs[start:]
 
-def switch_skip(candidates, queued, target, boundary, first, date=None):
-    # Dated segments can prove publication even across unrelated media clocks.
-    # Never compare a program date to wall time. A delayed feed can be live.
-    if date is not None and all(q.get("date") is not None for q in candidates):
-        for i, segment in enumerate(candidates):
-            if segment["date"] >= date - 0.001:
-                return i
-        return len(candidates)
+def dated_window(segs, queued, target, date):
+    # Compare feeds, never wall time. A delayed feed can be live. Search
+    # beyond the estimated depth, but never recover over a minute extra.
+    if date is None or segs[-1].get("date") is None:
+        return None
+    edge = segs[-1]["date"] + (segs[-1]["d"] or target)
+    remaining = queued + DEADT
+    if not -DEADT <= edge - date <= remaining + 0.1:
+        return None
+    start = len(segs)
+    for segment in reversed(segs):
+        stamp = segment.get("date")
+        if stamp is None:
+            break
+        duration = segment["d"] or target
+        tolerance = min(0.1, duration * 0.05)
+        # An inconsistent timeline cannot prove which video was sent.
+        if duration <= 0 or abs(stamp + duration - edge) > tolerance:
+            return None
+        if duration > remaining:
+            break
+        if stamp >= date - tolerance:
+            start -= 1
+        remaining -= duration
+        edge = stamp
+    return segs[start:]
+
+def switch_skip(candidates, queued, target, boundary, first):
     # Allow small EXTINF rounding errors, capped at 100 ms. Never project
     # the probe's clock across a discontinuity.
     if boundary is not None and first is not None:
@@ -2446,8 +2466,14 @@ while not gone():
         if last is None:
             depth = manual_depth(switch_state, time.time(), tgt) if switch_state and not ns else None
             if depth is not None:
-                # Probe the newest when even that segment may overlap.
-                new = switch_window(segs, depth, tgt) or segs[-1:]
+                queued = manual_depth(dict(switch_state, input_age=None), time.time(), tgt)
+                new = dated_window(segs, queued, tgt, switch_state.get("written_date"))
+                if new is None:
+                    # Probe the newest when even that segment may overlap.
+                    new = switch_window(segs, depth, tgt) or segs[-1:]
+                else:
+                    # An empty dated window waits for the next publication.
+                    depth = None
             else:
                 new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
             lag = None
@@ -2545,10 +2571,9 @@ while not gone():
                         rb = mono() + 2
                         time.sleep(2)
             if depth is not None and not index:
-                queued = manual_depth(dict(switch_state, input_age=None), time.time(), tgt)
                 boundary = switch_state.get("written_end")
                 first = tix(d)[1] if d and boundary is not None else None
-                skip = switch_skip(new, queued, tgt, boundary, first, switch_state.get("written_date"))
+                skip = switch_skip(new, queued, tgt, boundary, first)
                 if skip:
                     # Record even a fully overlapping playlist. The ordinary
                     # stale-feed timer still runs while we wait for publication.

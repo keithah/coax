@@ -1,6 +1,9 @@
 """Manual replacement uses the new feed's live edge and the unsent queue."""
 
 import ast
+import re
+import urllib.parse
+from datetime import datetime
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -65,12 +68,26 @@ class SwitchWindow(unittest.TestCase):
         rounded = [{"d": 10}] * 3
         self.assertEqual(skip(rounded, 0, 10, 30.02, 10), 2)
         self.assertEqual(skip(rounded, 0, 10, 30.5, 10), 3)
-        dated = [{"d": 2, "date": start} for start in (100, 102, 104)]
-        self.assertEqual(skip(dated, 0, 2, 16, 777, 102), 1)
-        self.assertEqual(skip(dated, 0, 2, 16, 777, 105), 3)
         self.check_handoff_fetch()
 
-    def check_handoff_fetch(self):
+    def test_dated_window(self):
+        window = engine_functions("hlsloop", "dated_window", DEADT=60)["dated_window"]
+        dated = [{"d": 2, "date": start} for start in (100, 102, 104)]
+        self.assertEqual(window(dated, 0, 2, 102), dated[1:])
+        self.assertEqual(window(dated, 0, 2, 105), [])
+        self.assertEqual(window(dated, 0, 2, 102.2), dated[2:])
+        for date in (0, 500, None):
+            self.assertIsNone(window(dated, 0, 2, date))
+        for stamp in (98, 103):
+            self.assertIsNone(window([dated[0], dict(dated[1], date=stamp), dated[2]], 0, 2, 102))
+        long = [{"d": 2, "date": n} for n in range(0, 80, 2)]
+        self.assertEqual(window(long, 4, 2, 16), long[8:])
+        self.assertIsNone(window(long, 4, 2, 14))
+
+    def test_dated_playlist_handoff(self):
+        self.check_handoff_fetch(dated=True)
+
+    def check_handoff_fetch(self, dated=False):
         # Run the engine's handoff, playlist selection and fetch loop. Stop
         # immediately before decoder setup to record which segments survive.
         path = Path(__file__).resolve().parents[1] / "app/engine/hlsloop.py"
@@ -81,11 +98,19 @@ class SwitchWindow(unittest.TestCase):
         stop = next(i for i, n in enumerate(loop.body) if isinstance(n, ast.If) and ast.unparse(n.test) == "q['m'] != cmap")
         loop.body = loop.body[:stop] + ast.parse("kept.append(n)").body
         batch = compile(ast.Module([select, loop], type_ignores=[]), str(path), "exec")
-        for probe in (None, b"unrelated"):
+        if dated:
+            body = next(n.body for n in ast.walk(tree) if isinstance(n, ast.Try)
+                        and any(isinstance(stmt, ast.For) and ast.unparse(stmt.iter) == "L"
+                                and "program_date" in ast.unparse(stmt) for stmt in n.body))
+            start = next(i for i, stmt in enumerate(body) if ast.unparse(stmt) == "seq = 0")
+            end = next(i for i, stmt in enumerate(body) if isinstance(stmt, ast.If)
+                       and ast.unparse(stmt.test) == "not segs")
+            parse = compile(ast.Module(body[start:end], type_ignores=[]), str(path), "exec")
+        for probe in ([b"fresh"] if dated else [None, b"unrelated"]):
             with self.subTest(probe=probe):
                 state = dict(oend=20, written_end=16, unsent=0, input_age=6, t=100)
                 env = engine_functions(
-                    "hlsloop", "handoff", "join", "manual_depth", "switch_skip", "switch_window", "dif",
+                    "hlsloop", "handoff", "join", "dated_window", "switch_origin", "manual_depth", "switch_skip", "switch_window", "dif",
                     DEADT=60, WR=2**33 / 90000, time=mock.Mock(time=lambda: 100), mono=lambda: 100,
                     src="dead", cur="dead", ns=0, switch_state=state, last=None, gap=None, stalled=False,
                     drms=set, not_drm=lambda feeds, *_: feeds, fbad={}, AV1=set(), PXE=[0], mark=lambda _: 1,
@@ -93,8 +118,41 @@ class SwitchWindow(unittest.TestCase):
                     log=mock.Mock(), inc=mock.Mock(), save=mock.Mock(), seen=[], bad=set(), dq=[], rq=[],
                     tgt=2, hasseq=True, segs=[dict(n=i, p=str(i), d=2) for i in range(12)],
                     fetch=mock.Mock(side_effect=[probe, b"fresh"]), tix=lambda _: ([], 777), kept=[])
+                if dated:
+                    # A rounded ten-second segment was written. Its successor
+                    # starts 24 ms early and the replacement is already ahead.
+                    state.update(written_date=110, input_age=0, final=True)
+                    env["switch_state"] = env["switch_origin"](state, 100)
+                    env.update(datetime=datetime, re=re, up=urllib.parse, r=mock.Mock(url="http://test/"),
+                               L="""#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:0
+#EXT-X-TARGETDURATION:10
+#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:10Z
+#EXTINF:10,
+0.ts
+#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:20
+#EXTINF:10,
+1.ts
+#EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:01:30Z
+#EXTINF:10,
+2.ts
+#EXT-X-DISCONTINUITY
+#EXTINF:10,
+3.ts
+#EXT-X-PROGRAM-DATE-TIME:1970-01-01T01:01:49.976+01:00
+#EXTINF:10,
+4.ts
+#EXTINF:10,
+5.ts""".splitlines())
+                    exec(parse, env)
+                    self.assertEqual([q["date"] for q in env["segs"]], [70, None, 90, None, 109.976, 119.976])
                 env["handoff"]("410", fl=["dead", "backup"])
                 self.assertEqual(env["cur"], "backup")
+                if dated:
+                    env.update(skip=0, depth=None)
+                    exec(batch, env)
+                    self.assertEqual(env["kept"], [4, 5])
+                    continue
                 for end in (12, 12, 13):
                     env.update(skip=0, depth=None)
                     if end == 13:
