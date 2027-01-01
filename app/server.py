@@ -8572,6 +8572,23 @@ class Handler(BaseHTTPRequestHandler):
         self.app.store.update(mutate)
         job["missing"] = len(stations) - job["created"] - job["off"]
 
+    @staticmethod
+    def _review_inputs(cfg, changes):
+        """Only the channels being saved and the inputs to backup matching and ordering."""
+        ids = {cid for cid, _, _, _ in changes}
+        channels = {c["id"]: c for c in cfg["channels"] if c["id"] in ids}
+        providers = set()
+        for cid, _, streams, add in changes:
+            if add:
+                providers.update(r["provider"] for r in add)
+                providers.update(r["provider"] for r in channels.get(cid, {}).get("streams", []))
+                providers.update(r["provider"] for r in streams or [])
+        if not providers:
+            return channels, [], None
+        priority = [(p["id"], p.get("enabled", True), p.get("type"), p.get("groups"))
+                    for p in cfg["providers"] if p["id"] in providers]
+        return channels, priority, lazy("app.guide.match").regions(cfg)
+
     def h_channels_apply(self):
         body = self._body_object()
         entries = body.get("channels")
@@ -8612,10 +8629,11 @@ class Handler(BaseHTTPRequestHandler):
         else:
             review = None
         # Read once, outside the save: the catalogs are not the config's.
-        fc = self._fc_groups(self.app.store.get()) if any(c[3] for c in changes) else {}
+        fc = self._fc_groups(review[1]) if any(c[3] for c in changes) else {}
 
         def mutate(cfg):
-            if review and self.app.store.get() is not review[1]:
+            if (review and self.app.store.get() is not review[1]
+                    and self._review_inputs(cfg, changes) != self._review_inputs(review[1], changes)):
                 raise ApiError(409, "Channels changed. Review the latest choices before saving.")
             # Resulting-state guards for the whole batch (this route saves atomically): a
             # replaced/added stream list can split a direct-HLS lineup into a source
@@ -8668,17 +8686,18 @@ class Handler(BaseHTTPRequestHandler):
                     raise bad_request("number %s is held by a live game channel in lineup %s"
                                       % (format_number(detail[0]), lineup["id"]))
             return [c[0] for c in changes]
-        if review:
-            # Lock order: catalog publication, held draft, config. No parsing or network reads
-            # here. A refresh that has published but hasn't updated the draft yet also wins.
+
+        @contextlib.contextmanager
+        def review_guard():
+            # Lock order: catalog publication, held draft, config. Release all three before listeners.
             draft, _, stamps = review
             with lazy("app.providers.catalog").publication_lock, self.app.suggestions_lock:
                 if self.app.suggestions is not draft or any(self.app.catalogs.stamp(pid) != stamp
                                                             for pid, stamp in stamps.items()):
                     raise ApiError(409, "Backup suggestions changed. Review the latest choices before saving.")
-                updated = self.app.store.update(mutate)
-        else:
-            updated = self.app.store.update(mutate)
+                yield
+
+        updated = self.app.store.update(mutate, guard=review_guard() if review else None)
         log.info("applied guide and backup choices to %d channels", len(updated))
         cfg = self.app.store.get()
         lineup_map = self._lineup_map(cfg)

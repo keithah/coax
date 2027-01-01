@@ -1404,7 +1404,7 @@ class OneScreenSetup(ApiTestCase):
         self.store.update(lambda cfg: cfg["channels"][0]["streams"][0].update(disabled=True))
         self.check_missing_main("")
 
-    def test_config_write_between_review_and_commit_rejects_save_then_allows_retry(self):
+    def test_affected_channel_write_between_review_and_commit_rejects_save_then_allows_retry(self):
         ref = {"provider": "p1", "stream_id": "3"}
         held = {"1": {"backups": [dict(ref, checked=True)]}}
         self.request("PUT", "/api/suggestions", {"rev": 0, "pending": held})
@@ -1413,7 +1413,7 @@ class OneScreenSetup(ApiTestCase):
 
         def change_config(*args):
             result = original(*args)
-            self.store.update(lambda cfg: cfg["channels"][1].update(name="Updated"))
+            self.store.update(lambda cfg: cfg["channels"][0].update(name="Updated"))
             return result
 
         with mock.patch.object(self.app, "recheck_backups", change_config):
@@ -1423,7 +1423,7 @@ class OneScreenSetup(ApiTestCase):
         self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 1)
         self.assertEqual(self.request("POST", "/api/channels/apply", payload)[0], 200)
         self.assertEqual(len(self.store.get()["channels"][0]["streams"]), 2)
-        self.assertEqual(self.store.get()["channels"][1]["name"], "Updated")
+        self.assertEqual(self.store.get()["channels"][0]["name"], "Updated")
 
     def test_refresh_between_review_and_commit_rejects_save_then_clears_resolved_conflict(self):
         ref = {"provider": "p1", "stream_id": "3"}
