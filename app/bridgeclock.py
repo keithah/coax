@@ -65,6 +65,10 @@ class Pictures:
 
     def remove(self, viewer):
         self.joiners.pop(viewer, None)
+        self.reset(viewer)
+
+    def reset(self, viewer):
+        """Discard the old timeline but keep the original join deadline."""
         self.can_adjust.pop(viewer, None)
         self.minimum.pop(viewer, None)
         self.recent.pop(viewer, None)

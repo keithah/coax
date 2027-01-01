@@ -175,12 +175,21 @@ class ConcurrentJoinTests(unittest.TestCase):
             clock.pending = (at, {player: .04})
             clock.joiners[player] = 20
             player.join_clock = True
-            pts, _, advance, remaining = stream.bridge_reply(
+            player.join_start = 95
+            clock.advancing.add(player)
+            pts, joining, advance, remaining = stream.bridge_reply(
                 player, None, True, (99, ages), True, .145, reset=True)
             self.assertEqual((pts, advance, remaining), (99, False, None))
             self.assertEqual(clock.samples[player][1], 99)
             self.assertFalse(player.join_clock)
-            self.assertNotIn(player, clock.joiners)
+            self.assertIsNone(player.join_start)
+            self.assertNotIn(player, clock.advancing)
+            self.assertTrue(joining)
+            self.assertEqual(clock.joiners[player], 20)
+            now.return_value = 19.99
+            self.assertTrue(stream.joining())
+            now.return_value = 20
+            self.assertFalse(stream.joining())
             self.assertIsNone(clock.pending)
             self.assertEqual(set(clock.targets), set(players[1:]))
 

@@ -410,8 +410,9 @@ class Share:
             now = time.monotonic()
             if reset and pictures and frames is not None:
                 # Forget the old timeline even if no fresh edge is available.
-                self._pictures.remove(viewer)
+                self._pictures.reset(viewer)
                 viewer.join_clock = False
+                viewer.join_start = None
             pts = self.bridge_time(position, viewer=viewer, pictures=pictures, frames=frames,
                                    catch_up=catch_up, minimum=minimum, now=now)
             clock = self._pictures
