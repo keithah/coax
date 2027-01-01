@@ -71,30 +71,35 @@ class _AdRun:
     """Keep a match only while the same announced break continues."""
 
     def __init__(self):
-        self.name = self.countdown = None
+        self.name = self.reference = self.countdown = None
 
     def read(self, packet, pts, head, cut, access):
         mark = adbreaks.Pictures._mark(head)
+        expired = self.countdown and adbreaks.admarks.elapsed(pts, self.countdown[0]) >= self.countdown[1]
         if mark and not mark[0].startswith("quiet-"):
             changed = self.name is not None and self.name != mark[0]
             # Some sources reuse an id for a different break. Compare with the
             # first end in this run so small corrections cannot accumulate.
-            if self.countdown and mark[1] is not None:
-                origin, left = self.countdown
+            if self.reference and mark[1] is not None:
+                origin, left = self.reference
                 remaining = left - adbreaks.admarks.elapsed(pts, origin)
                 changed |= abs(remaining - mark[1]) > AD_TOLERANCE
+            elif expired:
+                changed = True
             self.name = mark[0]
             if changed:
-                self.countdown = None
-            if mark[1] is not None and self.countdown is None:
+                self.reference = self.countdown = None
+            if mark[1] is not None:
                 self.countdown = pts, mark[1]
+                if self.reference is None:
+                    self.reference = self.countdown
             return mark, changed
         # Only a keyframe confirms that the programme has resumed. Intermediate
         # pictures carry no SEI even during a break.
         if self.name is not None and (
                 mark or access or cut is not None and adbreaks.admarks.Marks.keyframe(packet, head, through_slice=True)
-                or self.countdown and adbreaks.admarks.elapsed(pts, self.countdown[0]) >= self.countdown[1]):
-            self.name = self.countdown = None
+                or expired):
+            self.name = self.reference = self.countdown = None
             return None, True
         return None, False
 
@@ -375,7 +380,7 @@ class Share:
             if candidates and not arrival and not timed:
                 # A first timed mark during align must agree with the direct
                 # player's countdown at the pinned untimed picture.
-                ad.countdown = matched_pts, left
+                ad.reference = ad.countdown = matched_pts, left
             scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad, left
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True

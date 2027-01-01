@@ -280,6 +280,25 @@ class ConcurrentJoinTests(unittest.TestCase):
                 self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), valid)
                 self.assertEqual(stream.handoff(("tv",), 20), valid)
 
+    def test_latest_countdown_expires_even_with_untimed_marks(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        initial = tables() + picture(0, more=mark("one", 8))
+        initial += b"".join(picture(i, key=False) for i in range(1, 4))
+        for remaining, end, valid in ((2, 6, False), (6, 8, True), (6, 10, False)):
+            for untimed in (False, True):
+                with self.subTest(remaining=remaining, end=end, untimed=untimed):
+                    stream = share.Share(mock.Mock(closed=False, reserve_empty=False))
+                    stream._keep(initial)
+                    self.assertTrue(stream.handoff(("direct",), 8))
+                    tail = picture(4, more=mark("one", remaining))
+                    tail += b"".join(picture(i, more=mark("one", None)) if untimed else picture(i, key=False)
+                                     for i in range(5, end + 1))
+                    stream._keep(tail)
+                    self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), valid)
+                    self.assertEqual(stream.handoff(("tv",), 8), valid)
+
     def test_correction_keeps_another_valid_picture(self):
         from tests.test_adbreaks import picture, tables
 
