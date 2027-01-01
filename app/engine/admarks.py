@@ -285,6 +285,8 @@ class Marks:
                     elapsed, whole = cue_progress(value)
                     if whole is not None and not 0 < whole <= LONGEST:
                         self.program, self.open = True, None
+                    elif whole is not None and whole > (elapsed or 0):
+                        self.program = False
                     if self.program or self.open:
                         continue
                     left = whole and whole - (elapsed or 0.0)

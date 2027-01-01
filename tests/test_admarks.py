@@ -391,6 +391,12 @@ class PlaylistTests(unittest.TestCase):
         m.playlist(lines, segs)
         return m, {n: [a[1] for a in ads] for n, ads in m.of.items()}
 
+    def test_short_continuation_supersedes_program_after_restart(self):
+        m, _ = self.read("#EXT-X-CUE-OUT:3600\na")
+        m = admarks.Marks(m.keep())
+        _, got = self.read("#EXT-X-CUE-OUT-CONT\nb\n#EXT-X-CUE-OUT-CONT:5/30\nc\n#EXT-X-CUE-IN\nd", m, 1)
+        self.assertEqual(got, {1: [], 2: [25.0], 3: []})
+
     def test_cue_tags(self):
         for tag, left in (("#EXT-X-CUE-OUT:12.0", 12.0), ("#EXT-X-CUE-OUT:DURATION=12", 12.0), ("#EXT-X-CUE-OUT", None)):
             _, got = self.read("a\n%s\nb\nc\n#EXT-X-CUE-IN\nd" % tag)

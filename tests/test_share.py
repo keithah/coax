@@ -16,7 +16,7 @@ from app import channels_dvr, server, share, viewers
 from tests.fixtures.hub.support import EngineCommand, Reader, channel, config, fake_stream_url, provider, wait_for
 
 
-class JoinTests(unittest.TestCase):
+class ConcurrentJoinTests(unittest.TestCase):
     def test_concurrent_joins_adjust_only_the_late_player_in_either_order(self):
         from tests.test_adbreaks import adbreaks, picture, tables
 

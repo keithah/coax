@@ -50,7 +50,7 @@ def _joined(spans):
     return out
 
 
-def _playlist_cues(lines, skip_return=False):
+def _playlist_cues(lines, skip_return=False, programs=None):
     """An undated or unmatched cue can be the only remaining evidence of a marked channel."""
     returns, non_ads = set(), set()
     for line in lines:
@@ -68,9 +68,9 @@ def _playlist_cues(lines, skip_return=False):
             skip_return = False
             continue
         if tag == "#EXT-X-CUE-OUT-CONT":
-            if skip_return:
+            elapsed, length = admarks.cue_progress(value)
+            if skip_return and (length is None or length <= (elapsed or 0)):
                 continue
-            _, length = admarks.cue_progress(value)
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
             skip_return = True
@@ -98,6 +98,13 @@ def _playlist_cues(lines, skip_return=False):
         elif (cue := admarks.binary_cue(tag, value)) and cue[4] != "cancel":
             if not cue[0] or cue[2] is None or 0 < cue[2] <= admarks.LONGEST:
                 return True
+    if programs is not None:
+        # The OUT can scroll away before the IN appears. Remember only recent
+        # program IDs for this playlist, even when it has no segment dates.
+        programs.update(dict.fromkeys(non_ads))
+        while len(programs) > 256:
+            del programs[next(iter(programs))]
+        non_ads.update(programs)
     return bool(returns - non_ads)
 
 
@@ -508,7 +515,7 @@ class Ads:
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "play": play, "provider": provider, "url": url,
                                      "proxies": proxies, "media": None,
-                                     "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
+                                     "marks": admarks.Marks(), "programs": {}, "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
 
     def dash_update(self, viewer, uid, body, play=None):
@@ -546,13 +553,14 @@ class Ads:
                 source["marked"] |= bool(source["spans"] or any(source["marks"].of.values())
                                          or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
                                                 for r in source["marks"].ranges.values())
-                                         or _playlist_cues(lines, source["marks"].starts_in_program))
+                                         or _playlist_cues(lines, source["marks"].starts_in_program, source["programs"]))
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
                              exc if isinstance(exc, renditions.RenditionError) else "it cannot be read")
                 else:
                     source["spans"] = [s for s in source["spans"] if s[1] is not None]      # nobody would see it end
+                    source["programs"].clear()
                     source["marks"] = admarks.Marks()       # the next address can count its segments from elsewhere
                 source["media"] = None      # that address can have run out
                 source["failed"] = True

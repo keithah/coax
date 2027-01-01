@@ -46,6 +46,15 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(self.of(playlist(6, {4: date % ("a", ",PLANNED-DURATION=60")})), [[22, 82]])
         self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"})), [[20, None]])
 
+    def test_short_continuation_after_empty_out_or_playlist_gap(self):
+        for out, first in (("0", 1), ("3600", 12)):
+            marks = adbreaks.admarks.Marks()
+            tag = "#EXT-X-CUE-OUT:" + out
+            cont = "#EXT-X-CUE-OUT-CONT:5/30"
+            self.assertTrue(adbreaks._playlist_cues([tag, cont]))
+            self.of(playlist(1, {0: tag}), marks)
+            self.assertEqual(self.of(playlist(6, {first: cont}, first), marks), [[first * 5, first * 5 + 25]])
+
     def test_program_continuations_do_not_open_breaks(self):
         for out in ("#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-OUT-CONT:12/3600"):
             tags = {1: out, 2: "#EXT-X-CUE-OUT-CONT", 6: "#EXT-X-CUE-OUT-CONT", 10: "#EXT-X-CUE-IN"}
@@ -889,6 +898,17 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(), "ready")
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-IN", "#EXT-X-CUE-IN"]))
         self.assertTrue(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:0", "#EXT-X-CUE-OUT:30"]))
+
+    def test_program_date_range_return_after_out_scrolls_away(self):
+        ads = adbreaks.Ads()
+        ads.sent("tv", 3, {}, CDN)
+        tags = {1: '#EXT-X-DATERANGE:ID="p",START-DATE="2026-12-29T12:00:05Z",DURATION=3600,SCTE35-OUT=0x01',
+                721: '#EXT-X-DATERANGE:ID="p",SCTE35-IN=0x02',
+                726: '#EXT-X-DATERANGE:ID="other",SCTE35-IN=0x03'}
+        for first in (0, 400, 720, 721, 725):
+            self.clock += 10
+            self.media = playlist(5, tags, first)
+            self.assertEqual(ads.handoff("tv", 3, NOON + first * 5), (first != 725, None))
 
     def test_program_return_stays_unmarked_as_playlist_slides(self):
         ads = adbreaks.Ads()
