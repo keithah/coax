@@ -622,6 +622,18 @@ class Relay:
         """Whose play it is: the device, whichever profile it is on, or without one the user at this address."""
         return (device["id"],) if device else (user, ip)
 
+    def current(self, viewer):
+        """Identity for a pending request. A restart replaces the row even on the same channel."""
+        with self._lock:
+            return self._plays.get(viewer)
+
+    def refresh(self, viewer, play, uid, system):
+        with self._lock:
+            if play is None or self._plays.get(viewer) is not play or play["uid"] != uid or play["system"] != system:
+                return False
+            play["seen"] = time.monotonic()
+            return True
+
     def ended(self, user, device, ip, play=None):
         """The device plays something else now, or this play (from note) did not start: a later one stays."""
         key = self.viewer(user, device, ip)

@@ -490,7 +490,7 @@ class Ads:
         self._sources = {}      # drmrelay.Relay.viewer() -> what its player was sent to, below
         self._plays = {}        # (viewer, the app's id of the play) -> [last asked, Talk]
 
-    def sent(self, viewer, uid, provider, url, proxies=None):
+    def sent(self, viewer, uid, provider, url, proxies=None, play=None):
         """The viewer's player was sent to this manifest (bytes: DASH, which coax passes on). A device plays one channel at
         a time."""
         now = time.monotonic()
@@ -503,19 +503,19 @@ class Ads:
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": marked or _dash_cues(url)}
+                    self._sources[viewer] = {"at": now, "uid": uid, "play": play, "dash": True, "marked": marked or _dash_cues(url)}
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
 
-    def dash_update(self, viewer, uid, body):
+    def dash_update(self, viewer, uid, body, play=None):
         """A later MPD can be the first one with a cue. Never clear that evidence during a play."""
         if _dash_cues(body):
             with self._lock:
                 source = self._sources.get(viewer)
-                if source and source["uid"] == uid:
-                    source.update(dash=True, marked=True)
+                if source and source.get("dash") and source["uid"] == uid and source.get("play") is play:
+                    source["marked"] = True
 
     def _announced(self, source):
         """[[start, end or None]], as times of day."""

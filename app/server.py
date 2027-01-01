@@ -3465,6 +3465,9 @@ class Handler(BaseHTTPRequestHandler):
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
+        if own:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(viewer)
         step = "manifest update" if own else "manifest"
         states, kept = {}, []
         channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own,
@@ -3475,11 +3478,11 @@ class Handler(BaseHTTPRequestHandler):
             early = relay = False
             if system == "fairplay" and isinstance(url, str):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
-        self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
+            self._drm_play(uid, channel, system, self._drm_asked)
             self._ads_in(uid, provider, url)
-        elif isinstance(url, bytes):
-            self.app.ads.dash_update(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), url)
+        elif self.app.drm.refresh(viewer, play, int(uid), system) and isinstance(url, bytes):
+            self.app.ads.dash_update(viewer, int(uid), url, play)
         self._remember_rewind(provider, entry, system, states, kept, early)
         if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
@@ -3494,7 +3497,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ads_in(self, uid, provider, url, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
-        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
+        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies, self._drm_noted)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)

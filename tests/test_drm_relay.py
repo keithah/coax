@@ -320,6 +320,23 @@ class RelayTests(RelayCase):
         self.assertEqual((status, body["location"].partition("?")[0]),
                          (200, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
 
+    def test_delayed_mpd_leaves_replacement_hls_play_alone(self):
+        self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
+        location = self.drm("/3/widevine/manifest")[2]
+        manifest = self.app.drm.manifest
+
+        def delayed(*args, **kwargs):
+            with mock.patch.object(self.app.drm, "manifest", manifest), remote():
+                self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+            return b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>'
+
+        with mock.patch.object(self.app.drm, "manifest", delayed):
+            self.assertEqual(self.get(location)[0], 200)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer].get("dash"))
+        self.assertEqual(self.app.drm.current(viewer)["system"], "fairplay")
+
     def self_served(self, mpd):
         """A channel whose DASH manifest FastChannels serves itself, as the pairing probe stores it."""
         self.resolve(WIDEVINE, manifest_own=True)
