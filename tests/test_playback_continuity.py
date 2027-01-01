@@ -38,6 +38,11 @@ def generate(folder, source):
         bars.append("drawbox=x=20:y=0:w=20:h=ih:color=white:t=fill")
     for bit in range(14):
         bars.append(f"drawbox=x={40 + 20 * bit}:y=0:w=20:h=ih:color=white:t=fill:enable='bitand(n,{1 << bit})'")
+    # A 60 ms sync tone, then eleven 30 ms slots starting at 80 ms.
+    # The low ten bits identify the second (0..599), the high bit identifies the feed.
+    code = f"(floor(t)+{1024 if source == 'b' else 0})"
+    slot = "(mod(n,48000)-3840)"
+    tone = f"if(between({slot},0,15839),if(lt(mod({slot},1440),720),bitand({code},pow(2,floor({slot}/1440))),0),0)"
     subprocess.run(
         [
             "ffmpeg",
@@ -50,7 +55,7 @@ def generate(folder, source):
             "-f",
             "lavfi",
             "-i",
-            "aevalsrc=exprs='lt(mod(t,1),0.06)*sin(2*PI*880*t)':s=48000",
+            f"aevalsrc=exprs='if(lt(mod(n,48000),2880)+{tone},sin(2*PI*880*t),0)':s=48000",
             "-vf",
             ",".join(bars),
             "-t",
@@ -446,6 +451,45 @@ def check_handoff(previous, first):
         raise AssertionError(f"replayed sequence {previous} -> {first}")
 
 
+def audio_markers(pcm, sound, frames):
+    pulses = {}
+    pos = resume = 0
+    for tick, frame in zip(sound, frames):
+        end = pos + frame["nb_samples"]
+        if pos >= resume:
+            start = next((i for i in range(pos, end) if abs(pcm[i]) > 4000), None)
+            if start is not None and start + 19680 <= len(pcm):
+                # Sample the middle of each tone, away from AAC edge noise.
+                def loud(offset):
+                    return any(abs(v) > 4000 for v in pcm[start + offset - 120 : start + offset + 120])
+
+                if loud(1200) and loud(2400) and not loud(3360):
+                    code = sum(loud(4200 + bit * 1440) << bit for bit in range(11))
+                    key = ("b" if code & 1024 else "a", code & 1023)
+                    pulses.setdefault(key, []).append(tick + (start - pos) * 90000 / 48000)
+                    resume = start + 19680
+        pos = end
+    return pulses, pos
+
+
+def pulse_offsets(kind, run, pulses):
+    offsets = []
+    for seq, tick in run[25:-25]:
+        if seq % 25 == 0:
+            key = (kind, seq // 25)
+            matches = pulses.get(key, [])
+            if len(matches) != 1:
+                raise AssertionError(("missing or duplicate audio marker", key, matches))
+            offsets.append(round((matches[0] - tick) * 48000 / 90000))
+    return offsets
+
+
+def check_drift(control, offsets):
+    # 25 fps at 48 kHz, plus one AAC access unit.
+    if max(abs(v - control) for v in offsets) > 48000 // 25 + 1024:
+        raise AssertionError(("pulse drift in samples", control, offsets))
+
+
 def inspect_capture(folder):
     path = folder / "viewer.ts"
 
@@ -497,15 +541,7 @@ def inspect_capture(folder):
         "-",
     )
     pcm = array.array("h", read("ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-f", "s16le", "-"))
-    pulses = []
-    pos = 0
-    for tick, frame in zip(sound, frames[1]):
-        end = pos + frame["nb_samples"]
-        if not pulses or tick - pulses[-1] > 45000:
-            start = next((j for j, v in enumerate(pcm[pos:end]) if abs(v) > 4000), None)
-            if start is not None:
-                pulses.append(tick + start * 90000 / 48000)
-        pos = end
+    pulses, pos = audio_markers(pcm, sound, frames[1])
     if len(pcm) != pos or len(bars) != len(video) * 16:
         raise AssertionError(("decode length", pos, len(pcm), len(video), len(bars)))
     runs = []
@@ -546,18 +582,14 @@ def inspect_capture(folder):
                 raise AssertionError(("gap outside outage", previous, first, fault, restore))
         previous = last
         check_sequence(kind, run, clocks[0][-1])
-        offsets = [
-            round((min(pulses, key=lambda p: abs(p - tick)) - tick) * 48000 / 90000) for seq, tick in run[25:-25] if seq % 25 == 0
-        ]
+        offsets = pulse_offsets(kind, run, pulses)
         if len(offsets) < 2:
             raise AssertionError(("missing pulse anchors", kind, len(run)))
         if control is None:
             control = offsets[0]
         with (folder / "offsets.jsonl").open("a") as f:
             print(json.dumps({"source": kind, "first": first, "last": last, "samples": offsets}), file=f)
-        # 25 fps at 48 kHz, plus one AAC access unit.
-        if max(abs(v - control) for v in offsets) > 48000 // 25 + 1024:
-            raise AssertionError(("pulse drift in samples", control, offsets))
+        check_drift(control, offsets)
 
 
 class PacketLog:
@@ -589,6 +621,19 @@ class PacketLog:
 
 
 class Fast(unittest.TestCase):
+    def test_audio_takeover_drift(self):
+        run = [(seq, seq * 3600) for seq in range(125)]
+        for shift in (-48000, -2945, -2944, 2944, 2945, 48000):
+            with self.subTest(shift=shift):
+                pulses = {("b", second): [second * 90000 + shift * 90000 / 48000] for second in range(5)}
+                offsets = pulse_offsets("b", run, pulses)
+                self.assertEqual(offsets, [shift] * 3)
+                if abs(shift) <= 2944:
+                    check_drift(0, offsets)
+                else:
+                    with self.assertRaisesRegex(AssertionError, "pulse drift"):
+                        check_drift(0, offsets)
+
     def test_takeover_regressions(self):
         with self.assertRaisesRegex(AssertionError, "backwards clock"):
             list(unwrapped([2951520, 2950080]))

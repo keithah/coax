@@ -29,6 +29,11 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence"
 
 The local feeds share a 25 fps frame counter. A white bar identifies program video, the next bar
 identifies the source and the remaining bars encode the counter. Audio pulses start on whole seconds.
+Each 60 ms pulse is followed at 80 ms from its start by eleven 30 ms slots. A 15 ms tone
+at the start of a slot marks a set bit. The first ten bits encode the source second, least
+significant bit first, and the last identifies feed B. Each settled whole-second video frame
+must have exactly one marker for its feed and frame counter divided by 25. This catches
+a one-second shift in either direction even when a neighboring pulse lands on the frame.
 The uninterrupted opening of each tune supplies its own control with the same codec and rate settings.
 After settling, the pulse offset may differ from the control by one frame and one AAC access unit
 (1,920 + 1,024 samples at 48 kHz). Check decoded presentation times separately from packet decode times.
