@@ -97,12 +97,19 @@ class Plays:
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
             if device and self.history_path:
-                # A newer report can overtake a deferred save. Carry forward its timing sample
-                # until committed. Bound memory if the history disk stays unavailable.
-                row["writer"] = same.get("writer") or threading.Lock()
-                samples = row["samples"] = same.get("samples", [])
-                samples.append((row["wall_seen"], report.get("elapsed"), report["state"]))
-                del samples[:-64]
+                # Once initialized, keep a running total even when writes fail. Only queue
+                # samples while waiting for the first read of a possible pre-restart play.
+                sample = (row["wall_seen"], report.get("elapsed"), report["state"])
+                if "totals" in same:
+                    row["totals"] = self._totals(same["totals"], [sample])
+                else:
+                    samples = same.get("samples", []) + [sample]
+                    if len(samples) >= 64:
+                        # No history available for an extended period. Preserve the whole
+                        # observed play rather than dropping early retries or viewing time.
+                        row["totals"] = self._totals(None, samples)
+                    else:
+                        row["samples"] = samples
             row["failed"] = same.get("failed", False) or report["state"] == "error"
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
@@ -150,10 +157,6 @@ class Plays:
         return started, watched, anchor, retry, lost
 
     def _remember(self, key, row, recording_title):
-        with row["writer"]:
-            self._save(key, row, recording_title)
-
-    def _save(self, key, row, recording_title):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
         try:
@@ -169,18 +172,19 @@ class Plays:
                     self._setup(db)
                 if self._registered and not self._registered(row["device_id"]):
                     return
-                # The transaction holds the SQLite writer lock. A later report may have reached
-                # disk first, even if the system clock moved backwards. Never overwrite it.
+                identity = (row["device_id"], ":".join((row["play"], *row["identity"])))
+                saved = None
+                if "totals" not in row:
+                    saved = db.execute("SELECT started, watched_s, anchor, retry, lost FROM plays WHERE device=? AND play=?",
+                                       identity).fetchone()
+                # Under the SQLite writer lock, check for a newer report before publishing
+                # the running total. The next report inherits it even if the commit fails.
                 with self._lock:
                     if self._plays.get(key) is not row:
                         return
-                    samples = list(row["samples"])
-                if not samples:
-                    return
-                identity = (row["device_id"], ":".join((row["play"], *row["identity"])))
-                saved = db.execute("SELECT started, watched_s, anchor, retry, lost FROM plays WHERE device=? AND play=?",
-                                   identity).fetchone()
-                started, watched, anchor, retry, lost = self._totals(saved, samples)
+                    if "totals" not in row:
+                        row["totals"] = self._totals(saved, row.pop("samples"))
+                    started, watched, anchor, retry, lost = row["totals"]
                 db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
                     started=excluded.started, finished=excluded.finished, watched_s=excluded.watched_s,
@@ -189,12 +193,6 @@ class Plays:
                                ELSE coalesce(excluded.title, plays.title) END""",
                     (*identity, started, now, row["state"] == "ended", row["kind"], row["channel"],
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
-            with self._lock:
-                # New reports can append during commit. Remove only samples actually saved.
-                for index, sample in enumerate(row["samples"]):
-                    if sample is samples[-1]:
-                        del row["samples"][:index + 1]
-                        break
         except (OSError, sqlite3.Error) as exc:
             with self._lock:
                 if time.monotonic() < self._warn_after:
@@ -279,7 +277,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("writer", "samples", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("totals", "samples", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

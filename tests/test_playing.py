@@ -302,6 +302,29 @@ class HistoryTests(unittest.TestCase):
             row, = plays.history(device, time.time(), 1)
             self.assertEqual(row["watched_s"], 60)
 
+    def test_long_write_outage_keeps_timing_with_and_without_elapsed(self):
+        for explicit in (True, False):
+            with self.subTest(explicit=explicit), tempfile.TemporaryDirectory() as folder:
+                plays = playing.Plays(os.path.join(folder, "history.db"))
+                device = {"id": "one", "name": "TV"}
+
+                def send(state, seconds):
+                    fields = {"elapsed": seconds} if explicit else {}
+                    with mock.patch.object(time, "monotonic", return_value=seconds):
+                        plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News",
+                                   playing.read(report(state, **fields), str))
+
+                for seconds in (0, 30, 60):
+                    send("p", seconds)
+                with mock.patch.object(sqlite3, "connect", side_effect=sqlite3.OperationalError("busy")), \
+                        self.assertLogs("coax.playing", "WARNING"):
+                    send("f", 90)
+                    for seconds in range(120, 2070, 30):
+                        send("p", seconds)
+                send("e", 2070)
+                row, = plays.history(device, time.time(), 1)
+                self.assertEqual(row["watched_s"], 2010)
+
     def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
