@@ -572,7 +572,7 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
                 programs = found.get(ch_int_id) or []
                 last = max((p.stop for p in programs if p.stop), default=window_start)
                 if last <= now:
-                    needs_fallback[coax_id] = (ch, max(window_start, last))
+                    needs_fallback[coax_id] = (ch, max(window_start, last), last > window_start)
             for elem in game_chans:
                 elem.tail = "\n"
                 f.write("  " + ET.tostring(elem, encoding="unicode"))
@@ -689,7 +689,7 @@ def _write_fallback(f, lineup_id, needed, window_stop):
                 if elem.tag == "programme":
                     channel_attr = elem.get("channel") or ""
                     if channel_attr in needed:
-                        ch, window_start = needed[channel_attr]
+                        ch, window_start, retained = needed[channel_attr]
                         keep = False
                         try:
                             start_ts = _parse_stamp(elem.get("start") or "")
@@ -705,6 +705,9 @@ def _write_fallback(f, lineup_id, needed, window_stop):
                         except (ValueError, TypeError):
                             pass
                         if keep:
+                            # A cached airing can cross the final retained stop. Keep its uncovered part only.
+                            if retained and start_ts < window_start:
+                                elem.set("start", xmltv.stamp(window_start))
                             xmltv._scrub_icons(elem)
                             elem.tail = "\n"
                             f.write("  " + ET.tostring(elem, encoding="unicode"))

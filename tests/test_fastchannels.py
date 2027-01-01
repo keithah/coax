@@ -1479,7 +1479,7 @@ class ResolveTests(unittest.TestCase):
             self.assertTrue(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests), key)
 
     def test_first_play_and_later_sync_share_the_threshold_with_the_same_channel_only(self):
-        self.serve_preview()
+        self.serve_preview(channel={"license_type": " Widevine "})
         self.serve_history()
         def measure(seconds):
             media = f"#EXTM3U\n#EXTINF:{seconds},\nsegment.ts\n"
@@ -1487,6 +1487,11 @@ class ResolveTests(unittest.TestCase):
             return fastchannels.resolve(self.provider, "2709")
         first = measure(602)
         self.assertEqual(first["rewind_seconds"], 602)
+        self.fake.requests.clear()
+        legacy = dict(first, license_type="Widevine")
+        reused = fastchannels.resolve(self.provider, "2709", sync_entry=legacy)
+        self.assertEqual(reused["rewind_at"], first["rewind_at"])
+        self.assertFalse(any(r["key"] == "/preview/drm/v.m3u8" for r in self.fake.requests))
         depth = fastchannels.playback_depth({}, self.provider, first, "widevine", 596, False)
         self.assertEqual(depth, 596)
         self.assertEqual(measure(596)["rewind_seconds"], 596)

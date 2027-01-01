@@ -629,6 +629,10 @@ def _expire_rewind(depths):
             depths[source] = min(depths.get(source, depth), depth)
 
 
+def _key_system(entry):
+    return str(entry.get("license_type") or "").strip().lower()
+
+
 def _rewind_keys(provider, entry, system):
     source = system + " " + rewind_mark(provider, entry)
     return source, _channel_prefix(source) + (entry.get("xmltv_id") or "")
@@ -642,7 +646,7 @@ def rewind_seconds(state, provider, entry, system, *, estimate=True):
     preview = beside or entry
     # A Widevine HLS manifest with a FairPlay certificate can serve both systems (pvr.relay_drm).
     # A separate FairPlay preview cannot establish a window for a new Widevine companion.
-    stored = str(preview.get("license_type") or "").strip().lower()
+    stored = _key_system(preview)
     shared = system == "fairplay" and stored == "widevine" and has_fairplay(entry)
     if stored and stored != system and not shared:
         preview = {}
@@ -1197,7 +1201,7 @@ def _keep_history(fresh, prior, captured, tune=False):
     """Carry a matching preview's depth and original timestamp. A tune without a depth keeps the pending retry."""
     if (fresh and "rewind_seconds" not in fresh
             and (fresh.get("preview_url") or fresh.get("play_url")) == (prior.get("preview_url") or prior.get("play_url"))
-            and fresh.get("license_type") == prior.get("license_type")):
+            and _key_system(fresh) == _key_system(prior)):
         measured = _stamp(prior.get("rewind_at", captured))
         if "rewind_seconds" in prior and measured > time.time() - PREVIEW_HISTORY_FOR:
             fresh["rewind_seconds"] = prior["rewind_seconds"]
@@ -1225,8 +1229,8 @@ def _recent_variant(prior, fields, url, types, now):
     """Only an optional media read can be skipped. Always check the master's key system first."""
     if not prior or not types or not fields.get("xmltv_id") or prior.get("xmltv_id") != fields["xmltv_id"]:
         return False
-    system = prior.get("license_type")
-    if system not in types or fields.get("license_type", system) != system:
+    system = _key_system(prior)
+    if system not in types or (_key_system(fields) or system) != system:
         return False
     if url != (prior.get("preview_url") or prior.get("play_url")) or prior.get("manifest_kind") == "dash":
         return False
@@ -1338,7 +1342,7 @@ def _widevine_beside(provider, path):
         return None
     channel = data.get("channel") if isinstance(data.get("channel"), dict) else {}
     manifest = data.get("preview_url")   # never play_url: that can be a bridge, which would start a play
-    kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).lower()
+    kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).strip().lower()
     fields = _license_fields(data, channel)
     if not isinstance(manifest, str) or not manifest or not fields["license_url"] or kind not in ("", "widevine"):
         return {}
@@ -1388,7 +1392,7 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
     fairplay, beside = False, {}
     if license_url:
         entry.update(_license_fields(data, channel))
-        kind = _preview_text(data, channel, ("license_type", "drm_type", "type"))
+        kind = _preview_text(data, channel, ("license_type", "drm_type", "type")).strip().lower()
         if kind:
             entry["license_type"] = kind
         for key in _FAIRPLAY_TEXT:
@@ -1488,8 +1492,9 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
             elif same_channel:
                 entry.update({key: prior[key] for key in ("widevine", "widevine_at") if key in prior})
         if same_channel:
-            if near is not None and entry.get("license_type") in ("widevine", "fairplay"):
-                entry["rewind_seconds"] = playback_depth(state, provider, prior, entry["license_type"], near, False)
+            system = _key_system(entry)
+            if near is not None and system in ("widevine", "fairplay"):
+                entry["rewind_seconds"] = playback_depth(state, provider, prior, system, near, False)
             if companion_near is not None:
                 entry["widevine"]["rewind_seconds"] = playback_depth(state, provider, prior, "widevine", companion_near, False)
             if outcome == _PAIRED:

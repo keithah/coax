@@ -177,6 +177,21 @@ class IndexTest(unittest.TestCase):
                 index.set_history_key("first")
                 self.assertEqual(index._history_origin(url, None), first)
 
+    def test_startup_binds_history_to_the_server_before_background_work(self):
+        from app import main, tz
+        app = mock.Mock(identity={"key": "server-key"})
+        store = mock.Mock()
+        store.load.return_value = {"server": {}}
+        with mock.patch.multiple(main, setup_logging=mock.DEFAULT, set_data_dir=mock.DEFAULT,
+                                 start_hub=mock.Mock(return_value=None), migrate_users=mock.DEFAULT,
+                                 reown_recordings=mock.Mock(side_effect=StopIteration)), \
+                mock.patch.object(main.configmod, "ConfigStore", return_value=store), \
+                mock.patch.object(main.servermod, "App", return_value=app), mock.patch.object(tz, "apply"), \
+                mock.patch.object(index, "set_history_key") as bind:
+            with self.assertRaises(StopIteration):
+                main.main([])
+            bind.assert_called_once_with("server-key")
+
     def test_no_history_from_an_index_without_explicit_stops(self):
         n = self.now
         self.write("dvr", [(n-100, n, "Old")], origin="same")

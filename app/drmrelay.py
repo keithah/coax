@@ -224,7 +224,7 @@ def probe_hls(provider, url, kept):
         log.info("could not see where a FairPlay stream starts, so it is played at the source: %s",
                  exc if isinstance(exc, renditions.RenditionError) else "a broken address")
         return False, False
-    if kept is not None and (seconds := rewind.hls_history(text)) is not None:
+    if (seconds := rewind.hls_history(text)) is not None:
         kept.append(seconds)
     if "#EXT-X-ENDLIST" in text:
         return False, False
