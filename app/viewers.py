@@ -205,20 +205,30 @@ def _address(text):
         return ""
 
 
+def client_names(clients):
+    """Resolve activity names without assigning one client's address to a shared alias."""
+    matches = {}
+    for c in clients:
+        host = c.get("hostname")
+        alias = c.get("alias") or c.get("Alias")
+        for name in (host, alias if alias != host else None):
+            if isinstance(name, str) and name:
+                matches.setdefault(name, []).append(c)
+    result = {}
+    for name, rows in matches.items():
+        if len(rows) > 1 and all(c.get("hostname") == name for c in rows):
+            rows = [c for c in rows if c.get("connected")]
+        result[name] = rows[0] if len(rows) == 1 else {}
+    return result
+
+
 def watchers_from(streams, clients, maps):
     """Match each watched stream to its coax channel (by the DVR's own channel numbers) and to the client the
-    activity names (the connected one first, then the one seen last)."""
-    by_name = {}
-    for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
-        by_name[c.get("hostname")] = c
-    hosts = list(by_name.values())
-    for c in hosts:
-        alias = c.get("alias") or c.get("Alias")
-        if isinstance(alias, str) and alias:
-            by_name.setdefault(alias, c)
-    ips = [ip for c in hosts for ip in {c.get("local_ip"), c.get("remote_ip")} if ip]
+    activity names. A duplicate hostname needs one connected client."""
+    by_name = client_names(clients)
+    ips = [ip for c in clients for ip in {c.get("local_ip"), c.get("remote_ip")} if ip]
     # An address several clients share (one household behind one router) names none of them.
-    by_ip = {ip: c for c in by_name.values() for ip in (c.get("local_ip"), c.get("remote_ip")) if ips.count(ip) == 1}
+    by_ip = {ip: c for c in clients for ip in (c.get("local_ip"), c.get("remote_ip")) if ips.count(ip) == 1}
     out = {}
     for s in streams:
         tuner = s["tuner"]

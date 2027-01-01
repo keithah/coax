@@ -167,7 +167,7 @@ async function load() {
     const name = d.coax?.name || display(view.device);
     $("#dvrTitle", root).textContent = name;
     const owner = d.coax ? [d.coax.user, d.coax.platform].join(" · ") : aliases.has(view.device) ? view.device : "";
-    $("#dvrSubtitle", root).textContent = [owner, "Totals include finished sessions."].filter(Boolean).join(" · ");
+    $("#dvrSubtitle", root).textContent = [owner, view.coax ? "Finished sessions include pauses." : "Totals include finished sessions."].filter(Boolean).join(" · ");
     const rename = $("#dvrRename", root);
     rename.hidden = rename.disabled = !(d.coax?.rename || (view.dvr && d.cid));
     rename.onclick = () => renameDevice(d.cid, name);
@@ -175,7 +175,7 @@ async function load() {
   const s = d.stats || {};
   const kpi = (label, value, ic, sub = "") => `<div class="card kpi"><div class="kpi-icon">${icon(ic)}</div><div class="stat-label">${label}</div><div class="stat-value ellip">${value}</div><div class="faint small">${esc(sub)}</div></div>`;
   $("#dvrKpis", root).innerHTML = kpi("Sessions", fmtInt(s.sessions || 0), "play")
-    + kpi("Hours watched", hours(s.hours), "clock")
+    + kpi(view.coax ? "Session hours" : "Hours watched", hours(s.hours), "clock")
     + (view.device ? kpi("Avg. session", s.sessions ? fmtDuration(s.average_seconds) : "–", "clock") : kpi("Devices", fmtInt(s.devices || 0), "users"))
     + kpi("Top channel", esc(s.top_channel || "None"), "channels");
   drawChart(s.per_day || []);
@@ -214,7 +214,7 @@ function drawTable(rows, total) {
     if (clamped !== view.offset) { view.offset = clamped; load(); return; }   // total shrank under us: refetch the clamped page instead of rendering an empty one
   }
   $("#dvrCount", root).textContent = `${fmtInt(total)} session${total === 1 ? "" : "s"}`;
-  $("#dvrTable", root).innerHTML = rows.length ? `<table class="table dvr-hist"><thead><tr><th>When</th><th>Device</th><th>What</th><th>Channel</th><th>Watched</th></tr></thead><tbody>${rows.map((r) => {
+  $("#dvrTable", root).innerHTML = rows.length ? `<table class="table dvr-hist"><thead><tr><th>When</th><th>Device</th><th>What</th><th>Channel</th><th>${view.coax ? "Duration" : "Watched"}</th></tr></thead><tbody>${rows.map((r) => {
     const when = new Date((r.started || 0) * 1000);
     const ep = [r.season != null && r.episode != null ? `S${r.season} E${r.episode}` : "", r.episode_title && r.episode_title !== r.title ? r.episode_title : ""].filter(Boolean).join(" · ");
     return `<tr><td class="num nowrap">${esc(when.toLocaleDateString(undefined, { month: "short", day: "numeric" }))} ${esc(when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }))}</td>

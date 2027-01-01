@@ -78,6 +78,14 @@ class Base(unittest.TestCase):
 
 
 class ParseTests(unittest.TestCase):
+    def test_an_alias_cannot_select_another_devices_stop_address(self):
+        a = {"hostname": "A", "alias": "Room", "local_ip": "192.168.1.2", "seen_from": "local"}
+        b = dict(a, hostname="B", local_ip="192.168.1.3")
+        self.assertEqual(dvrmon.match_client("Room", "", [a]), a)
+        for clients in ([a, b], [b, a], [a, dict(b, hostname="Room", alias="")]):
+            self.assertEqual(dvrmon.match_client("Room", "", clients), {})
+            self.assertEqual(dvrmon.match_client("Room", a["local_ip"], clients), a)
+
     def test_activity_lines(self):
         act = fixture("dvr.json")["activity"]
         p = {k: dvrmon.parse_activity(k, t) for k, t in act.items()}

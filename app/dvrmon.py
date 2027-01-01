@@ -23,7 +23,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from app import tunersignal
+from app import tunersignal, viewers
 
 log = logging.getLogger("coax.dvrmon")
 
@@ -196,19 +196,11 @@ def brand(device, platform, machine_id=""):
 
 
 def match_client(name, ip, clients):
-    """The /dvr/clients/info entry for an activity's client name (the connected one first, then the one seen last),
-    else the one client at that address. Same approach as viewers.watchers_from."""
-    by_name = {}
-    for c in sorted(clients, key=lambda c: (bool(c.get("connected")), c.get("seen_at") or 0)):
-        by_name[c.get("hostname")] = c
-    hosts = list(by_name.values())
-    for c in hosts:
-        alias = c.get("alias") or c.get("Alias")
-        if isinstance(alias, str) and alias:
-            by_name.setdefault(alias, c)
-    if name in by_name:
-        return by_name[name]
-    at = [c for c in hosts if ip and ip in (lan_ip(c), c.get("remote_ip"))]
+    """Use the same client identity as Status, falling back to a unique address when needed."""
+    client = viewers.client_names(clients).get(name)
+    if client:
+        return client
+    at = [c for c in clients if ip and ip in (lan_ip(c), c.get("remote_ip"))]
     return at[0] if len(at) == 1 else {}
 
 
