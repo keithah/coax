@@ -392,6 +392,7 @@ class Recovery:
         self.owner, self.name = session.channel_id, session.name
         self.id = os.urandom(16).hex()
         self.lock = threading.Lock()
+        self.waiting = None
         self.clock = self.pending = self.interval = None
         self.sequence = self.seconds = 0
         self.depleted_at = self.primed = None
@@ -420,6 +421,8 @@ class Recovery:
     def output(self, proc, key, now, video):
         with self.lock:
             if not self.current(proc, key, filler=not video):
+                return
+            if self.waiting and self.waiting[0] is proc:
                 return
             if self.producer != (proc, key):
                 self.producer = (proc, key)
@@ -473,6 +476,21 @@ class Recovery:
         self.totals["covered_seconds"] = round(self.seconds, 1)
 
     def input_event(self, proc, key, line):
+        boundary = re.fullmatch(r"@(handoff|output) (\d{1,10})", line)
+        if boundary:
+            with self.lock:
+                if not self.current(proc, key):
+                    return
+                source = proc, int(boundary[2])
+                if boundary[1] == "handoff":
+                    # The fetcher changes cur_key before the writer drains
+                    # the old queue. Wait for this revision at the output.
+                    self.waiting = source
+                    self.producer = self.playing = self.pending = self.clock = None
+                    self.last = self.since = self.gap = None
+                elif self.waiting == source:
+                    self.waiting = None
+            return
         if line == "@refilled":
             with self.lock:
                 if self.current(proc, key):

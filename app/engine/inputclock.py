@@ -4,15 +4,30 @@
 class InputClock:
     def __init__(self, log):
         self.log = log
-        self.revision = 0
+        self.revision = self.forwarded = 0
         self.primed = False
         self.previous = None
         self.sequence = 0
 
     def switch(self):
         self.revision += 1
+        self.log("@handoff %d" % self.revision)
         self.sequence = 0
         self.previous = None
+
+    def feeding(self, encoder, revision):
+        # Never relabel a draining encoder. If two feeds share an encoder
+        # without a clear boundary, leave their output unconfirmed.
+        if revision is not None and not hasattr(encoder, "source_revision"):
+            encoder.source_revision = revision
+
+    def sent(self, encoder):
+        # Called by the pump after a successful stdout write. Old encoders
+        # may drain well after the writer starts feeding their successors.
+        revision = getattr(encoder, "source_revision", None)
+        if revision == self.revision and revision != self.forwarded:
+            self.forwarded = revision
+            self.log("@output %d" % revision)
 
     def pause(self):
         # Backpressure intentionally stops the fetcher.
@@ -23,6 +38,9 @@ class InputClock:
         Retries never move this clock. One record per gap, plus the
         baseline for each source. The stderr pipe identifies the process.
         """
+        # The queue may still contain video from an earlier source.
+        if self.forwarded != self.revision:
+            queued = 0
         # A fresh engine can fill and run empty long before its first
         # ten-minute status. The previous engine's empty latch needs evidence.
         if not self.primed and queued >= 2:

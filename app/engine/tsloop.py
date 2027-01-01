@@ -630,6 +630,7 @@ def pump():
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            INPUT.sent(p)
             if VIEWER:
                 qw = mono() - qw
                 VIEWER.sent(mono(), qw, qa, qz)
@@ -654,7 +655,7 @@ def gone():
     except Exception:
         return False
 
-def put(b):
+def put(b, revision=None):
     if b:
         SV[0] = True
     if FEED:
@@ -671,6 +672,7 @@ def put(b):
         b = (FEED.psi() if NB[0] == 0 else b"") + FEED.feed(b)   # a new encoder learns the audio inputs at once
     NB[0] += len(b)
     try:
+        INPUT.feeding(ff, revision)
         ff.stdin.write(b)
         ff.stdin.flush()
     except Exception as e:
@@ -681,6 +683,7 @@ def put(b):
             b = FEED.psi(fresh=False) + b   # the same bytes again: only the tables, no new start
             NB[0] = len(b)
         try:
+            INPUT.feeding(ff, revision)
             ff.stdin.write(b)
             ff.stdin.flush()
         except Exception:
@@ -966,9 +969,9 @@ def handoff(why, charge=True, code=0):
         stalled = True
         got = mono()
         return
+    INPUT.switch()
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     gap = mono() - ost if stalled else (gap or 0.0) + mono() - got if gap is not None or dlv else None
-    INPUT.switch()
     cur = nxt
     prr = [nxt, pr]
     pend = True
@@ -1086,7 +1089,7 @@ def fmtnote(u, d, dur):
 
 def enq(it):
     with ql:
-        Q.append(it)
+        Q.append((it, INPUT.revision))
         Qs[0] += it[2]
         nrx[0] += it[0] == "remux"
 
@@ -1336,7 +1339,7 @@ def writer():
                 rxt = mono()
                 continue
             with ql:
-                it = Q[0] if Q else None
+                it, revision = Q[0] if Q else (None, None)
                 qs = Qs[0]
                 if TRANSCODE:
                     RQ.append((now, qs))
@@ -1407,7 +1410,7 @@ def writer():
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
                     if k_ > it[7] and (not SWP[0]):
-                        put(d[it[7]:k_])
+                        put(d[it[7]:k_], revision)
                     it[7] = k_
                     w_ = RP[0]
                     RP[0] = None
@@ -1423,7 +1426,7 @@ def writer():
                     with ql:
                         Qs[0] -= cd   # video dropped while waiting for a keyframe is gone from the reserve too
                     continue
-            put(d[it[7]:en])
+            put(d[it[7]:en], revision)
             it[6] = i + 1
             it[7] = en
             it[8] = max(ca, it[8])

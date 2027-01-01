@@ -702,6 +702,7 @@ def pump():
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            INPUT.sent(p)
             if VIEWER:
                 qw = mono() - qw
                 VIEWER.sent(mono(), qw, qa, qz)
@@ -724,7 +725,7 @@ def gone():
     except Exception:
         return False
 
-def put(b):
+def put(b, revision=None):
     if SEGSTORE:
         return   # HLS serving: bytes were stored at fetch time; nothing reaches a remuxer
     if b:
@@ -745,6 +746,7 @@ def put(b):
     if TRANSCODE:
         note(b)
     try:
+        INPUT.feeding(ff, revision)
         ff.stdin.write(b)
         ff.stdin.flush()
     except Exception as e:
@@ -755,6 +757,7 @@ def put(b):
             b = FEED.psi(fresh=False) + b   # the same bytes again: only the tables, no new start
             NB[0] = len(b)
         try:
+            INPUT.feeding(ff, revision)
             ff.stdin.write(b)
             ff.stdin.flush()
         except Exception:
@@ -1549,6 +1552,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
             stalled = True   # a failed failback confirmation leaves the healthy backup playing, unstalled,
             got = mono()     # and must not touch got (video really did arrive from the backup just now)
         return
+    INPUT.switch()
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
     was = stalled
@@ -1569,7 +1573,6 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
         s.proxies = via(socks)
         RT[0] = socks
         log("switching route to %s for this stream" % (socks or "direct"))
-    INPUT.switch()
     cur = nxt
     gap = mono() - ost if was else gap + mono() - got if gap is not None else mono() - got if last is not None else None
     media = None
@@ -2026,7 +2029,7 @@ def fmtnote(u, d, dur):
 
 def enq(it):
     with ql:
-        Q.append(it)
+        Q.append((it, INPUT.revision))
         Qs[0] += it[2] if it[0] == "seg" else 0
 
 def writer():
@@ -2052,7 +2055,7 @@ def writer():
                 time.sleep(1)
                 continue
             with ql:
-                it = Q[0] if Q else None
+                it, revision = Q[0] if Q else (None, None)
                 qs = Qs[0]
                 if TRANSCODE:
                     RQ.append((now, qs))
@@ -2108,7 +2111,7 @@ def writer():
             cbt = now
             cl = min(max(cbv, TC_LEAD if TRANSCODE else 0.0) + xb, clcap())
             with ql:
-                rmx = any((x[0] == "remux" for x in list(Q)[1:5]))
+                rmx = any((x[0] == "remux" for x, _ in list(Q)[1:5]))
             if rmx and qs > 4.0:
                 cl = max(cl, min(4.0, clcap()))
             if cpr is not None and cl < cpr:
@@ -2138,7 +2141,7 @@ def writer():
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
                     if k_ > it[5] and (not SWP[0]):
-                        put(d[it[5]:k_])
+                        put(d[it[5]:k_], revision)
                     w_ = RP[0]
                     av_ = avlead(d, k_) if now - RP[1] < 10 else 0.0
                     q_ = pests(d[k_:k_ + 188])
@@ -2161,11 +2164,11 @@ def writer():
                         remux(w_)
                     if VIEWER and FEED.bypass:
                         put(INIT[0])
-                    put(d[k_:e])
+                    put(d[k_:e], revision)
                 elif not SWP[0]:
-                    put(d[it[5]:e])
+                    put(d[it[5]:e], revision)
             else:
-                put(d[it[5]:e])
+                put(d[it[5]:e], revision)
             it[5] += k
             wpart = [it[3], it[5]]
             lead += cd * SPA
