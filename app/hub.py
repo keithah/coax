@@ -423,7 +423,7 @@ class Recovery:
         with self.lock:
             if not self.current(proc, key, filler=not video):
                 return
-            if self.waiting and self.waiting[0] is proc:
+            if video and self.waiting and self.waiting[0] is proc:
                 return
             if self.producer != (proc, key):
                 self.producer = (proc, key)
@@ -509,7 +509,8 @@ class Recovery:
                     # the old queue. Wait for this revision at the output.
                     self.waiting = source
                     self.producer = self.playing = self.pending = self.clock = None
-                    self.last = self.since = self.gap = None
+                    # Keep any ongoing filler interval across source attempts.
+                    self.since = None
                 elif self.waiting == source:
                     self.waiting = None
             return

@@ -82,6 +82,29 @@ class RecoveryTests(unittest.TestCase):
             self.keep(t)
         self.assertEqual(self.r.snapshot()["failovers"], 1)
 
+    def test_filler_spans_failed_handoff_until_confirmed_video(self):
+        proc = self.s.proc
+        self.keep(0)
+        self.r.output(proc, self.s.cur_key, 1, False)
+        for revision, start, end in ((1, 2, 4), (2, 4, 7)):
+            key = self.s.cur_key = ("b", str(revision))
+            self.r.input_event(proc, key, f"@handoff {revision}")
+            for at in range(start, end):
+                self.r.output(proc, key, at, False)
+        self.r.input_event(object(), key, "@output 2")
+        self.r.input_event(proc, key, "@output 1")
+        for at in range(7, 12):
+            self.r.output(proc, key, at, True)
+        self.assertEqual(self.r.snapshot()["recoveries"], 0)
+        self.assertEqual(self.r.snapshot()["failovers"], 0)
+        self.r.input_event(proc, key, "@output 2")
+        for at in range(12, 15):
+            self.r.output(proc, key, at, True)
+        self.assertEqual(self.r.snapshot()["recoveries"], 0)
+        self.r.output(proc, key, 15, True)
+        self.assertEqual(self.r.snapshot(), dict(covered_stalls=None, covered_seconds=None,
+                         reserve_exhaustions=0, minimum_reserve_seconds=None, recoveries=1, failovers=1))
+
     def test_switch_counts_only_automatic_failover(self):
         refs = [{"provider": "a", "stream_id": str(i)} for i in range(1, 4)]
         self.s.line_id = "main"
