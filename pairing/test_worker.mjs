@@ -185,7 +185,7 @@ test("one claim and one ready per code, live lease and ticket required for discl
   await api("/poll", {ticket: fresh.ticket}, 410);
 });
 
-async function browser({incoming = "", stored = null, available = true} = {}) {
+async function browser({incoming = "", stored = null, available = true, blocked = false} = {}) {
   const page = await worker.fetch(new Request(origin + "/"), {});
   assert.equal(page.headers.get("cache-control"), "no-store");
   assert.equal(page.headers.get("referrer-policy"), "no-referrer");
@@ -199,7 +199,10 @@ async function browser({incoming = "", stored = null, available = true} = {}) {
     document: {querySelector: selector => ui[selector], createElement: () => ({remove() {}})},
     location: {origin, search: "?code=012345", hash: "#" + incoming, assign(url) { state.destination = url; }},
     history: {replaceState(_, __, path) { state.path = path; }},
-    localStorage: {
+    localStorage: blocked ? {
+      getItem() { throw Error("blocked"); },
+      setItem() { throw Error("blocked"); }
+    } : {
       getItem: () => state.stored,
       setItem(_, value) { state.stored = value; },
       removeItem() { state.stored = null; }
@@ -239,6 +242,22 @@ test("confirm a new server before replacing storage and navigate only on submit"
   assert.deepEqual(saved.request, ["/resolve", {handle: "new"}]);
   saved.submit();
   assert.equal(saved.destination, state.destination);
+});
+
+test("blocked storage still allows manual entry on load and on save", async () => {
+  for (const incoming of ["", "new"]) {
+    const state = await browser({incoming, blocked: true});
+    const {ui} = state;
+    if (incoming) ui.save.onclick();
+    assert.match(ui["#note"].textContent, /Storage unavailable/);
+    assert.equal(ui["#address"].hidden, false);
+    assert.equal(ui.form.elements.server.disabled, false);
+    assert.ok(!ui["#go"].hidden);
+    assert.equal(ui["#go"].disabled, false);
+    ui.form.elements.server.value = "manual.example";
+    state.submit();
+    assert.equal(state.destination, "https://manual.example/link.html?away=012345");
+  }
 });
 
 test("manual entry rejects insecure or ambiguous addresses", async () => {

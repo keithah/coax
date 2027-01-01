@@ -85,8 +85,13 @@ Apply `schema.sql` to D1 before deploying the
 updated Worker. It adds the claim_attempts table and indexes and preserves
 existing registrations and tickets.
 
-If claim_attempts already has a nullable bucket, CREATE TABLE IF NOT EXISTS
-leaves it unchanged. Deploy the new Worker with `wrangler deploy` while
+Fresh installs use only `schema.sql`. The upgrade below applies only to
+databases initialized with the interim pairing schema (commit `02122cde`),
+where claim_attempts allowed a null bucket. Check `PRAGMA table_info(claim_attempts)`
+and skip the upgrade if bucket has `notnull = 1`.
+
+For a nullable bucket, CREATE TABLE IF NOT EXISTS leaves it unchanged.
+Deploy the new Worker with `wrangler deploy` while
 the column is still nullable. Wait until all traffic uses the new version
 and requests to the old version have finished. Older Workers may still
 write null buckets and cannot run after the upgrade. Then run
@@ -100,12 +105,16 @@ the handle limit for their remaining lifetime of at most one minute.
 
 ## Rate limits
 
-At each Cloudflare location, /start and /register each allow ten requests
-per minute per IPv4 address or IPv6 /64. Each endpoint also limits the
-entire IPv6 /48 to 60 per minute. One busy /64 can use only ten of those
+At each Cloudflare location, /start, /register, /resolve, /remove, /claim
+and /ready each allow ten requests per minute per IPv4 address or IPv6 /64.
+The /poll limit is 120 requests per minute per IPv4 address or IPv6 /64,
+shared by all TVs on that network.
+
+Only /start and /register also limit each IPv6 /48 to 60 requests per
+minute per endpoint. One busy /64 can use only ten of those
 requests. Deploy the separate PREFIX_LIMIT binding (namespace 1026)
 alongside LIMIT (1024) and POLL_LIMIT (1025) as shown in wrangler.toml.
-Requests over either limit receive HTTP 429.
+Requests over any limit receive HTTP 429.
 
 D1 checks two rolling limits before consuming a code. Each registered
 handle gets five attempts per minute across networks and renewals. Each

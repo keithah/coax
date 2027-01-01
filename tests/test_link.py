@@ -474,21 +474,25 @@ class LinkApiTests(ClientApiCase):
 
     def test_discovery_withdraws_old_address_quietly_while_new_tunnel_starts(self):
         self.store.update(lambda c: c["access"].update(remote_discovery=True))
-        service = self.app.discovery
-        with mock.patch.object(self.app, "tunnel") as tunnel, mock.patch.object(service, "call") as call, \
-                mock.patch.object(self.app.links, "cancel_all_remote") as cancel:
-            tunnel.status.return_value = {"state": "connected", "mode": "free", "url": "https://old.example.org"}
-            service.sync()
-            self.assertTrue(service.active())
-            call.reset_mock()
-            tunnel.status.return_value = {"state": "starting", "mode": "account", "hostname": "tv.example.org"}
-            self.assertIsNone(service.sync())
-            self.assertFalse(service.published)
-            cancel.assert_called_once_with()
-            call.assert_called_once_with("/remove")
-            tunnel.status.return_value.update(state="connected", url="https://tv.example.org")
-            service.sync()
-            self.assertEqual(service.active_url(), "https://tv.example.org")
+        for phase in ("starting", "restarting"):
+            for replacement in ({"mode": "account", "hostname": "tv.example.org"},
+                                {"mode": "free", "url": "https://tv.example.org"}):
+                with self.subTest(phase=phase, replacement=replacement):
+                    service = discovery.Discovery(self.app)
+                    with mock.patch.object(self.app, "tunnel") as tunnel, mock.patch.object(service, "call") as call, \
+                            mock.patch.object(self.app.links, "cancel_all_remote") as cancel:
+                        tunnel.status.return_value = {"state": "connected", "mode": "free", "url": "https://old.example.org"}
+                        service.sync()
+                        self.assertTrue(service.active())
+                        call.reset_mock()
+                        tunnel.status.return_value = dict(replacement, state=phase)
+                        self.assertIsNone(service.sync())
+                        self.assertFalse(service.published)
+                        cancel.assert_called_once_with()
+                        call.assert_called_once_with("/remove")
+                        tunnel.status.return_value.update(state="connected", url="https://tv.example.org")
+                        service.sync()
+                        self.assertEqual(service.active_url(), "https://tv.example.org")
 
     def test_discovery_waits_for_tunnel_and_disable_is_not_recovery(self):
         service = self.app.discovery

@@ -1949,6 +1949,8 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
         js = source("settings.js")
         fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
+        switch = re.search(r'<input type="checkbox" data-discovery [^>]*>', js).group(0)
+        listener = re.search(r'^  form\.addEventListener\("input",.*?^  \}\);', js[js.index("function wire()"):], re.S | re.M).group(0)
         before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
         after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    // The key fields empty again)", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
@@ -1956,11 +1958,21 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
 const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
      [saved(true), { signin_home: false }, saved(false)],
-     [{}, { discovery: true }, { access: { remote_discovery: true } }],
+     [{}, null, { access: { remote_discovery: true } }],
+     [{ access: { remote_discovery: true } }, null, {}],
      [{}, { remote_url: " https://tv.example.org " }, { access: { remote_url: "https://tv.example.org" } }],
      [{access: {remote_url: "https://tv.example.org"}}, {remote_url: ""}, {}]]) {
   let cfg = shown;
   const d = Object.assign(accessOf(cfg), click);
+  if (click === null) {
+    const draft = d, markDirty = () => {};
+    const html = `%s`;
+    const form = { addEventListener(name, fn) { this[name] = fn; } };
+    %s
+    const target = { dataset: {}, closest: () => null, checked: !html.includes(" checked"),
+                     matches: selector => selector === "[data-discovery]" };
+    form.input({target});
+  }
   for (let i = 0; i < 2; i++) {
     %s
     out.push(access);
@@ -1969,11 +1981,12 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
   }
   out.push(Object.values(boxes).filter(b => "checked" in b).map((b) => b.checked), boxes["#sRemote"].value);
 }
-console.log(JSON.stringify(out));""" % (before, after))
+console.log(JSON.stringify(out));""" % (switch, listener, before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
         self.assertEqual(got, [{}, {}, [True, False, False], "", on, {}, [True, False, False], "",
                                off, {}, [False, False, True], "",
                                {"remote_discovery": True}, {}, [False, True, False], "",
+                               {"remote_discovery": False}, {}, [False, False, False], "",
                                {"remote_url": "https://tv.example.org"}, {}, [False, False, False], "https://tv.example.org",
                                {"remote_url": ""}, {}, [False, False, False], ""])
 
