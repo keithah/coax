@@ -619,7 +619,13 @@ threads). `hlsloop.py` is the recommended path.
   per-stream format. Numeric paths default to HLS, and Auto uses MPEG-TS for explicit .ts paths
   without an HLS form. An extensionless TS bridge needs a format hint.
 - **Hand switch state:** on `COAX_NEWSTREAM` both engines also clear `rcur`, so the stream the hub chose plays,
-  not the old engine's last failover stream. After a switch from the other engine, `newer()` reads that engine's
+  not the old engine's last failover stream. Within one engine, `manual_depth` counts back from the new
+  provider's edge by the unsent queue (HLS subtracts player lead, TS already excludes it) plus time from
+  last accepted video to observing that edge, capped at 60 s of extra depth. Without input timing it uses
+  the queue alone. HLS takes whole segments (`switch_window`, at least the newest), including for direct
+  HLS where published segments establish playback without `oend`. TS rounds forward to a keyframe
+  (`splice_key`). A drained queue recovers available stalled time without rewinding to fill a reserve.
+  After a switch from the other engine, `newer()` reads that engine's
   state file (`XJ`, if it wrote last within `RSW`): only the output clock, audio format, player lead and the
   viewer's depth carry over. hlsloop then joins only as deep as the viewer was behind (`xgap`: the TS engine's
   unsent reserve plus the time since it wrote), not the whole playlist. TS taking over from HLS starts at the

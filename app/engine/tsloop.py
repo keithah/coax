@@ -730,8 +730,19 @@ prim = None
 sl = threading.Lock()
 resumed = False
 rg = 0.0
-switch_depth = None
+switch_state = None
 oprim = None
+
+def manual_depth(state, edge_time):
+    # TS state reports only queued video, excluding the player's lead.
+    queued = max(0.0, state.get("res", 0.0))
+    age = state.get("input_age", state.get("gage"))
+    # Measure to the replacement edge observation, including restart time.
+    # A missing input clock (e.g. backpressure) gives no evidence of a stall.
+    if age is None:
+        return queued
+    elapsed = max(0.0, edge_time - state["t"])
+    return queued + min(FAILT, max(0.0, age) + elapsed)
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -774,8 +785,7 @@ try:
         vlj = mono() if xb > JB else 0.0
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
         if os.environ.get("COAX_NEWSTREAM"):
-            # TS state reports only queued video, excluding the player's lead.
-            switch_depth = max(j.get("res", 0.0), 0.0)
+            switch_state = j
         resumed = True
         resumed_ads = j.get("ads")
         rg = min(max(j.get("gage", 0.0), 0.0), FAILT)
@@ -804,7 +814,8 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
+                accepted = INPUT.previous
+                json.dump({"input_age": None if accepted is None else mono() - accepted, "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -1487,7 +1498,7 @@ def splice_key(keys, packets, target, forward):
 
 def conn(r):
     global last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
-    manual = switch_depth if pend and cur == src and resumed and gap is None else None
+    manual = switch_state if pend and cur == src and resumed and gap is None else None
     rem = b""
     pv = True
     rest = []
@@ -1753,6 +1764,7 @@ def conn(r):
                     x = pests(p) if (p[1] & 31) << 8 | p[2] == prim else None
                     if x and (hw is None or dif(x[1], hw) > 0):
                         hw = x[1]
+                        edge_time = time.time()
                 if tw is None:
                     tw = mono()
                 hs.append((mono(), hw))
@@ -1783,7 +1795,7 @@ def conn(r):
                 elif pend and manual is not None and hw is not None:
                     # Use the replacement burst's own clock. Round forward to a
                     # keyframe so a partially played GOP does not play again.
-                    tt = hw - manual
+                    tt = hw - manual_depth(manual, edge_time)
                 elif pend and gap is not None and (hw is not None):
                     tt = hw - gap - (mono() - got) - 0.5
                 if tt is not None and len(ks) > 1:
