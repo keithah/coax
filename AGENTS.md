@@ -38,6 +38,7 @@ app/
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
   adbreaks.py        /client/v1/ads: breaks from clear video marks or a protected playlist and captions
   captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
+  rewind.py         replay limits, HLS start offsets and playlist duration for sync and playback
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -978,7 +979,7 @@ programs, not while the SQL and search indexes are built: a finished index can l
 `Writer.commit()` carries earlier listings only for returning channels with the same source `origin` (including XMLTV).
 Within the 24-hour window, completed shows and already-started shows with explicit stops must end by the first
 new listing. A declared channel with no listings keeps only completed shows. The index records `last_fresh_id`
-before copying history. Sports matching uses `Reader.programs(..., fresh_only=True)` to exclude copied rows.
+before copying history. Sports, event and Gracenote matching pass `fresh_only=True` to exclude copied rows.
 
 **Rows.** `Browser.programmes()` first uses live source selection. For past windows it caches a second set of
 rows across lineups for only the channels missing live sources, then filters to the requested lineup.
@@ -1354,11 +1355,12 @@ Stream ids, URLs and credentials never reach the browser.
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
-  FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct play whose live playlist
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct or WARP play whose live playlist
   holds 10 minutes or more (`rewind.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
   Sync reads the first HLS variant or DASH timeShiftBufferDepth (16 MiB limit, 1 MiB during a tune). A tune skips the variant when a session key
   proves pairing. Transient variant failures allow another sync after one hour on the primary stream.
   A Widevine companion waits for its weekly preview because asking again can open a provider session. Definite failures use the usual TTL.
+  Playback tolerates a 15-second dip below ten minutes once a window is measured.
   Newer playback measurements, including DASH manifest updates, win for that
   channel and key system. Unknown channels use a source estimate from plays in the past seven days.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license

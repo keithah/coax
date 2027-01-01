@@ -346,9 +346,17 @@ class Writer:
             raise ValueError("no programs")
         if count:
             # History is appended after the fresh rows. Sports matching needs the latest schedule alone.
-            db.execute("INSERT INTO meta (k, v) SELECT 'last_fresh_id', MAX(id) FROM program")
-            self._history()
-            count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
+            last = db.execute("SELECT MAX(id) FROM program").fetchone()[0]
+            db.execute("INSERT INTO meta (k, v) VALUES ('last_fresh_id', ?)", (last,))
+            try:
+                self._history()
+            except NoRoom:
+                # The reserve was reached during an optional batch. Keep the completed fresh schedule.
+                self._rows.clear()
+                db.execute("DELETE FROM program WHERE id > ?", (last,))
+                self.programs = count
+            else:
+                count = db.execute("SELECT COUNT(*) FROM program").fetchone()[0]
         # With what Reader.starting looks at, so it reads only the programs it wants.
         db.execute("CREATE INDEX program_start ON program (start, title, program_id)")
         # For Reader.covered, which would have to read every program.
@@ -479,6 +487,12 @@ class Reader:
         except sqlite3.Error as e:
             self._damaged(e)
 
+    def _fresh(self, fresh_only):
+        # The bound is parsed as an integer at open. Older files have no boundary.
+        if fresh_only and self._last_fresh_id is not None:
+            return f" AND p.id <= {self._last_fresh_id}"
+        return ""
+
     @_guarded(dict)
     def programs(self, channels, start, stop, *, fresh_only=False):
         """Programs overlapping [start, stop) for each wanted channel, in start order."""
@@ -488,11 +502,8 @@ class Reader:
         out = {}
         sql = (f"SELECT {self._fields} FROM program p JOIN want w ON w.channel = p.channel"
                " WHERE p.stop > ? AND p.start < ?")
-        params = [start, stop]
-        if fresh_only and self._last_fresh_id is not None:
-            sql += " AND p.id <= ?"
-            params.append(self._last_fresh_id)
-        for row in self._db.execute(sql + " ORDER BY p.channel, p.start, p.id", params):
+        sql += self._fresh(fresh_only) + " ORDER BY p.channel, p.start, p.id"
+        for row in self._db.execute(sql, (start, stop)):
             out.setdefault(row[0], []).append(Program(*row))
         return out
 
@@ -509,7 +520,7 @@ class Reader:
             " AND p.explicit_stop = 1 LIMIT 1", values).fetchone() is not None
 
     @_guarded(list)
-    def search(self, text, channels, start, stop, limit):
+    def search(self, text, channels, start, stop, limit, *, fresh_only=False):
         """Programs overlapping [start, stop) whose title, subtitle or matchup contains every typed word."""
         words = [w for w in (text or "").split() if any(c.isalnum() for c in w)]
         if not words or not channels:
@@ -519,7 +530,8 @@ class Reader:
         rows = self._db.execute(
             f"SELECT {self._fields} FROM search JOIN program p ON p.id = search.rowid"
             " JOIN want w ON w.channel = p.channel"
-            " WHERE search MATCH ? AND p.stop > ? AND p.start < ? ORDER BY p.start, p.id LIMIT ?",
+            " WHERE search MATCH ? AND p.stop > ? AND p.start < ?" + self._fresh(fresh_only)
+            + " ORDER BY p.start, p.id LIMIT ?",
             (query, start, stop, int(limit))).fetchall()
         return [Program(*r) for r in rows]
 
@@ -536,7 +548,7 @@ class Reader:
         return [Program(*r) for r in rows]
 
     @_guarded(list)
-    def starting(self, spans, channels, fits):
+    def starting(self, spans, channels, fits, *, fresh_only=False):
         """Programs that start in one of the (first, last) spans and for which fits(title, program_id) is true."""
         if not channels:
             return []
@@ -546,7 +558,8 @@ class Reader:
         for first, last in spans:
             rows += self._db.execute(       # CROSS JOIN: by start, and only what fits is looked up in want
                 f"SELECT {self._fields} FROM program p CROSS JOIN want w ON w.channel = p.channel"
-                " WHERE p.start BETWEEN ? AND ? AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
+                " WHERE p.start BETWEEN ? AND ?" + self._fresh(fresh_only)
+                + " AND fits(p.title, p.program_id) ORDER BY p.start, p.id", (first, last))
         return [Program(*r) for r in rows]
 
 

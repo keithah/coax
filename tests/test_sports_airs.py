@@ -189,6 +189,14 @@ class AirsTest(unittest.TestCase):
         with index.Reader("dvr") as reader:
             return airs.own_shows(self.cfg, reader)(game)
 
+    def test_history_cannot_rule_out_an_own_channel(self):
+        key = self.coax + "1"
+        self.write("dvr", (key, "Carolina Panthers at Pittsburgh Steelers", NOW-60))
+        self.write("dvr", (key, "Later", NOW+4*H))
+        with index.Reader("dvr") as reader:
+            self.assertIn(key, reader.programs([key], NOW+H, NOW+2*H))
+            self.assertEqual(airs.own_shows(self.cfg, reader)(GAME), (set(), set()))
+
     def test_a_channel_showing_another_game_is_ruled_out(self):
         self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers"), (set(), {("fc", "a")}))
         self.assertEqual(self.others(TITLE), ({("fc", "a")}, set()))

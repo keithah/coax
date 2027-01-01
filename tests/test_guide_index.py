@@ -100,6 +100,28 @@ class IndexTest(unittest.TestCase):
                 rows = reader.programs(["c1"], n-100, n+200)["c1"]
                 self.assertEqual([p.title for p in rows], ["Current", "Next"])
 
+    def test_history_stops_at_the_disk_reserve_without_losing_the_fresh_schedule(self):
+        n = self.now
+        self.write("xmltv-a", [(n-200, n-100, "First"), (n-100, n, "Second")], origin="a")
+        with index.Writer("xmltv-a", now=n, origin="a") as writer:
+            writer.program("c1", n, n+100, "New")
+            with mock.patch.object(index, "BATCH", 1), mock.patch.object(
+                    index, "_check_room", side_effect=[None, None, index.NoRoom()]):
+                self.assertEqual(writer.commit(), 1)
+        with index.Reader("xmltv-a") as reader:
+            self.assertEqual([p.title for p in reader.programs(["c1"], n-300, n+100)["c1"]], ["New"])
+
+    def test_matching_can_exclude_history_from_search_and_start_times(self):
+        n = self.now
+        self.write("xmltv-a", [(n-100, n, "Game old")], origin="a")
+        self.write("xmltv-a", [(n, n+100, "Game new")], origin="a")
+        with index.Reader("xmltv-a") as reader:
+            for fresh, want in ((True, ["Game new"]), (False, ["Game old", "Game new"])):
+                hits = reader.search("Game", ["c1"], n-200, n+200, 10, fresh_only=fresh)
+                self.assertEqual([p.title for p in hits], want)
+                hits = reader.starting([(n-200, n+200)], ["c1"], lambda *_: True, fresh_only=fresh)
+                self.assertEqual([p.title for p in hits], want)
+
     def test_history_reapplies_current_login_redaction(self):
         n = self.now
         image = "https://example.test/secretword/img.png"

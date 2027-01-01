@@ -72,7 +72,7 @@ def search(config, asks, seconds, limit=20):
             if not channels:
                 continue
             for key, (words, start) in asks.items():
-                for p in reader.search(words, channels, start - seconds, start + seconds, limit):
+                for p in reader.search(words, channels, start - seconds, start + seconds, limit, fresh_only=True):
                     if abs(p.start - start) <= seconds and (p.program_id or not need_id):
                         out.setdefault(key, []).append((rank, source, p))
     return out

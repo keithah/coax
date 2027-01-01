@@ -647,6 +647,18 @@ def rewind_seconds(state, provider, entry, system):
     return seconds if seconds is not None else _depth(depths.get(source))
 
 
+def playback_depth(snapshot, provider, entry, system, seconds, early):
+    """After crossing ten minutes, allow one segment of jitter before clearing that channel's window."""
+    if seconds is None:
+        return None
+    if snapshot and not early and rewind.KEEPS - 15 <= seconds < rewind.KEEPS:
+        source = system + " " + rewind_mark(provider, entry)
+        key = _channel_prefix(source) + (entry.get("xmltv_id") or "")
+        if _measurement(snapshot.get("rewind_seconds", {}).get(key)):
+            return int(seconds)
+    return rewind.guide_depth(seconds, early)
+
+
 def _depth_changed(state, provider, entry, system, channel, seconds):
     sample = state["rewind_seconds"].get(channel)
     previous = _measurement(sample)

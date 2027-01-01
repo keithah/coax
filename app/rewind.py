@@ -11,9 +11,12 @@ def guide_depth(seconds, early=False):
     return int(min(seconds, MAX_SECONDS)) if early or seconds >= KEEPS else 0
 
 
-def hls_starts_in_past(text):
+def hls_starts_in_past(text, inherited=False):
     """A nonnegative offset is relative to the beginning. Negative offsets are relative to live."""
-    return bool(re.search(r"(?m)^#EXT-X-START:.*TIME-OFFSET=\d", text))
+    # Direct probing and sync concatenate the master and the chosen variant in that order.
+    # The media playlist's own tag wins, even when its offset is negative.
+    tags = re.findall(r"(?m)^#EXT-X-START:(.*)$", text)
+    return bool(re.search(r"TIME-OFFSET=\d", tags[-1])) if tags else inherited
 
 
 def hls_history(text):

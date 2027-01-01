@@ -105,7 +105,7 @@ RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/ma
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.(?:track|early)\.m3u8)"   # the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.track\.m3u8|[0-9a-f]{32}\.early\.m3u8)"   # the same t=
 DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
@@ -3403,10 +3403,11 @@ class Handler(BaseHTTPRequestHandler):
     def _remember_rewind(self, provider, entry, system, states, kept, early=False):
         seconds = kept[0] if kept else None
         if early or seconds is not None:   # ESPN keeps 4 hours and starts at live
-            depth = rewind.guide_depth(seconds, early) if seconds is not None else None
+            fc = lazy("app.providers.fastchannels")
+            snapshot = states.get(provider["id"])
+            depth = fc.playback_depth(snapshot, provider, entry, system, seconds, early)
             try:
-                lazy("app.providers.fastchannels").mark_rewind(
-                    provider, entry, depth, system, snapshot=states.get(provider["id"]))
+                fc.mark_rewind(provider, entry, depth, system, snapshot=snapshot)
             except OSError:   # the play goes on; the next one tries again
                 log.warning("could not save that a source can rewind", exc_info=True)
 
@@ -3561,7 +3562,7 @@ class Handler(BaseHTTPRequestHandler):
                 # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
                 limit = None if live else self.app.limit_of(*self._viewer())
                 playlist = body.decode("utf-8", "replace")
-                early = not live and (name.endswith(".early.m3u8") or rewind.hls_starts_in_past(playlist))
+                early = not live and rewind.hls_starts_in_past(playlist, inherited=name.endswith(".early.m3u8"))
 
                 def hls_name(address, ending):
                     if live and not (ending or "").endswith("m3u8"):

@@ -1209,6 +1209,17 @@ class ResolveTests(unittest.TestCase):
                     fastchannels.mark_rewind(self.provider, entry, 0, system, snapshot=snapshot)
                     self.assertEqual(save.call_count, 2)
 
+    def test_playlist_jitter_at_ten_minutes_does_not_toggle_replay(self):
+        entry = {"xmltv_id": "src.x"}
+        with patch.object(fastchannels, "save_state", wraps=fastchannels.save_state) as save:
+            for seconds in (602, 596, 602, 596, 602, 596):
+                snapshot = fastchannels.load_state("p9")
+                depth = fastchannels.playback_depth(snapshot, self.provider, entry, "fairplay", seconds, False)
+                fastchannels.mark_rewind(self.provider, entry, depth, snapshot=snapshot)
+            self.assertEqual(save.call_count, 1)
+            self.assertEqual(fastchannels.playback_depth(snapshot, self.provider, entry, "fairplay", 580, False), 0)
+            self.assertEqual(fastchannels.playback_depth(snapshot, self.provider, entry, "widevine", 596, False), 0)
+
     def test_play_between_preview_read_and_capture_wins(self):
         now = time.time()
         entry = {"xmltv_id": "src.x", "captured_at": now+200}
