@@ -407,6 +407,7 @@ class Share:
                     return None
                 edge = quality.last_time(chunk, -offset % 188)
                 if edge is not None:
+                    max_depth = quality.WR
                     if viewer is not None:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
@@ -417,16 +418,16 @@ class Share:
                                 self._pictures.can_adjust[viewer] = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY, minimum)
                             return target
+                        # Both the peer and the fallback must be decodable from the pinned keyframe.
+                        if viewer.join_clock and viewer.join_start is not None:
+                            max_depth = (edge - viewer.join_start) % quality.WR + .5 / adbreaks.admarks.TICKS
                         # Until the first frame sample, a plain read can be a
                         # retry of a lost startup response.
                         if viewer.join_clock and position is None and now < self._pictures.joiners.get(viewer, 0):
                             peers = [v for v in self.live if v is not viewer]
                             playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
-                            if playing is not None:
-                                # A different peer may now be behind our first decodable picture.
-                                if viewer.join_start is None or ((edge - playing) % quality.WR
-                                        <= (edge - viewer.join_start) % quality.WR + .5 / adbreaks.admarks.TICKS):
-                                    return playing
+                            if playing is not None and (edge - playing) % quality.WR <= max_depth:
+                                return playing
                     # Follow the slowest playing viewer within the live window. A
                     # late join or rebuffer must not force that viewer to seek.
                     pts = (edge - START - 1) % quality.WR
@@ -438,6 +439,8 @@ class Share:
                     if position is not None and (edge - position) % quality.WR <= HISTORY \
                             and 0.025 < (pts - position) % quality.WR <= HISTORY:
                         pts = position % quality.WR
+                    if (edge - pts) % quality.WR > max_depth:
+                        return None
                     self._sync = now, pts
                     return pts
             return None

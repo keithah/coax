@@ -88,6 +88,27 @@ class ConcurrentJoinTests(unittest.TestCase):
                     peer.return_value = start + 2
                     self.assertNotEqual(stream.bridge_time(viewer=xr), peer.return_value)
 
+    def test_short_arrival_rejects_unavailable_fallback_until_frames_arrive(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start in (0, int(share.quality.WR) - 5):
+            for peer in (None, start + 8):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+                xr = share.Viewer(stream.session, {}, "xr", "app")
+                with mock.patch.object(share.time, "monotonic", return_value=10), \
+                        mock.patch.object(stream._pictures, "playing", return_value=peer) as playing:
+                    stream._keep(tables() + b"".join(picture(start + i) for i in range(11)))
+                    self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                    stream.add(xr)
+                    self.assertTrue(stream.align(xr, ("xr",)))
+                    if peer is not None:
+                        playing.return_value = start + 5
+                    self.assertIsNone(stream.bridge_time(viewer=xr))
+                    self.assertIsNone(stream._sync)
+                    frames = ((start + 8) % share.quality.WR, dict.fromkeys(range(5), 0))
+                    self.assertIsNotNone(stream.bridge_time(viewer=xr, pictures=True, frames=frames))
+                    self.assertFalse(xr.join_clock)
+
     def test_group_countdown_projects_each_clock_at_its_own_poll(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]
