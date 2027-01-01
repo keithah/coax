@@ -377,22 +377,23 @@ def ffcmd():
     fld = TC_FPS > 40
     bm = "send_field" if fld else "send_frame"
     vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%s:flags=fast_bilinear" % (fr, TC_HEIGHT)
-    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g]
+    # A hand switch can cut a GOP before the B-frames following its last reference picture arrive.
+    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g, "-bf", "0"]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
         # deinterlace_vaapi gives both frames of a pair the same captions, and doubled ones are unreadable: keep the first's.
         cc_ = "sidedata=mode=delete:type=A53_CC:enable='mod(n,2)'," if VIEWER and fld else ""
-        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
-        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc":
-        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     else:
         vc = ["-vf", vf + ",format=yuv420p", "-c:v", "libx264", "-preset", "veryfast"] + rc
     # Audio (see aslots): the feeder gives ffmpeg one fixed input per exact audio format and sends the provider's
@@ -2215,6 +2216,7 @@ def writer():
             e = it[5] + k
             cd = (it[2] if e >= len(d) else tpos(it[6], e, it[2])) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * k / max(len(d), 1)
             queued = cd = max(cd, 0.0)
+            sent = True
             if VIEWER:
                 qstep(now)
             if RP[0]:
@@ -2257,13 +2259,15 @@ def writer():
                         put(INIT[0])
                     put(d[k_:e], revision)
                 elif SWP[0]:
+                    sent = False
                     cd = 0.0
                 else:
                     put(d[it[5]:e], revision)
             else:
                 put(d[it[5]:e], revision)
-            written_end = it[7] + it[2] if it[7] is not None else None
-            written_date = it[8] + it[2] if it[8] is not None else None
+            if sent:
+                written_end = it[7] + it[2] if it[7] is not None else None
+                written_date = it[8] + it[2] if it[8] is not None else None
             it[5] += k
             wpart = [it[3], it[5]]
             lead += cd * SPA

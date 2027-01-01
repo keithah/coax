@@ -51,10 +51,11 @@ class TakeoverClock(unittest.TestCase):
 
         def save():
             saved.append(env["tout"])
+            env["boundaries"].append((env["put"].call_count, env["written_end"], env["written_date"]))
             env["SV"][0] = True
             env["run"] = bool(queue)
 
-        env.update(run=True, mono=lambda: 0., fst=0., wlead=0., tout=30., inputclock=Mock(),
+        env.update(written_end=20., written_date=1699999999., boundaries=[], run=True, mono=lambda: 0., fst=0., wlead=0., tout=30., inputclock=Mock(),
                    log=self.fail, ff=None, ql=nullcontext(), Q=queue, Qs=[sum(it[2] for it, _ in queue)], RQ=[],
                    TRANSCODE=True, ns=0, SEGSTORE=False, AQ={}, FEED=Mock(), SV=[False],
                    RP=[None, 0.], SWP=[False], VIEWER=None, rtgt=lambda: 10., CL=5.,
@@ -75,15 +76,18 @@ class TakeoverClock(unittest.TestCase):
                                (["remux", "restart", 0, None], 1),
                                (["seg", bytes(188), 1., 1, None, 0, None, None, None], 1)])
                 env, offsets, saved = self.run_writer(
-                    queue, SV=[True], SPD=1.05, kfo=Mock(side_effect=[None, 564, 0]))
-                self.assertIsNone(env["written_end"])
-                self.assertIsNone(env["written_date"])
+                    queue, mono=lambda: 1., SV=[True], SPD=1.05, kfo=Mock(side_effect=[None, 564, 0]))
+                # Save once before the first keyframe, then at each segment end.
+                self.assertEqual(env["boundaries"], [(0, 20., 1699999999.),
+                                                    (99, 41. if index else None, 1700000001.),
+                                                    (100, None, None)])
                 start = takeover_time(30., "aac")
                 lead = (1. - skipped) * 1.05
                 self.assertAlmostEqual(env["wlead"], lead)
                 self.assertAlmostEqual(offsets[0], start + 1.4)
-                self.assertAlmostEqual(saved[0], start + .1 + lead)
-                self.assertAlmostEqual(offsets[1], saved[0] + 1.4 - .6)
+                self.assertEqual(saved[0], 30.)
+                self.assertAlmostEqual(saved[1], start + .1 + lead)
+                self.assertAlmostEqual(offsets[1], saved[1] + 1.4 - .6)
                 self.assertEqual(sum(len(call.args[0]) for call in env["put"].call_args_list), 198 * 188)
 
     def test_rate_change_sends_prefix_at_old_speed(self):

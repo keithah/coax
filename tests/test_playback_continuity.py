@@ -38,7 +38,7 @@ def generate(folder, source):
         bars.append("drawbox=x=20:y=0:w=20:h=ih:color=white:t=fill")
     for bit in range(14):
         bars.append(f"drawbox=x={40 + 20 * bit}:y=0:w=20:h=ih:color=white:t=fill:enable='bitand(n,{1 << bit})'")
-    # A 60 ms sync tone, then eleven 30 ms slots starting at 80 ms.
+    # A 60 ms sync tone, then twelve 30 ms slots starting at 80 ms.
     # The low ten bits identify the second (0..599), the high bit identifies the feed.
     # Bit 11 is always set. The 15 ms end tone rules out words cut to silence.
     code = f"(2048+floor(t)+{1024 if source == 'b' else 0})"

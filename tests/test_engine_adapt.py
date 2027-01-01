@@ -976,6 +976,16 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
+    def test_software_transcode_avoids_reordered_pictures_on_switch(self):
+        for name in ENGINES:
+            ns = extract(name, {"ffcmd"}, dict(
+                FF="ffmpeg", TRANSCODE=True, hwpick=lambda: "cpu", frs=str,
+                TC_FPS=25, TC_HEIGHT=720, TC_VBITRATE="4M", TC_BUFSIZE="8M",
+                TC_ABITRATE=None, SPA=1., AOUT=[("aac", 2, "stereo")], OFS=[0.], tout=0., ADJ=[0.], FEED=None))
+            cmd = ns["ffcmd"]()
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264", name)
+            self.assertEqual(cmd[cmd.index("-bf") + 1], "0", name)
+
     def test_cross_engine_handoff_carries_the_output_clock(self):
         # Both XJ branches restore the other engine's offset (and output end), so passthrough keeps one
         # timeline across an HLS<->TS switch instead of resetting it. (RevEngine review)
