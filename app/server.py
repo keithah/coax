@@ -3738,12 +3738,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise
 
     def h_client_drm_license(self, uid, system):
-        key_request = self._key_request()
         viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         play = self.app.drm.current(viewer)
+        key_request = self._key_request()   # a bridge switch can finish while the body arrives
         channel, provider, entry, _found = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
-        self._drm_play(uid, channel, system, self._drm_asked, expected=play)
+        self._drm_play(uid, channel, system, self._drm_asked, expected=play, restore=play is None)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _recordings_call(self, what, fn, *args):

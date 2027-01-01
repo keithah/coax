@@ -116,6 +116,36 @@ class BridgeScenarios(relay.RelayCase):
                 self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
                 self.assertEqual(drm.held()[0][-1], "9")
 
+    def test_license_restores_a_missing_hold_until_a_bridge_switch(self):
+        drm = self.app.drm
+
+        def license_post():
+            self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[:2], (200, b"\x00CKC\xff"))
+
+        license_post()   # no manifest in memory after a restart
+        (viewer, *_), = drm.held()
+        play = drm.current(viewer)
+        license_post()
+        self.assertIs(drm.current(viewer), play)
+        self.assertTrue(drm.switched(viewer, play))
+        license_post()
+        self.assertEqual(drm.held(), [])
+
+    def test_bridge_switch_during_license_body_read_never_reclaims_a_slot(self):
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        drm = self.app.drm
+        (viewer, *_), = drm.held()
+        read = server.Handler._key_request
+
+        def switching(handler):
+            self.assertTrue(drm.switched(viewer, drm.current(viewer)))
+            return read(handler)
+
+        with mock.patch.object(server.Handler, "_key_request", switching), mock.patch.object(server.Handler, "_claim") as claim:
+            self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[0], 200)
+            claim.assert_not_called()
+        self.assertEqual(drm.held(), [])
+
     def test_three_concurrent_checks_choose_one_starter(self):
         tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]
         barrier = threading.Barrier(3, timeout=5)
