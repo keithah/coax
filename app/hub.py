@@ -2695,8 +2695,8 @@ class Hub:
                 if any(v is not None and (type(v) not in (int, float) or not 0 <= v < 1e12)
                        for v in totals.values()):
                     continue
-                if sid not in latest or stamp >= latest[sid]["t"]:
-                    latest[sid] = dict(t=stamp, complete=complete, recovery=totals)
+                # Writers serialize each session even if the wall clock moves back.
+                latest[sid] = dict(t=stamp, complete=complete, recovery=totals)
             except (ValueError, TypeError, KeyError, RecursionError):
                 continue
         return sorted(reversed(list(latest.values())), key=lambda row: row["t"], reverse=True)[:20]

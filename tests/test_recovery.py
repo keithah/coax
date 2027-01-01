@@ -251,6 +251,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 0)
         self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
 
+    def test_last_valid_history_row_wins_after_clock_rollback(self):
+        totals = dict(covered_stalls=2, covered_seconds=9.5, reserve_exhaustions=1,
+                      failovers=1, minimum_reserve_seconds=0, recoveries=1)
+        periodic = dict(t=300, complete=False, recovery=self.r.snapshot())
+        final = dict(t=100, complete=True, recovery=totals)
+        other = dict(periodic, t=200)
+        rows = [dict(periodic, session_id="a"), dict(other, session_id="b"),
+                dict(final, session_id="a"),
+                dict(final, session_id="a", t=400, recovery=dict(totals, recoveries=-1))]
+        Path(self.h._history_path(7)).write_text("".join(json.dumps(row) + "\n" for row in rows) + "{")
+        self.assertEqual(self.h.recovery_history(7), [other, final])
+
     def test_concurrent_history_and_final_after_handoff(self):
         path = Path(self.h._history_path(7))
         path.write_bytes(b'{"status": "legacy"}\n{\xff\n')
