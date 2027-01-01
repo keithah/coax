@@ -9595,10 +9595,30 @@ def switched_off(cfg, channel, off):
     return configmod.lineups_off(cfg, channel)
 
 
+_bridge_error_lock = threading.Lock()
+_bridge_warnings = {}
+
+
+def _bridge_unavailable(exc, key=None):
+    """Throttle unexpected monitor errors even if the monitoring module cannot load."""
+    now = time.monotonic()
+    with _bridge_error_lock:
+        if now < _bridge_warnings.get(key, 0):
+            return
+        for old, until in list(_bridge_warnings.items()):
+            if now >= until:
+                del _bridge_warnings[old]
+        _bridge_warnings[key] = now + 60
+    where = " for %s of provider %s" % key if key else ""
+    log.warning("Bridge monitoring unavailable%s (%s)", where, type(exc).__name__)
+
+
 def line_usage(cfg, hub, sessions):
     """Every line with used/max slots and which channels hold them.
 
     Shape: [{"provider", "provider_name", "line", "line_name", "used", "max", "channels": [{"id", "name"}]}].
+    May start a background health read. The first enabled alias of an active bridge also carries
+    bridge_activity with live, clients, shared and optional stale. This never changes used.
     """
     held = collections.defaultdict(list)
     from_hub = False
@@ -9619,6 +9639,17 @@ def line_usage(cfg, hub, sessions):
                 held[key].append({"id": session.get("channel_id"),
                                   "name": session.get("channel_name") or session.get("channel")})
     out = []
+    bridgestatus = None
+    with _bridge_error_lock:
+        retry_at = _bridge_warnings.get(None, 0)
+    if time.monotonic() >= retry_at:
+        try:
+            monitor = importlib.import_module("app.bridgestatus")
+            monitor.expire()
+            bridgestatus = monitor
+        except Exception as exc:
+            _bridge_unavailable(exc)
+    seen_bridges = set()
     for provider in cfg["providers"]:
         for line in provider["lines"]:
             holders = held.get((provider["id"], line["id"]), [])
@@ -9627,6 +9658,14 @@ def line_usage(cfg, hub, sessions):
             out.append({"provider": provider["id"], "provider_name": provider["name"], "line": line["id"],
                         "line_name": line["name"], "max": line["max_streams"], "used": len(holders),
                         "channels": holders})
+            if bridgestatus and provider.get("type") == "fastchannels" and provider.get("enabled", True):
+                try:
+                    activity = bridgestatus.activity(line, provider, seen_bridges)
+                except Exception as exc:
+                    _bridge_unavailable(exc, (line["id"], provider["id"]))
+                    continue
+                if activity:
+                    out[-1]["bridge_activity"] = activity
     return out
 
 

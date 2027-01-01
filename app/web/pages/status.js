@@ -8,16 +8,17 @@ const SPARK_N = 40;
 const DVR_MS = 5000;         // Channels DVR monitor: asked at most this often
 let dvrAt = 0, dvrBusy = false, dvrMount = 0;
 let pollGen = 0, pollBusy = false;   // one main poll at a time; a poll from an earlier mount never renders
-let dvrPlays = [], shown = null;   // Channels DVR's plays, and coax's sessions and direct plays: one grid, two reads
+let dvrPlays = [], shown = null;   // DVR plays and the latest Coax sessions, direct plays and lines for the grid
 let root, timer, logTimer, history = new Map(), lastBytes = new Map(), logSeq = null, logLines = [], failed = false, follow = true, net = null;
 
 export async function mount(el) {
   root = el;
   dvrMount++; dvrBusy = false;   // a read started by an earlier mount must neither render here nor block this mount's own read
-  pollGen++; pollBusy = false;
+  pollGen++; pollBusy = false; failed = false;
   logPollGen++; logPolling = false;   // the same, for the log tail: this mount's first fetch must not be skipped
   history = new Map(); lastBytes = new Map(); logSeq = null; logLines = []; follow = true; dvrAt = 0; dvrPlays = []; shown = null;
   root.innerHTML = `<div class="page-head"><div><div class="eyebrow">Live</div><h1>Status</h1><p class="sub">Sessions, connection slots and provider health, updated every few seconds.</p></div></div>
+    <p id="statusWarning" role="status" hidden>Status unavailable. Coax sessions and line counts may be out of date.</p>
     <div class="kpis" id="kpis">${'<div class="card kpi"><span class="skel" style="width:50%"></span><span class="skel" style="width:40%;height:26px;margin-top:10px"></span></div>'.repeat(4)}</div>
     <div class="grid" style="grid-template-columns:minmax(0,2fr) minmax(0,1fr);align-items:start">
       <div class="stack">
@@ -70,13 +71,24 @@ async function poll() {
   try {
   pollDvr();
   let s;
-  try { s = await api.status(); failed = false; }
+  try { s = await api.status(); }
   catch (e) {
-    if (gen === pollGen && !failed) toastError("Status unavailable", e);
+    if (gen !== pollGen || !root.isConnected || failed) return;
     failed = true;
+    $("#statusWarning", root).hidden = false;
+    toastError("Status unavailable", e);
+    // A DVR redraw cannot confirm bridge activity while Status is unavailable.
+    shown ??= { sessions: [], direct: [], lines: [] };
+    if (shown.lines.some(l => l.bridge_activity)) {
+      shown.lines = shown.lines.map(({bridge_activity, ...line}) => line);
+      drawLines(shown.lines);
+    }
+    drawSessions(shown.sessions, shown.direct, shown.lines);
     return;
   }
   if (gen !== pollGen || !root.isConnected) return;
+  if (failed) $("#statusWarning", root).hidden = true;
+  failed = false;
   const sessions = s.sessions || [];
   const now = Date.now();
   for (const x of sessions) {
@@ -102,8 +114,8 @@ async function poll() {
     kpi("Line slots", `${used}<span class="faint" style="font-size:16px"> / ${cap}</span>`, "gauge", `${lines.length} line${lines.length === 1 ? "" : "s"}`),
     kpi("Throughput", fmtRate(total), "signal", `up ${fmtDuration(s.uptime)}${s.hub_running === false ? " · hub stopped" : ""}`),
   ].join("");
-  shown = { sessions, direct };
-  drawSessions(sessions, direct);
+  shown = { sessions, direct, lines };
+  drawSessions(sessions, direct, lines);
   drawLines(lines);
   drawRefresh(s.refresh || {});
   } finally { if (gen === pollGen) pollBusy = false; }   // an older mount's poll never frees its successor's flag
@@ -146,12 +158,25 @@ function countViewers(sessions, plays, dvr) {
     return a + new Set(at.flatMap((i) => viewerRows(sessions[i], joined).map(({ c, d }) => d || c.name || c))).size;
   }, left.length + plays.length);
 }
-function drawSessions(sessions, direct = []) {
+function drawSessions(sessions, direct = [], lines = []) {
   const el = $("#sessions", root);
   const { mine, left } = joinPlays(sessions, dvrPlays);
   if (!sessions.length && !direct.length && !left.length) {
     el.style.gridTemplateColumns = "minmax(0, 1fr)";
-    el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Nothing is playing", text: "When a client tunes a channel, it appears here with its viewer, line and throughput." })}</div>`;
+    if (failed) {
+      el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "Status unavailable", text: "Checking again in a few seconds." })}</div>`;
+      return;
+    }
+    const bridges = lines.filter((l) => l.bridge_activity);
+    if (bridges.length) {
+      el.innerHTML = bridges.map((l) => `<div class="card"><div class="card-body">
+        <div class="stat-label">${esc(l.provider_name || l.provider)} · ${esc(l.line_name || l.line)}</div>
+        ${bridgeActivity(l.bridge_activity)}
+        <div class="faint small">No Coax playback sessions</div>
+      </div></div>`).join("");
+      return;
+    }
+    el.innerHTML = `<div class="card">${emptyState({ art: "signal", title: "No Coax playback sessions", text: "When a client tunes a channel, it appears here with its viewer, line and throughput." })}</div>`;
     return;
   }
   el.style.gridTemplateColumns = "";
@@ -558,7 +583,7 @@ async function pollDvr(force = false) {
   const on = !!d?.enabled;
   $("#dvrCard", root).hidden = !on;
   dvrPlays = on ? d.now_playing || [] : [];
-  if (shown) drawSessions(shown.sessions, shown.direct);
+  if (shown) drawSessions(shown.sessions, shown.direct, shown.lines);
   if (!on) { $("#dvrNote", root).textContent = ""; return; }
   $("#dvrNote", root).textContent = d.stale ? `Channels DVR is not answering${d.at ? `, last read ${fmtAgo(new Date(d.at * 1000).toISOString())}` : ""}` : "";
   const body = dvrCardHtml(d), el = $("#dvrBody", root);
@@ -658,6 +683,16 @@ async function onDvrAction(b) {
   pollDvr(true);
 }
 
+function bridgeActivity(activity) {
+  if (!activity) return "";
+  const parts = Object.entries(activity.clients).map(([name, count]) =>
+    `<strong>${esc(name)}</strong> · ${count} direct`);
+  if (activity.live) parts.push(`${activity.live} live through FastChannels`);
+  if (!parts.length) return "";
+  const pool = activity.shared ? " · shared slots" : "";
+  return `<div class="small" style="overflow-wrap:anywhere"><span class="badge ${activity.stale ? "" : "badge-ok"}">${activity.stale ? "Bridge · last known" : "Bridge active"}</span> ${parts.join(" · ")}${pool}</div>`;
+}
+
 function drawLines(lines) {
   const el = $("#lines", root);
   if (!lines.length) { el.innerHTML = `<p class="faint small" style="padding:14px 0">No provider lines yet. <a href="#/providers">Add a provider</a>.</p>`; return; }
@@ -666,8 +701,8 @@ function drawLines(lines) {
     const meter = max && max <= 12
       ? `<div class="meter">${Array.from({ length: max }, (_, i) => `<span class="seg-slot ${i < used ? (used >= max ? "full" : "on") : ""}"></span>`).join("")}</div>`
       : `<div class="meter fill"><span style="width:${max ? Math.min(100, (used / max) * 100) : used ? 100 : 0}%;${!max ? "opacity:.5" : ""}"></span></div>`;
-    return `<div class="line-usage"><div class="row"><span style="font-weight:600" class="ellip">${esc(l.provider_name || l.provider)}</span><span class="faint small ellip">${esc(l.line_name || l.line)}</span><span class="spacer"></span><span class="num small ${max && used >= max ? "copper" : ""}">${used} / ${max || "∞"}</span></div>
-      ${meter}${(l.channels || []).length ? `<div class="faint small ellip">${l.channels.map((c) => esc(c.name || c.id)).join(", ")}</div>` : ""}</div>`;
+    return `<div class="line-usage"><div class="row"><span style="font-weight:600" class="ellip">${esc(l.provider_name || l.provider)}</span><span class="faint small ellip">${esc(l.line_name || l.line)}</span><span class="spacer"></span><span class="num small ${max && used >= max ? "copper" : ""}">${l.bridge_activity ? "Coax " : ""}${used} / ${max || "∞"}</span></div>
+      ${meter}${bridgeActivity(l.bridge_activity)}${(l.channels || []).length ? `<div class="faint small ellip">${l.channels.map((c) => esc(c.name || c.id)).join(", ")}</div>` : ""}</div>`;
   }).join("");
 }
 

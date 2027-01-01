@@ -53,6 +53,8 @@ app/
   dvr_collections.py lineup groups as Channels DVR Channel collections, synced at the end of each Syncer pass
   dvrmon.py          Channels DVR monitoring: what every client plays, recordings, coming up, tuners, disk, and the
                      DVR page's year of history (dvr-history.jsonl); see "Channels DVR monitoring" below
+  bridgestatus.py    shows who uses a DRM bridge on Status. line_usage adds bridge_activity to the
+                     first matching line. See "DRM bridge monitoring" below.
   tunersignal.py     antenna signal figures of the tuners coax plays (/dvr/activity or the tuner's /status.json), the
                      idle ones from /lineup.json, 7 days of history (cache/tuner-signal.json)
   lineupview.py      the Channels page view: what each switched-on lineup sends to Channels DVR (from
@@ -746,6 +748,22 @@ coax removes only what it added and never claims an entry that was already there
 `last_sync.collections_error`; the source sync is unaffected. The first switch-on of a name the DVR already has
 answers 409 `{clash: {name, items}}` (`POST /api/lineups/<id>/collections`); the UI asks and posts again with
 `clash: "shared"|"mine"`. `POST /api/collections/mode` moves a group between the user's collection and coax's own. Dropping a record (the user's collection is gone, or no lineup in the DVR switches the group on) also takes the group out of every lineup's `collections`. An empty or broken collection list while records exist is an error: nothing is changed that pass. Collections have their own `Syncer.collections_lock`, so a switch never waits for a source sync. Safety rules: a slug whose collection now has another name (renamed, or another Channels DVR) is forgotten with no DVR call; a collection coax made is deleted only while every entry is coax's, otherwise coax PUTs its own entries out; a deleted coax collection is made again only if no collection of the user's has its name; a list that is not a list of objects with slugs is an error; a create whose answer is lost is found again by listing (`create()`); a PUT that fails keeps claimed only the entries a fresh GET shows landed. Switch-on accepts only the lineup's groups, and deletes a collection it made if the config save fails. `Syncer.busy()` counts background passes and Sync now.
+
+## DRM bridge monitoring (app/bridgestatus.py)
+
+/api/status starts background /health reads, including the manager and admin poll
+on every page to keep the first Status view warm. Wait 2 s after success.
+Repeated failures back off to 15 s for known bridges or 60 s otherwise. Unsupported
+responses wait 60 s only before the first success. HTTP 401/403 and rejected redirects
+always wait 60 s. Follow same-origin redirects and standard HTTP to HTTPS upgrades.
+Read tunes by kind (fc or direct), active (legacy starting/running), client_name and
+slots.shared. Readings expire at 15 s. Failed checks or readings aged 13 s show last known.
+A 2 s deadline bounds streamed bodies. DNS or delayed headers may outlast the socket
+timeout. Flag late reads on the next poll. After 30 s allow one replacement and discard the old result.
+With two blocked workers, wait until a worker exits before another attempt.
+Log each bridge check failure reason once per outage under Providers, at most once a minute, and recovery
+after a reported outage. Internal module errors go to the server log at most once per minute
+per affected line or module, independently of bridge check results. Expire cached readings and failure history five minutes after a missed retry on next poll.
 
 ## Channels DVR monitoring (app/dvrmon.py)
 

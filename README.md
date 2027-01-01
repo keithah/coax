@@ -1550,6 +1550,28 @@ with the same commands; everything coax keeps is in `data`.
 
 The *Status* page shows live sessions, viewers, which line each channel holds, refresh results, and the log.
 
+For DRM bridges with a `channels.m3u8`, `channels.m3u` or `playlist.m3u` feed and a matching `/health`
+endpoint, **Bridge active** in **Lines** shows a live tune count and direct clients by name. Missing or invalid
+client names appear as **Direct client (unknown)**. Both the FastChannels Widevine bridge and coax validate
+public names. Coax displays up to 48 ASCII letters, digits,
+spaces, periods, underscores and hyphens, starting with a letter or digit. **Shared slots** means both kinds of tune draw from the same pool.
+**Coax 0 / 2** counts only the slots coax uses on that line. Feeds with the same health endpoint and URL credentials
+show bridge totals once on the first enabled line. Distinct logins are checked separately because each
+may see different tunes. Their totals can overlap. They also appear in **Now playing** when there is no other playback.
+A missed bridge check or a reading at least 13 seconds old shows **last known**. Readings expire after
+15 seconds. If the browser cannot refresh Status from coax, bridge badges disappear until the next
+successful refresh. **Status unavailable** warns that Coax sessions and line counts may be out of date.
+**No Coax playback sessions** describes Coax playback only. Direct bridge clients may still be active.
+The health endpoint must accept requests without the playlist query parameters. An absent badge can mean the
+bridge is idle or unavailable. Any page open to a manager or admin can trigger these checks.
+Use the final bridge address if a redirect changes hosts or uses a custom port. The check follows
+redirects on the same origin and upgrades from HTTP port 80 to HTTPS port 443 on the same host.
+
+The bridge returns JSON with a `tunes` object keyed by tune ID. Each tune has a `kind` of `fc` or
+`direct` and an `active` flag. Older responses can use `status` of `starting` or `running`. Direct tunes
+can include `client_name`. An optional `slots.shared` object identifies a shared pool. The live count
+includes FastChannels tunes that coax itself may be using, so the two figures can overlap.
+
 Each playing channel's card lists every stream of the channel in its saved order, with its name, provider,
 group and stream id (hover a cut-off name to see it in full). The stream playing is marked *Playing now*;
 *Blocked* means Smart Standby is resting it: the pill shows the time left, hovering it shows why, and clicking
