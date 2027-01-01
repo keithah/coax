@@ -148,8 +148,9 @@ def default_config():
         "home_https": default_home_https(),
         # Settings > Access: require_signin_at_home True makes the web UI and coax's own apps sign in on the home network
         # too. home_device_admin only sets the default user's first role (auth.migrate, Users.default): False, a viewer.
+        # remote_discovery: register a public HTTPS address for six-digit Away from home codes.
         # collect_captions: keep the captions coax's apps send, to build the search for ads on (app/captionlog.py).
-        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False},
+        "access": {"require_signin_at_home": False, "home_device_admin": True, "collect_captions": False, "remote_discovery": False, "remote_url": ""},
         # Settings > Access: the mail server (app/mail.py). password is masked like a line's; tested is the digest
         # of the settings the last passed test ran with.
         "mail": default_mail(),
@@ -162,7 +163,11 @@ def default_mail():
 
 TUNNEL_MODES = ("off", "free", "account")
 TUNNEL_CONNECT = ("account_id", "zone_id", "tunnel_id", "tunnel_token", "dns_record_id")   # Connect's, by hostname
-HOSTNAME_RE = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
+_HOST_LABELS = r"(?=.{4,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
+_TLD = r"[a-z]{2,63}"
+HOSTNAME_RE = re.compile(_HOST_LABELS + _TLD)
+# A reverse proxy can also supply a punycode top-level domain.
+_REMOTE_HOSTNAME_RE = re.compile(_HOST_LABELS + r"(?:" + _TLD + r"|xn--[a-z0-9-]{0,58}[a-z0-9])")
 
 
 def default_tunnel():
@@ -608,6 +613,22 @@ def _zap_postal(lineup):
     return zap2it.clean_postal(lineup.get("country"), lineup.get("postal")) == lineup.get("postal")
 
 
+def remote_origin(value):
+    """Canonical HTTPS origin for the pairing directory, or empty if unsuitable."""
+    if not isinstance(value, str) or not value.isascii():
+        return ""
+    match = re.fullmatch(r"https://([^:/]+)(?::([1-9][0-9]{0,4}))?/?", value.lower())
+    if not match:
+        return ""
+    host, port = match.groups()
+    private = (".local", ".internal", ".lan", ".home", ".localhost", ".home.arpa", ".localdomain")
+    if not _REMOTE_HOSTNAME_RE.fullmatch(host) or host.endswith(private):
+        return ""
+    if port and int(port) > 65535:
+        return ""
+    return "https://" + host + (f":{port}" if port and port != "443" else "")
+
+
 def validate(cfg):
     """Raise ConfigError with a readable message when cfg is not usable."""
     _require(isinstance(cfg, dict), "config must be a JSON object")
@@ -667,6 +688,10 @@ def validate(cfg):
     _require(isinstance(cfg.get("access"), dict) and isinstance(cfg["access"].get("require_signin_at_home"), bool),
              "access.require_signin_at_home must be true or false")
     _require(isinstance(cfg["access"].get("home_device_admin"), bool), "access.home_device_admin must be true or false")
+    _require(isinstance(cfg["access"].get("remote_discovery"), bool), "access.remote_discovery must be true or false")
+    address = cfg["access"].get("remote_url")
+    _require(address == "" or remote_origin(address),
+             "Enter a public HTTPS address such as https://tv.example.org without a path, or leave it blank for the tunnel.")
     _require(isinstance(cfg["access"].get("collect_captions"), bool), "access.collect_captions must be true or false")
     block = cfg.get("mail")
     _require(isinstance(block, dict), "mail must be an object")
@@ -1113,6 +1138,7 @@ class ConfigStore:
         self._lock = threading.RLock()
         self._cfg = None
         self._unseen = None       # the config listeners last saw, while a newer one waits to be delivered
+        self.discovery_generation = 0  # changes even when consecutive saves coalesce before notification
         self._notifying = False   # one thread delivers at a time, so listeners see saves in commit order
         # Change hooks: each is called as listener(old_cfg, new_cfg) after update() or replace() swaps in a config.
         self.listeners = []
@@ -1188,6 +1214,10 @@ class ConfigStore:
             cfg = fill_defaults(cfg)
             validate(cfg)
             self._write(cfg)
+            before, after = self._cfg["access"], cfg["access"]
+            if before["remote_discovery"] and (not after["remote_discovery"] or
+                                               remote_origin(before["remote_url"]) != remote_origin(after["remote_url"])):
+                self.discovery_generation += 1
             old, self._cfg = self._cfg, cfg
             if self._unseen is None:
                 self._unseen = old

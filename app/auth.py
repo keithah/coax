@@ -798,7 +798,7 @@ def _rewrite(obj, users, marker, home_admin):
 class Sessions:
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "sessions.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # Links.poll holds this across the final check and mint
         self.load()
 
     def load(self):
@@ -847,6 +847,12 @@ class Sessions:
                     log.warning("cannot save when a session was last used: %s", type(exc).__name__)
             return item["user"]
 
+    def active_key(self, key, user):
+        """Check an originating session without retaining its bearer or extending its life."""
+        with self.lock:
+            item = self.items.get(key)
+            return bool(item and item["user"] == user and not self._expired(item, time.time()))
+
     def end(self, token):
         with self.lock:
             if token and self._key(token) in self.items:
@@ -865,7 +871,7 @@ class Devices:
 
     def __init__(self, data_dir):
         self.path = os.path.join(data_dir, "devices.json")
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # Links.poll holds this across the final check and mint
         self.load()
 
     def load(self):
@@ -890,7 +896,7 @@ class Devices:
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
 
-    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None, *, home=False):
+    def create(self, user, name, kind, cap, linked_by=None, pin=None, top=None, profile=None, *, home=False, viewer_only=False):
         """(device id, token). The token is returned this once. linked_by: the account it ends with too, user's own by
         default. profile: the id of the profile open on it. pin: as for set_profile; top: the most it can do while that PIN
         lifts it, None for its account's role."""
@@ -911,6 +917,8 @@ class Devices:
                                                 "created": now, "used": now}
             if home:
                 kept[Sessions._key(token)]["home"] = True
+            if viewer_only:
+                kept[Sessions._key(token)]["viewer_only"] = True
             self._keep(kept)
             if len(own) >= DEVICE_MAX:
                 log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
@@ -918,7 +926,7 @@ class Devices:
 
     def lookup(self, token):
         """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
-        or None."""
+        or None. Only remote viewer grants include viewer_only=True."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
@@ -930,14 +938,17 @@ class Devices:
                     _save(self.path, self.items)
                 except OSError as exc:
                     log.warning("cannot save when a device was last used: %s", type(exc).__name__)
-            return dict({k: item[k] for k in ("id", "user", "name", "kind", "cap")},
-                        linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"), top=item.get("top"),
-                        profile=item.get("profile"))
+            device = {k: item[k] for k in ("id", "user", "name", "kind", "cap")}
+            device.update(linked_by=item.get("linked_by") or item["user"], pin=item.get("pin"),
+                          top=item.get("top"), profile=item.get("profile"))
+            if item.get("viewer_only"):
+                device["viewer_only"] = True
+            return device
 
     def list(self, user=None):
         """Every device, or one account's. Never a token or its hash."""
         with self.lock:
-            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home")}, profile=v.get("profile"))
+            return [dict({k: v[k] for k in v if k not in ("linked_by", "pin", "top", "home", "viewer_only")}, profile=v.get("profile"))
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
@@ -973,6 +984,13 @@ class Devices:
         _save(self.path, kept)
         self.items = kept
 
+    def active_id(self, device_id, user):
+        """Check the originating device's account and lifetime without touching it."""
+        with self.lock:
+            key = self._find(device_id)
+            item = self.items.get(key)
+            return bool(item and item["user"] == user and time.time() - item["used"] <= DEVICE_DAYS * 86400)
+
     def revoke(self, device_id):
         """True when there was such a device."""
         with self.lock:
@@ -993,16 +1011,17 @@ class Devices:
 
 
 class Links:
-    """TVs waiting to be linked, in memory only: a restart drops them. The TV shows the user code and keeps the device
-    code, which is what collects the token once somebody signed in has typed the user code."""
+    """A restart drops all waiting TVs. Local links start with the TV's address and displayed code.
+    Approval adds the user, cap and linked_by. Remote links already have an approving user, no
+    address and code=None. Poll checks their registered URL and waits until they are ready."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.items = {}   # {device code: link}; an approved link has a "user", a "cap" and a "linked_by"
+        self.items = {}   # Local links by device code, remote links by "remote:" + proof.
 
     def _live(self):
         now = time.monotonic()
-        self.items = {k: v for k, v in self.items.items() if now - v["started"] < LINK_SECONDS}
+        self.items = {k: v for k, v in self.items.items() if now - v["started"] < LINK_SECONDS and now < v.get("deadline", float("inf"))}
         return self.items
 
     def start(self, name, kind, address):
@@ -1015,7 +1034,8 @@ class Links:
             if len(waiting) >= LINK_MAX or waiting.count(address) >= LINK_EACH:
                 return None
             taken, code = {v["code"] for v in items.values()}, None
-            while code is None or code in taken:
+            # Six digits belong to Away from home. Local codes always contain a letter.
+            while code is None or code in taken or code.isdigit():
                 code = "".join(secrets.choice(APP_ALPHABET) for _ in range(LINK_LENGTH))
             device_code = secrets.token_urlsafe(32)
             items[device_code] = {"code": code, "name": name, "kind": kind, "started": now, "polled": None,
@@ -1035,24 +1055,155 @@ class Links:
             link.update(user=user, cap=cap, linked_by=linked_by or user, pin=pin, top=top, profile=profile)
             return link["name"], link["kind"]
 
-    def poll(self, device_code, create):
-        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
-        profile).
-        create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
-        now = time.monotonic()
+    def remote(self, proof, url, user, cap, linked_by, still, pin, top, profile, deadline, credential):
+        """Keep the owner for end_user, but block redemption until /ready succeeds."""
         with self.lock:
-            link = self._live().get(device_code) if isinstance(device_code, str) else None
-            if not link:
-                return "expired"
+            key = "remote:" + proof
+            if key in self._live() or deadline <= time.monotonic() or not still():
+                return None
+            link = dict(code=None, name="Remote TV " + secrets.token_hex(3), kind="tv", started=time.monotonic(),
+                        polled=None, user=user, cap=cap, linked_by=linked_by or user,
+                        pin=pin, top=top, profile=profile, url=url, ready=False, deadline=deadline,
+                        credential=credential, redeeming=False)
+            self.items[key] = link
+            return link
+
+    def finish_remote(self, proof, link, still):
+        with self.lock:
+            if self._live().get("remote:" + proof) is not link or not still():
+                return None
+            link["ready"] = True
+            return link["name"], link["kind"]
+
+    def cancel_remote(self, proof, link):
+        with self.lock:
+            key = "remote:" + proof
+            if self.items.get(key) is link:
+                self.items.pop(key, None)
+
+    def cancel_all_remote(self):
+        with self.lock:
+            self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
+
+    def end_credential(self, credential, revoke):
+        """Serialize credential revocation against final device creation."""
+        with self.lock:
+            result = revoke()
+            self.items = {k: v for k, v in self.items.items() if v.get("credential") != credential}
+            return result
+
+    def end_profile(self, user, profile, revoke):
+        """Serialize profile deletion and its device revocations with remote minting."""
+        with self.lock:
+            result = revoke()
+            self.items = {k: v for k, v in self.items.items()
+                          if not (v.get("user") == user and v.get("profile") == profile)}
+            return result
+
+    def poll(self, device_code, prepare, registration=lambda: ("", False), none_made=lambda: True,
+             credential_alive=lambda credential, user: False, redeem=lambda proof: "expired",
+             credential_lock=None):
+        """Return pending, slow_down, expired or the result of create().
+        Remote account reads and directory redemption run outside the links lock.
+        Recheck the exact approval, deadline, registration and authorization before
+        creating a device under the lock. Directory cancellation and redemption
+        are serialized there, and credential revocation is serialized here."""
+        def too_soon(link):
+            now = time.monotonic()
             if link["polled"] is not None and now - link["polled"] < LINK_POLL:
-                return "slow_down"
+                return True
             link["polled"] = now
-            if "user" not in link:
+            return False
+
+        def prepare_device(link):
+            return prepare(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
+                           link["pin"], link["top"], link["profile"])
+
+        if not isinstance(device_code, str):
+            return "expired"
+        remote = device_code.startswith("remote:")
+        if not remote:
+            with self.lock:
+                link = self._live().get(device_code)
+                if not link:
+                    return "expired"
+                if too_soon(link):
+                    return "slow_down"
+                if "user" not in link:
+                    return "pending"
+                create = prepare_device(link)
+                made = create() if create else "expired"
+                del self.items[device_code]
+                return made
+
+        if credential_lock is None or not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
+            return "expired"
+        proof = hashlib.sha256(device_code[7:].encode()).hexdigest()
+        key = "remote:" + proof
+
+        def current(approval):
+            return self._live().get(key) is approval
+
+        def authorized(approval):
+            return credential_alive(approval["credential"], approval["user"])
+
+        with self.lock:
+            approval = self._live().get(key)
+            if not approval:
+                return "expired"
+            url, active = registration()
+            if approval["url"] != url or not authorized(approval):
+                del self.items[key]
+                return "expired"
+            if approval["redeeming"] or time.monotonic() < approval.get("retry_at", 0) or too_soon(approval):
+                return "slow_down"
+            ready = approval["ready"] and active
+
+        missing = none_made()
+        create = prepare_device(approval) if ready and not missing else None
+        with self.lock:
+            if not current(approval):
+                return "expired"
+            url, active = registration()
+            if missing or approval["url"] != url or not authorized(approval):
+                del self.items[key]
+                return "expired"
+            if not active or not ready:
                 return "pending"
-            made = create(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
-                          link["pin"], link["top"], link["profile"])
-            del self.items[device_code]
-            return made
+            if not create:
+                del self.items[key]
+                return "expired"
+            if approval["redeeming"] or time.monotonic() < approval.get("retry_at", 0):
+                return "slow_down"
+            approval["redeeming"] = True
+
+        # The directory consumes its proof once, outside the lock. If its response
+        # is lost, no device is minted; the user starts again with a fresh code.
+        try:
+            result = redeem(proof)
+        except Exception:
+            with self.lock:
+                if self.items.get(key) is approval:
+                    del self.items[key]
+            raise
+        with self.lock:
+            if not current(approval):
+                return "expired"
+            # Automatic eviction takes only the credential store lock. Hold it
+            # through insertion, in the same sessions-before-devices order as restore.
+            with credential_lock(approval["credential"]):
+                url, active = registration()
+                if not current(approval):
+                    return "expired"
+                if not authorized(approval) or approval["url"] != url:
+                    del self.items[key]
+                    return "expired"
+                if result == "slow_down":
+                    approval["redeeming"] = False
+                    approval["retry_at"] = time.monotonic() + 60  # Worker Retry-After, never extend deadline
+                    return result if active else "pending"
+                del self.items[key]
+                return create() if active and result == "ready" else "expired"
 
     def end_user(self, name):
         """Drop what the account approved and no TV has collected yet."""
@@ -1060,6 +1211,47 @@ class Links:
         with self.lock:
             self.items = {k: v for k, v in self.items.items() if "user" not in v or key not in (
                 v["user"].casefold(), v["linked_by"].casefold())}
+
+
+class PairAttempts:
+    """Account and source budgets are reserved atomically and refunded by identity, not by recency."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.attempts = {}
+
+    def reserve(self, source, user):
+        keys = ("source:" + FailLimit.key(source), "account:" + user)
+        now = time.monotonic()
+        marker = object()
+        with self.lock:
+            def prune(key):
+                kept = {m: t for m, t in self.attempts.get(key, {}).items() if now - t < FAIL_WINDOW}
+                if kept:
+                    self.attempts[key] = kept
+                else:
+                    self.attempts.pop(key, None)
+                return kept
+
+            if any(len(prune(key)) >= FAIL_LIMIT for key in keys):
+                return None
+            if len(self.attempts) + len(keys) > 4096:
+                for key in list(self.attempts):
+                    prune(key)
+                if len(self.attempts) + sum(key not in self.attempts for key in keys) > 4096:
+                    return None
+            for key in keys:
+                self.attempts.setdefault(key, {})[marker] = now
+            return keys, marker
+
+    def refund(self, reservation):
+        keys, marker = reservation
+        with self.lock:
+            for key in keys:
+                attempts = self.attempts.get(key)
+                if attempts is not None:
+                    attempts.pop(marker, None)
+                    if not attempts:
+                        self.attempts.pop(key, None)
 
 
 class FailLimit:

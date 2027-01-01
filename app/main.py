@@ -412,12 +412,14 @@ def main(argv=None):
                   servermod.TUNNEL_PORT, exc)
     try:
         if tunnel is not None:
-            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store)
+            app.tunnel = importlib.import_module("app.tunnel").Tunnel(store, on_connected=app.discovery.wake.set)
             store.listeners.append(app.tunnel.on_config)
             app.tunnel.apply()
     except Exception:  # noqa: BLE001 - coax works without remote access
         log.exception("Cloudflare Tunnel failed to start")
         app.tunnel = None
+
+    app.discovery.start()
 
     try:   # the same app over TLS for the home network, while Settings > Access has a secure address
         app.home_https = importlib.import_module("app.homehttps").HomeHTTPS(
@@ -448,6 +450,8 @@ def main(argv=None):
     finally:
         httpd.server_close()
         app.recorders.close()
+        app.discovery.stopped = True
+        app.discovery.wake.set()
         if app.tunnel is not None:
             app.tunnel.stop()
         if app.home_https is not None:

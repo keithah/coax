@@ -481,7 +481,8 @@ paths:
       description: |
         Send `id`, or `name`. With a token the device keeps it and opens that profile of its own user. A profile with
         a PIN needs it; opened with its PIN, the device's own limit does not hold, only the profile's and the user's
-        role. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
+        role. TVs paired through Away from home stay Viewers even with a PIN.
+        `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
         token, at home while `signin_at_home` is false, it makes a device on the default user and returns its token.
         That device can do at most what the default user's role allows: read `role`.
       security: [{device: []}, {}]
@@ -575,6 +576,7 @@ paths:
     post:
       summary: "Link a TV without typing a password: get a code to show on the screen."
       description: |
+        This endpoint issues local codes. Away from home uses the pairing service's v2 `/start`.
         Show `user_code` and the page to type it on, `<server>/link.html`. Upper case and a space in the middle are
         fine to show. A QR code of `<server>/link.html?code=<user_code>` opens that page with the code filled in; use
         an address the phone can reach, and put nothing else in it. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
@@ -599,7 +601,7 @@ paths:
                 required: [device_code, user_code, expires_in, interval]
                 properties:
                   device_code: {type: string, description: "For /client/v1/link/poll only."}
-                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, none that look alike."}
+                  user_code: {type: string, minLength: 6, maxLength: 6, description: "Letters and digits, including at least one letter."}
                   expires_in: {type: integer, description: "Seconds until both codes end."}
                   interval: {type: integer, description: "Seconds to wait between polls."}
         "400": {$ref: "#/components/responses/Error"}
@@ -620,7 +622,16 @@ paths:
               schema: {$ref: "#/components/schemas/Error"}
   /client/v1/link/poll:
     post:
-      summary: Ask whether the code was typed yet. The first answer after that has the token, once.
+      summary: Check for approval and collect the device token once.
+      description: |
+        For Away from home, poll the pairing service with the private ticket. Show the returned HTTPS
+        address on the TV and ask the viewer to confirm it matches the address shown after approval.
+        Check that `/client/v1/server` returns the same `id` as the pairing service. Only after both
+        checks may the TV send its secret directly to that server. Discard the secret on cancellation.
+        Remote polls return `pending` while the server confirms readiness with the pairing service
+        or registration has lapsed at the same address. Keep polling while the approval is valid.
+        If the approved HTTPS address changes or discovery stops before redemption, the grant expires.
+        Get a new code on the TV to approve the new address.
       security: []
       requestBody:
         required: true
@@ -630,7 +641,7 @@ paths:
               type: object
               required: [device_code]
               properties:
-                device_code: {type: string}
+                device_code: {type: string, description: "The device code from link/start. For Away from home, use remote: followed by the original TV secret. Send it directly to the approved HTTPS server."}
       responses:
         "200":
           description: A status while there is no token, else the token.
@@ -659,7 +670,14 @@ paths:
       summary: "Link the TV that shows this code to the caller's account."
       description: |
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
-        Without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
+        For Away from home, show the eight characters and ask the user to confirm they match their TV
+        before submitting, even for a prefilled or nearby code. Require a signed-in account even at home.
+        Display the account, open profile and origin. Send the expected identity below for remote codes.
+        A mismatch returns 409 before consuming the code. Reload the account and confirm again.
+        The TV receives Viewer access only. Approval lasts for the remaining time on the original ten-minute code.
+        If the TV shows six digits, get a new code.
+        A browser requesting its own account without a session gets 401.
+        For local codes without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
         a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
         `/client/v1/profiles`), that approval needs it. With `own`, a browser's session counts at home too: the TV goes on
         that account's main profile. A code works once. A device above the role it signed in with, by a PIN,
@@ -675,13 +693,19 @@ paths:
               properties:
                 user_code: {type: string, description: "As typed: case, spaces and dashes do not matter."}
                 role:
-                  description: The most the TV can do. At most, and by default, the caller's own role (without a sign-in, the default user's).
+                  description: The most the TV can do. Remote codes grant persistent Viewer-only access; remote-paired devices cannot elevate with a profile PIN, manage the account, or approve other devices. Local codes default to the caller's role.
                   $ref: "#/components/schemas/Role"
+                away: {type: boolean, description: "True requires an eight-character Crockford Base32 code or returns 400. Eight-character codes automatically use remote discovery. Legacy six-digit remote codes are rejected. A signed-in browser or app can approve. Local codes always contain a letter."}
+                expected_user: {type: string, description: "Displayed account name from /client/v1/me or profiles/select."}
+                expected_profile: {type: string, description: "Displayed profile name, when supplied by the server."}
+                expected_profile_id: {type: string, description: "Displayed profile's stable profile_id, when available."}
                 own: {type: boolean, description: "The welcome page's: link to the account of the browser's session, at home too. Ignored with a token. Without a signed-in account's session it is a 401 and nothing is linked."}
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
-          description: The TV gets its token at its next poll.
+          description: |
+            Show the device name. For remote approvals, also display `away_url` so the viewer can
+            compare it with the TV before connecting. The TV may still receive `pending` on its next poll.
           content:
             application/json:
               schema:
@@ -689,18 +713,39 @@ paths:
                 required: [device_name, kind, user, role]
                 properties:
                   device_name: {type: string}
+                  away: {type: boolean, description: "True for a remote approval."}
+                  away_url: {type: string, description: "For remote approval, the HTTPS address to compare with the TV."}
                   kind: {$ref: "#/components/schemas/Kind"}
                   user: {type: string}
                   role: {$ref: "#/components/schemas/Role"}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
+        "409": {description: "Account or profile changed. No code was claimed."}
         "403":
-          description: The code is wrong, used or expired, the role is above the caller's, or the PIN is missing or wrong.
+          description: |
+            A remote approval without a named account or with a role above Viewer, any approval by
+            a remote-paired TV, a wrong, used or expired code, a role above the caller's, or a missing or wrong PIN.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
-          description: Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+          description: |
+            Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+            For "Too many pairing attempts", the address or account reached ten attempts in 15 minutes.
+            Wait 15 minutes and get a new code.
+            For "Too many remote pairing attempts", the service has not consumed the code.
+            Wait one minute and retry the same code if it is still valid.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503":
+          description: |
+            For "Remote discovery is off", ask an admin to enable it in Settings > Access
+            or connect manually. For "Remote discovery is waiting for registration", check
+            the tunnel or Public HTTPS address in Settings > Access and retry the same code while it is valid.
+            If the error says "Renewing remote discovery", the code is unused.
+            Retry the same code in a few seconds. For "Remote discovery is unavailable",
+            get a new code on the TV or connect manually. A claim may already have consumed the code.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
@@ -1799,4 +1844,4 @@ components:
         accounts: {type: boolean, description: "False: no account exists, so nobody can sign in. True also when the server cannot read its accounts: a sign-in then answers 503."}
         signin_at_home: {type: boolean, description: "True: a device at home signs in like one away from home."}
         link: {type: boolean, description: "A TV can be linked with a code."}
-        remote_url: {type: string, description: "The address from outside while the tunnel is connected, else empty."}
+        remote_url: {type: string, description: "The configured public HTTPS address when remote discovery is enabled and accounts exist. Otherwise the connected tunnel address, or empty."}

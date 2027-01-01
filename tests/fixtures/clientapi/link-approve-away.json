@@ -1,0 +1,8 @@
+{
+  "device_name": "Remote TV 14bd87",
+  "kind": "tv",
+  "user": "Sam",
+  "role": "viewer",
+  "away": true,
+  "away_url": "https://tv.example.org"
+}

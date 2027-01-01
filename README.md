@@ -1655,6 +1655,7 @@ saved in `data/config.json`.
 | Outputs | Jellyfin | *Serve live channels to Jellyfin* (off by default): the Jellyfin URL (required when on), and either **Connect to Jellyfin** (Quick Connect, no key needed) or an API key (never shown again in full). A Quick Connect token may lack the *ManageLiveTV* permission, and Jellyfin then refuses provisioning: use an API key if that happens. **Disconnect** forgets the Quick Connect sign-in. One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Jellyfin](#live-tv-in-jellyfin). |
 | Outputs | Emby | *Serve live channels to Emby* (off by default): the Emby URL and API key (both required when on; the key is never shown again in full). One tuner and coax-XMLTV guide per lineup added from the Lineups page, kept in step automatically; off is a pause. See [Live TV in Emby](#live-tv-in-emby). A lineup added to a live destination carries a block on the lineup in `config.json` (`lineups[].jellyfin` or `lineups[].emby`: `{tuner_id, guide_id, name, added_at, dest_url}`); its presence is the opt-in, and coax only ever removes the tuner and guide whose ids it recorded there. |
 | Users page | Users | Who may sign in: each user's name, password and role, what they may watch, profiles and PINs, *App password* for IPTV apps, devices, Block and [invite links](#users). From coax's own apps a signed-in user can change their own password and email address; nobody signs in with the email, and coax sends mail only for invites and for *Send a test*, through the mail server you set up. See [Users](#users). |
+| Access | Remote discovery | Off by default. Enable to pair a TV using an eight-character code. Requires an account. Leave **Public HTTPS address** blank for the connected tunnel or enter your reverse proxy’s HTTPS address. |
 | Access | Require sign-in at home | Off by default. On, browsers, coax's own apps and the Kodi add-on sign in on your home network and Tailscale too. It needs an account first. See [Remote access](#remote-access). |
 | Access | Collect captions | Off by default, admins only. On, coax's own apps send the closed captions of every channel they play, shown or not, to teach coax to find ads. To find the ads of protected channels, the apps send their captions to coax also with this off: it then writes none down, and holds the last words in memory only while the channel plays. With it on, the channel, the time and the words are kept for 14 days in `captions` in the data folder, not who watched, and nothing leaves your server. |
 | Access | Devices | The devices signed in to coax's own apps and the Kodi add-on, with their account and when each was last used. *Revoke* signs one out, *Link a TV* opens the page where you type a TV's code. See [Client apps](#client-apps). |
@@ -2847,7 +2848,8 @@ Removing a profile signs its devices out.
 to switch to that profile. **Set one on the main profile** if another profile is meant to limit someone: without it,
 anyone on that account can switch to the main profile and leave the limit behind. A device opened with a PIN has all
 the rights of that profile, even if it was linked or signed in with fewer, until it switches profile or the PIN is
-changed or removed. A TV linked from such a device with a lower role picked is held to that role. Without a PIN,
+changed or removed. A TV paired through *Away from home* stays a Viewer even with a PIN.
+A TV linked locally from such a device with a lower role picked is held to that role. Without a PIN,
 switching never gives a device a higher role than it was linked or signed in with. It can give more channels: a
 profile's channel limits hold only if every other profile that can play a channel it cannot, the main one included,
 has a PIN. A PIN
@@ -2903,7 +2905,11 @@ address.
 an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)), and what
 it may watch is set on the [Users](#users) page.
 
-**Linking a TV.** Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
+**Linking a TV.** For an eight-character code, follow [Away from home](#away-from-home-on-apple-tv-and-android-tv).
+Approval requires a signed-in account and gives the TV Viewer access only. If the TV shows six digits,
+get a new code. coax no longer accepts those codes.
+
+A local code has six characters including at least one letter. On a phone or computer
 open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do.
 Signed in, the TV joins your account, with at most your own role. **At home without a sign-in the TV always joins the
 default user**, and the page asks for that user's PIN when its main profile has one. To put a TV on someone's account,
@@ -3202,6 +3208,79 @@ on the host, then set `DOCKER_RUNTIME=nvidia` in `.env`. `NVIDIA_VISIBLE_DEVICES
 - Map `/data` to a folder under `/mnt/user/appdata/coax`. Ownership is fixed automatically on start.
 
 ## Remote access
+
+### Away from home on Apple TV and Android TV
+
+**Remote discovery is off by default.** Local discovery and **Connect manually**
+work without the pairing service. Enabling a tunnel does not enable discovery.
+
+1. Create an admin account on the **Users** page. In **Settings > Access**,
+   connect a **Tunnel** or use your existing reverse proxy. Check that opening
+   the public HTTPS address in a private browser window requires sign-in.
+2. Under **Remote discovery**, leave **Public HTTPS address** blank to use the
+   connected tunnel. For a reverse proxy, enter its public address, such as
+   `https://tv.example.org`, without a path. This takes precedence over the
+   tunnel. Turn on **Enable Away from home pairing** and save. Open **Link a TV**
+   to check registration.
+3. On the TV choose **Away from home > Pair with a code**. Leave the eight characters
+   on screen while you approve the TV. They expire in ten minutes. **Only approve a code
+   you can see on your own TV.** Never approve one someone sent you.
+4. On the same Wi-Fi, open the signed-in coax app on your iPhone or Android
+   phone. Match the code in **Link nearby TV?** to the one on your TV before
+   choosing **Link TV**. The TV gets Viewer access. Choose **Connect** on the TV
+   only if its HTTPS address matches the one shown after approval. Away-paired TVs cannot elevate using a profile PIN,
+   change the account, or approve another device. Use a password sign-in or appropriate local pairing for higher privileges.
+
+The TV advertises its public code on the local network only while showing it.
+The coax server can be elsewhere. Allow local network access on both devices.
+Some guest networks prevent devices from finding each other.
+
+**Other ways to approve**
+
+- Already signed in on the web or phone? Enter the eight characters in **Link a TV**
+  and approve Viewer access only. This also works on separate networks.
+- Scan the QR code or visit `pair.streams.media` on your phone. Enter the code
+  and your server's HTTPS address. Sign in on your own server if asked.
+- To skip address entry next time, open the public HTTPS address in your
+  phone browser and sign in as an admin. While discovery is active, open
+  **Link a TV**, choose **Remember this server for Away from home** and
+  confirm the address. This replaces the previous server in that browser.
+
+If you're already signed in, you can approve an eight-character code at home.
+Only an admin can remember a server. If automatic access at home skips
+sign-in, open the public HTTPS address to sign in. You can leave
+**Require sign-in at home** off.
+
+**If pairing stalls**
+
+- If discovery is off, ask an admin to enable it or connect manually.
+- If registration is pending, check **Logs** and the tunnel or public address
+  in **Settings > Access**. Reload **Link a TV** and retry the same code.
+- If coax is renewing discovery, wait a few seconds. For **Too many remote
+  pairing attempts**, wait a minute. In either case, retry the same code
+  before it expires. If coax says to wait 15 minutes, get a fresh code after the wait.
+- If discovery is unavailable or the code has expired, get a new code on
+  the TV or choose **Connect manually**.
+
+While enabled, coax registers its server ID and remote address with the
+[pairing service](pairing/README.md). There is no public list. The browser
+remembers a private lookup link. Anyone with that link can look up the address.
+Passwords, device tokens and video stay out of the pairing service.
+
+If registration lapses or an account tunnel restarts at the same address,
+the approval stays pending until registration resumes or the approval expires.
+Changing or removing the address cancels uncollected approvals. A free tunnel
+gets a new address on every restart, so coax withdraws the old one as soon
+as it detects the restart. Get a new code to approve a new address.
+Turning discovery off also cancels uncollected approvals and requests removal.
+If removal fails, coax retries. The registration expires within five minutes
+without renewal. Already linked devices keep their access
+until revoked or expired. If a temporary tunnel changes address, pair again
+to approve the new address. **Forget server** clears the current browser's
+lookup link. To revoke a TV under **Settings > Access > Devices**, look for
+the Remote TV name and six characters shown when you approved it.
+
+### Signing in
 
 coax decides who has to sign in by the address a request comes from. Requests from your home network (the
 private ranges 10.x, 172.16-31.x, 192.168.x, link-local and IPv6 local addresses) and from Tailscale

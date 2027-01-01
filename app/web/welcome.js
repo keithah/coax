@@ -1,6 +1,8 @@
 // Every way to watch, for whoever is signed in in this browser. An accepted invite lands here.
 import { APPLE_APP_URL, ANDROID_APP_URL, KODI_ADDON_URL } from "./applinks.js";
-import { copyText } from "./ui.js";
+import { confirmDialog, copyText } from "./ui.js";
+
+import { isAwayCode, awayWarning, approvalMessage } from "./pairing.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +25,7 @@ async function ask(url, method = "GET", body) {
   return data;
 }
 
+let pairing;
 async function start() {
   for (const [id, url] of [["apple", APPLE_APP_URL], ["android", ANDROID_APP_URL], ["kodi", KODI_ADDON_URL]]) {
     if (!url) continue;
@@ -31,6 +34,7 @@ async function start() {
   }
   try {
     const me = await ask("/api/welcome");
+    pairing = me.pairing;
     $("address").textContent = location.origin;
     $("xtreamUser").textContent = me.xtream_user;
     $("watchHere").hidden = !me.web_player;
@@ -59,8 +63,22 @@ $("tvCode").addEventListener("submit", async (e) => {
   show("codeDone", "");
   $("codeBtn").disabled = true;
   try {
-    const done = await ask("/client/v1/link/approve", "POST", { user_code: $("code").value, own: true });
-    show("codeDone", `${done.device_name} is linked to ${done.user}. It starts in a few seconds.`);
+    const body = { user_code: $("code").value, own: true };
+    if (isAwayCode(body.user_code)) {
+      if (!pairing) throw new Error("Reload this page and sign in before linking a remote TV.");
+      const approved = await confirmDialog({
+        title: `Link TV with code ${body.user_code}?`,
+        message: `${awayWarning} Approving as ${pairing.expected_user}, profile ${pairing.expected_profile} at ${location.origin}.`,
+        confirm: "Approve", focusCancel: true,
+      });
+      if (!approved || $("code").value !== body.user_code) {
+        $("code").focus();
+        return;
+      }
+      Object.assign(body, pairing, { role: "viewer" });
+    }
+    const done = await ask("/client/v1/link/approve", "POST", body);
+    show("codeDone", approvalMessage(done));
     $("code").value = "";
   } catch (err) {
     show("codeError", err.message);

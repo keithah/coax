@@ -113,6 +113,7 @@ class UserRoleTests(unittest.TestCase):
 # The spec's role table (docs/superpowers/specs/2026-12-22-coax-clients-design.md, Roles): the least role, then requests.
 MATRIX = {
     "viewer": [
+        "GET /api/discovery",
         "GET /api/guide", "GET /api/guide/grid", "GET /api/guide/watch", "GET /api/watch", "GET /api/watch.m3u",
         "GET /api/watch/abcdefgh", "POST /api/watch/abcdefgh/stop", "GET /api/version", "GET /api/languages",
         "GET /stream/abc.ts", "GET /output/m3u/main.m3u", "GET /hdhr/main/lineup.json",

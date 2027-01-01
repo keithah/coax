@@ -33,7 +33,9 @@ class WelcomeServerTests(ClientApiCase):
         return self.ask("POST", "/link/poll", body={"device_code": link["device_code"]})[1], answer
 
     def test_welcome_names_the_browsers_account_at_home(self):
-        want = {"name": "Mia", "web_player": False, "xtream_user": "Mia"}
+        want = {"pairing": {"expected_user": "Mia", "expected_profile": "Mia",
+                            "expected_profile_id": self.app.users.profile("Mia", None)["id"]},
+                "name": "Mia", "web_player": False, "xtream_user": "Mia"}
         self.assertEqual(self.welcome(**self.cookie()), (200, want))
         with remote():
             self.assertEqual(self.welcome(**self.cookie()), (200, want))

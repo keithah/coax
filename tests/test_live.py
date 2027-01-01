@@ -53,6 +53,7 @@ class FakeConnector:
 class Store:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.discovery_generation = 0  # These fixtures never change remote discovery.
         self.listeners = []
         self.data_dir = tempfile.mkdtemp()
         self.path = os.path.join(self.data_dir, "config.json")

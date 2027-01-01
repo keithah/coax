@@ -35,6 +35,12 @@ class DeviceStoreTests(unittest.TestCase):
             self.assertNotIn(token, handle.read())
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
 
+    def test_remote_viewer_restriction_survives_restart_and_stays_private(self):
+        _, token = self.devices.create("Sam", "Den TV", "tv", "viewer", viewer_only=True)
+        for devices in (self.devices, auth.Devices(self.dir)):
+            self.assertIs(devices.lookup(token)["viewer_only"], True)
+            self.assertNotIn("viewer_only", devices.list()[0])
+
     def test_a_user_past_the_most_devices_loses_the_one_used_longest_ago(self):
         _, other = self.devices.create("Keith", "Phone", "app", "admin")
         with mock.patch.object(auth, "DEVICE_MAX", 3), mock.patch.object(auth.time, "time", side_effect=range(100, 200)):

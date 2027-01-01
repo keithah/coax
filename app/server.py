@@ -328,10 +328,12 @@ class App:
         self.devices = authmod.Devices(store.data_dir)
         self.identity = clientapi.identity(store.data_dir)   # {"id", "key"}: only the id is ever sent
         self.fails = authmod.FailLimit()
+        self.remote_pair_fails = authmod.PairAttempts()
         self.xc_fails = authmod.FailLimit()   # app password retries never lock the web sign-in
         self.pin_fails = authmod.FailLimit()  # profile PINs, see _check_pin; a sign-in never clears it
         self.links = authmod.Links()
         self.media_uses = clientapi.MediaUses()
+        self.discovery = lazy("app.discovery").Discovery(self)
         self.renditions = renditions.Names(self.identity["key"])
         self.link_starts = authmod.FailLimit()   # every link a TV starts counts, by address
         self.tunnel = None          # app.tunnel.Tunnel, set by main (runs cloudflared)
@@ -396,6 +398,40 @@ class App:
         job = self._read_json(self.automatch_path, "auto-match result")
         if job.get("state") == "done" and isinstance(job.get("id"), str) and all(k in job for k in JOB_KEYS):
             self.automatch_job = job   # the last finished Auto-match, so a restart before it is reviewed loses nothing
+
+    def approve_remote(self, code, url, user, cap, linked_by, still, pin, top, profile, credential):
+        """Keep the approval bound to the same address through both calls to the pairing service."""
+        service = self.discovery
+        generation = service.generation
+
+        def unchanged():
+            return generation == self.store.discovery_generation and still()
+
+        claimed = service.claim(code)
+        if service.active_url() != url or generation != service.generation:
+            raise lazy("app.discovery").Unavailable("remote address changed")
+        if not claimed:
+            return None
+        proof, deadline = claimed
+        pending = self.links.remote(proof, url, user, cap, linked_by, unchanged, pin, top, profile, deadline, credential)
+        if not pending:
+            return None
+        device = None
+        try:
+            service.call("/ready", code=code, proof=proof, version=2)
+            if service.active_url() != url:
+                raise lazy("app.discovery").Unavailable("remote address changed")
+            device = self.links.finish_remote(proof, pending, unchanged)
+            return device
+        finally:
+            if not device:
+                self.links.cancel_remote(proof, pending)
+
+    def pairing_credential_alive(self, credential, user):
+        kind, reference = credential
+        if kind == "device":
+            return self.devices.active_id(reference, user)
+        return self.sessions.active_key(reference, user)
 
     def _lineup_grants(self, old, new):
         """Config listener: a lineup made or gone (a save, a restore) leaves every user's grants, since its id is used
@@ -1566,6 +1602,7 @@ class Handler(BaseHTTPRequestHandler):
         ("POST", RECORDING_LICENSE, "h_client_recordings_license", "viewer"),
         ("GET", r"/api/audit", "h_audit", "admin"),
         ("POST", r"/api/mail/test", "h_mail_test", "admin"),
+        ("GET", r"/api/discovery", "h_discovery", "viewer"),
         ("GET", r"/api/tunnel", "h_tunnel_get", "admin"),
         ("PUT", r"/api/tunnel", "h_tunnel_put", "admin"),
         ("POST", r"/api/tunnel/test", "h_tunnel_test", "admin"),
@@ -1751,6 +1788,14 @@ class Handler(BaseHTTPRequestHandler):
     @property
     def app(self):
         return self.server.app
+
+    def log_request(self, code="-", size="-"):
+        request = self.requestline.split()
+        if len(request) == 3 and request[1].split("?", 1)[0] in ("/link.html", "/login.html"):
+            request[1] = request[1].split("?", 1)[0]
+            self.log_message('"%s" %s %s', " ".join(request), str(code), str(size))
+            return
+        super().log_request(code, size)
 
     def log_message(self, fmt, *args):
         log.debug("%s %s", self.address_string(), fmt % args)
@@ -1938,13 +1983,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _pin_lifted(self, device):
         """True while the device's profile was opened with the PIN it has now."""
-        if not device["pin"]:
+        if device.get("viewer_only") or not device["pin"]:
             return False
         profile = self.app.users.profile(device["user"], device.get("profile"))
         return bool(profile) and device["pin"] == self.app.users.pin_mark(device["user"], profile["id"])
 
     def _device_role(self, account, profile, device):
         """What the device may do for this user on this profile."""
+        if device.get("viewer_only"):
+            return accessmod.role(account, profile, "viewer", False, None)
         return accessmod.role(account, profile, device["cap"], self._pin_lifted(device), device.get("top"))
 
     def _recording_media(self):
@@ -2136,13 +2183,17 @@ class Handler(BaseHTTPRequestHandler):
                     raise ApiError(404, "not found")
                 if method in ("GET", "HEAD") and not is_api and not path.startswith(MACHINE_PREFIXES) \
                         and re.fullmatch(HDHR_ROOT, path) is None:
-                    code = self.query.get("code", "")   # the TV's QR code opens link.html with it; no other query is kept
+                    code = self.query.get("code", "")   # keep only code or away from the TV's QR code
                     if path == "/link.html" and re.fullmatch("[A-Za-z0-9]{1,12}", code):
                         path += "?code=" + code
+                    elif path == "/link.html" and re.fullmatch("[0-9A-HJKMNP-TV-Z]{8}", self.query.get("away", "")):
+                        path += "?away=" + self.query["away"]
                     self.send_response(302)
                     self.send_header("Location", "/login.html?next=" + urllib.parse.quote(path, safe=""))
                     self.send_header("Content-Length", "0")
                     self.send_header("Cache-Control", "no-store")
+                    if path.startswith("/link.html"):
+                        self.send_header("Referrer-Policy", "no-referrer")
                     return self.end_headers()
                 raise ApiError(401, "sign in first")
             if method in ("POST", "PUT", "DELETE") and not self.device:   # no other site's page can send a token
@@ -2366,8 +2417,11 @@ class Handler(BaseHTTPRequestHandler):
                    "X-Content-Type-Options": "nosniff"}
         if ext == ".html":   # no other site may show a page of coax in a frame and have it clicked
             headers.update({"X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'"})
-        if own and relative == "invite.html":   # its address holds the invite's code
+        if own and relative in ("invite.html", "link.html", "login.html"):
+            # A code (or the login continuation carrying one) is not a referrer.
             headers["Referrer-Policy"] = "no-referrer"
+            if relative != "invite.html":
+                headers["Cache-Control"] = "no-store"
         if self.headers.get("If-None-Match") == etag:
             self.send_response(304)
             for key, value in headers.items():
@@ -2513,7 +2567,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_auth_logout(self):
         token = self._cookie(authmod.COOKIE)
         if token:   # also from home: a page signed in from outside can be open on the LAN later
-            self.app.sessions.end(token)
+            self.app.links.end_credential(("session", authmod.Sessions._key(token)),
+                                          lambda: self.app.sessions.end(token))
             self._audit("logout")
         self._send_bytes(200, b"{}", "application/json; charset=utf-8", {
             "Cache-Control": "no-store", "Set-Cookie": "%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax" % authmod.COOKIE})
@@ -2524,6 +2579,8 @@ class Handler(BaseHTTPRequestHandler):
         token = self._cookie(authmod.COOKIE) if self.user and not local else None
         if not token:
             return body
+        if self.account and self.query.get("pairing") == "1":
+            body["pairing"] = self._pairing_identity(self.account, self.profile)
         # Every page load asks this, so the browser keeps the cookie 30 days from the last visit, like the server.
         self._send_bytes(200, json.dumps(body).encode("utf-8"), "application/json; charset=utf-8",
                          {"Cache-Control": "no-store", "Set-Cookie": self._session_cookie(token)})
@@ -2638,6 +2695,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "this device cannot do this")
 
     def _full_account(self):
+        if self.device and self.device.get("viewer_only"):
+            return False
         return not self.device or bool(self.profile["owner"] and self.role == self.account["role"] and (
             self.is_admin or self.app.users.id_of(self.device["linked_by"]) == self.account["id"]
             or self._pin_lifted(self.device)))
@@ -2782,7 +2841,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_devices_revoke(self, device_id):
         device = self._own_device(device_id)
-        if self.app.devices.revoke(device_id):
+        if self.app.links.end_credential(("device", device_id), lambda: self.app.devices.revoke(device_id)):
             self._audit("device_revoked", name=device["name"], kind=device["kind"])
         return self._my_devices()
 
@@ -2814,7 +2873,8 @@ class Handler(BaseHTTPRequestHandler):
     def h_client_logout(self):
         if not self.device:
             raise bad_request("this request has no device token")
-        self.app.devices.revoke(self.device["id"])
+        self.app.links.end_credential(("device", self.device["id"]),
+                                      lambda: self.app.devices.revoke(self.device["id"]))
         self._audit("logout", name=self.device["name"], via_client=True)
         return {}
 
@@ -2881,6 +2941,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(401, "Sign in first.")
         tv = os.path.join(self.app.store.data_dir, "tv")
         return {"name": self.account["name"], "xtream_user": self.account["name"],
+                "pairing": self._pairing_identity(self.account, self.profile),
                 "web_player": not os.path.islink(tv) and os.path.isfile(os.path.join(tv, "index.html"))}
 
     def _need_device_or_home(self):
@@ -3019,7 +3080,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(403, "This account was just changed. Sign in again.")
         if current["blocked"]:   # the device stays: a block can be lifted
             raise ApiError(403, "This account is blocked.")
-        opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"]}
+        opened_by = {"user": uid, "cap": cap, "pin": pin, "profile": opened["id"],
+                     "viewer_only": bool(device and device.get("viewer_only"))}
         return dict(out, device_id=device_id, user=account["name"], role=self._device_role(account, opened, opened_by),
                     profile=opened["name"], profile_id=opened["id"])
 
@@ -3045,11 +3107,16 @@ class Handler(BaseHTTPRequestHandler):
     def _delete_profile(self, account, pid):
         self._find_profile(account, pid)
         uid = account["id"]
-        self._users_call(self.app.users.delete_profile, uid, pid)
-        for device in self.app.devices.list(uid):
-            if device["profile"] == pid:   # the main profile could give them more than they had
-                self.app.devices.revoke(device["id"])
-                self._audit("device_revoked", name=device["name"], kind=device["kind"])
+        def revoke():
+            self._users_call(self.app.users.delete_profile, uid, pid)
+            revoked = []
+            for device in self.app.devices.list(uid):
+                if device["profile"] == pid and self.app.devices.revoke(device["id"]):
+                    revoked.append(device)
+            return revoked
+
+        for device in self.app.links.end_profile(uid, pid, revoke):
+            self._audit("device_revoked", name=device["name"], kind=device["kind"])
         return {}
 
     def h_client_profile_add(self):
@@ -3084,21 +3151,35 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap, linked_by, pin, top, profile):
+        def prepare(user, name, kind, cap, linked_by, pin, top, profile):
             account = self.app.users.get(user)
             if not account or account["blocked"] or self._profile_gone(account, profile) \
                     or not authmod.role_at_least(self.app.users.role(user), "viewer"):
-                return "expired"
+                return None
             opened = self.app.users.profile(user, profile)
             if not opened or profile is not None and opened["id"] != profile:
-                return "expired"   # deleted since the check: never the main one in its place
-            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
-            self.user = account["name"]
-            self._audit("device_added", name=name, kind=kind)
-            made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"]}
-            return {"token": token, "device_id": device_id, "user": account["name"],
-                    "role": self._device_role(account, opened, made)}
-        answer = self.app.links.poll(self._body_object(limit=4096).get("device_code"), create)
+                return None   # deleted since the check: never the main one in its place
+            viewer_only = isinstance(device_code, str) and device_code.startswith("remote:")
+            made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"], "viewer_only": viewer_only}
+            role = self._device_role(account, opened, made)
+
+            def create():
+                device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"],
+                                                            viewer_only=viewer_only)
+                self.user = account["name"]
+                self._audit("device_added", name=name, kind=kind)
+                return {"token": token, "device_id": device_id, "user": account["name"], "role": role}
+            return create
+
+        def registration():
+            return self.app.discovery.registration(check_accounts=False)
+
+        def credential_lock(credential):
+            return self.app.devices.lock if credential[0] == "device" else self.app.sessions.lock
+
+        device_code = self._body_object(limit=4096).get("device_code")
+        answer = self.app.links.poll(device_code, prepare, registration, self.app.users.none_made,
+                                    self.app.pairing_credential_alive, self.app.discovery.redeem, credential_lock)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
@@ -3934,17 +4015,51 @@ class Handler(BaseHTTPRequestHandler):
         except (OSError, KeyError, ValueError) as exc:
             log.warning("cannot note the license of recording %s: %s", rec_id, type(exc).__name__)
 
+    @staticmethod
+    def _pairing_identity(account, profile=None):
+        """Non-secret preconditions for the identity displayed at confirmation."""
+        profile = profile or next(p for p in account["profiles"] if p["owner"])
+        return {"expected_user": account["name"], "expected_profile": profile["name"],
+                "expected_profile_id": profile["id"]}
+
+    def h_discovery(self):
+        service = self.app.discovery
+        active = service.active()
+        # Home trust alone grants no persistent lookup handle. Only browser sessions qualify.
+        account = self._cookie_account() if self.trusted else self.account
+        signed_role = account["role"] if account and not self.device else None
+        return {"signed_role": signed_role, "signed_user": account["name"] if signed_role else None, "enabled": self.app.store.get()["access"]["remote_discovery"],
+                "active": active, "pairing": self._pairing_identity(account) if signed_role else None,
+                "remember": lazy("app.discovery").SERVICE + "/#" + service.handle if active and signed_role == "admin" else ""}
+
     def h_client_link_approve(self):
-        """Link the device that shows user_code to the caller's account and open profile. At home without a sign-in that
-        is the default user, whatever the body names (a TV on a named user takes a sign-in as them), and a PIN on its
-        main profile has to be sent. "own": the welcome page's, for the account of the browser's session at home too."""
+        """Link the TV to the caller's account and open profile. Remote codes require a named account
+        (the browser's session even at home, or a signed-in device) and grant viewer only.
+        For ordinary codes, home trust uses the default user and requires its main profile PIN if set.
+        A browser sending own must use its signed-in account even at home."""
         body = self._body_object(limit=4096)
+        if self.device and self.device.get("viewer_only"):
+            raise ApiError(403, "Remote-paired TVs cannot approve another device. Use a signed-in phone or browser.")
+        raw = body.get("user_code")
+        code = re.sub(r"[\s-]", "", raw) if isinstance(raw, str) else ""
+        away = body.get("away") is True or len(code) == 8 or bool(re.fullmatch("[0-9]{6}", code))
         if body.get("own") is True and not self.device:
             account = self._cookie_account()   # read once: a sign-out between two reads would leave the default user
             if not account:   # never on to the default user in their place
                 raise ApiError(401, "Sign in first.")
             self._set_account(account)
             self.role, self.trusted = account["role"], False
+        if away:
+            if not code.isascii() or not re.fullmatch("[0-9A-HJKMNP-TV-Z]{8}", code.upper()):
+                raise bad_request("Enter the eight characters on your TV. Get a new code if the TV shows six digits.")
+            code = code.upper()
+            if self.trusted:
+                self._as_cookie_account()
+            if self.trusted or self.account.get("default"):
+                raise ApiError(403, "Sign in on your phone first.")
+            expected = self._pairing_identity(self.account, self.profile)
+            if any(key in body and body[key] != value for key, value in expected.items()):
+                raise ApiError(409, "Account or profile changed. Reopen Link a TV and confirm the code again.")
         pin, linked_by, profile = None, None, None
         if self.trusted:
             account = self._caller()
@@ -3955,33 +4070,75 @@ class Handler(BaseHTTPRequestHandler):
             if self.device:   # the TV ends as its approver does: with whoever linked that
                 cap, linked_by = self.device["cap"], self.device["linked_by"]
                 pin = self.device["pin"] if self._pin_lifted(self.device) else None
-        role = own if body.get("role") is None else body["role"]
+        default_role = "viewer" if away else own
+        role = default_role if body.get("role") is None else body["role"]
         if role not in authmod.ROLES:
             raise bad_request("A role is one of %s." % ", ".join(authmod.ROLES))
+        if away and role != "viewer":
+            raise ApiError(403, "Remote TV pairing grants Viewer access only.")
         if not authmod.role_at_least(own, role):
             raise ApiError(403, "This device can be at most a %s." % own)
         if self.trusted:
             main = next(p for p in account["profiles"] if p["owner"])
             if main["pin"]:
                 self._check_pin(account, body.get("pin"), main["id"])
-        fails, address = self.app.fails, self.client_address[0]
-        if not fails.reserve(address):
+        address = self.client_address[0]
+        if away:
+            reservation = self.app.remote_pair_fails.reserve(address, user)
+            if reservation is None:
+                raise ApiError(429, "Too many pairing attempts. Try again in 15 minutes.")
+        elif not self.app.fails.reserve(address):
             raise ApiError(429, "Too many failed sign-ins. Try again in 15 minutes.")
 
+        def refund():
+            if away:
+                self.app.remote_pair_fails.refund(reservation)
+            else:
+                self.app.fails.refund(address)
+
+        credential = None
+        if away:
+            credential = ("device", self.device["id"]) if self.device else (
+                "session", authmod.Sessions._key(self._cookie(authmod.COOKIE)))
+
         def still():
+            if away:
+                return self.app.pairing_credential_alive(credential, user)
             if self.device:
                 return any(d["id"] == self.device["id"] for d in self.app.devices.list())
             return self.trusted or self.app.users.id_of(self.app.sessions.user_for(self._cookie(authmod.COOKIE))) == user
         cap = authmod.lower_role(role, cap)
         if cap == role:
             pin = None   # else it is above the cap, and only while the PIN holds
-        device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
+        if away:
+            discovery = lazy("app.discovery")
+            try:
+                approved_url = self.app.discovery.active_url()
+                if not approved_url:
+                    refund()
+                    if not self.app.store.get()["access"]["remote_discovery"]:
+                        raise ApiError(503, "Remote discovery is off. Ask an admin to enable it in Settings > Access or connect manually.")
+                    raise ApiError(503, "Remote discovery is waiting for registration. Check the tunnel or the public HTTPS address in Settings > Access and try the same code again.")
+                device = self.app.approve_remote(code, approved_url, user, cap, linked_by, still, pin, pin and role, profile, credential)
+            except discovery.Unavailable as exc:
+                log.warning("Remote TV approval unavailable (%s).", exc)
+                refund()
+                if isinstance(exc, discovery.ClaimLimited):
+                    raise ApiError(429, "Too many remote pairing attempts. Wait a minute and try the same code again.") from None
+                if isinstance(exc, discovery.LostRegistration):
+                    raise ApiError(503, "Renewing remote discovery. Try the same code again in a few seconds.") from None
+                raise ApiError(503, "Remote discovery is unavailable. Get a new code on the TV or connect manually.") from None
+        else:
+            device = self.app.links.approve(body.get("user_code"), user, cap, linked_by, still, pin, pin and role, profile)
         if not device:
             self._audit("link_failed")
+            if away:
+                raise ApiError(403, "That code is incorrect, expired or already claimed. Get a new code on the TV.")
             raise ApiError(403, "That code is wrong or has expired.")
-        fails.refund(address)   # not clear(): linking a device of one's own must give no new password tries
+        refund()   # not clear(): linking a device of one's own must give no new password tries
         self._audit("link_approved", name=device[0], kind=device[1], role=role, account=account_name)
-        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role}
+        return {"device_name": device[0], "kind": device[1], "user": account_name, "role": role,
+                **({"away": True, "away_url": approved_url} if away else {})}
 
     def h_audit(self):
         try:
@@ -4950,6 +5107,7 @@ class Handler(BaseHTTPRequestHandler):
             for lineup in cfg["lineups"]:
                 rename_groups(lineup, label)
             cfg.pop("dvr_collections", None)   # coax's own record, by group name: no page reads it
+            cfg["access"].pop("remote_url", None)
             cfg.pop("mail", None)   # only an admin's
             logins = lazy("app.guide").Logins(self.app.store.get())   # the masked copy has none to look for
             for channel in cfg["channels"]:
@@ -5037,6 +5195,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise bad_request("Base URL is required: how Channels DVR reaches coax, e.g. http://192.168.1.50:7780")
             check_base_url(server["base_url"])
         access = body.get("access") if self.is_admin and isinstance(body.get("access"), dict) else {}
+        if (access.get("remote_discovery") and not self.app.store.get()["access"]["remote_discovery"]
+                and self.app.users.none_made()):
+            raise bad_request("Add an account before enabling remote discovery.")
         if access.get("require_signin_at_home") and self.app.users.empty() \
                 and not (self.app.store.get().get("access") or {}).get("require_signin_at_home"):
             raise bad_request("Add an account first: with none, nobody could sign in at home.")

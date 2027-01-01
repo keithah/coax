@@ -41,29 +41,31 @@ class LinkPageTests(unittest.TestCase):
     """The page a TV's code is typed on, opened by address and by the QR code."""
     VENDOR = os.path.join(PAGES, "..", "vendor")
 
-    def page(self, address, me, profiles=(), then=""):
+    def page(self, address, me, profiles=(), then="", edit=True, fail_discovery=False):
         with open(os.path.join(self.VENDOR, "qrcode.mjs"), encoding="utf-8") as f:
             library = re.sub(r"^export (default qrcode|const stringToBytes).*$", "", f.read(), flags=re.M).replace("export const", "const")
-        return run(library + """
+        return run(library + source("../pairing.js").replace("export ", "") + """
 const at = new URL(%s), asked = [];
 const location = { href: at.href, origin: at.origin, pathname: at.pathname, search: at.search, hostname: at.hostname, replace: (to) => asked.push(to) };
 const els = {};
 const el = (id) => (els[id] ||= { id, hidden: true, value: "", textContent: "", innerHTML: "", on: {}, focus() {},
   replaceChildren(...all) { this.options = all.map((o) => o.value); },
   addEventListener(name, fn) { this.on[name] = fn; }, setAttribute() {} });
+el("linkNote").textContent = %s;
 el("linkForm").elements = { code: el("linkCode"), role: el("linkRole"), pin: el("linkPin") };
 const document = { getElementById: el }, Option = class { constructor(label, value) { this.value = value; } };
+let confirmDialog = async () => true;
 const sentBodies = [];
-const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
+const fetch = async (url, sent) => { asked.push([url, !!sent.method]); if (%s && url === "/api/discovery") throw Error(); if (sent.body) sentBodies.push(JSON.parse(sent.body)); return { ok: true, status: 200, json: async () => (url.endsWith("/profiles") ? %s : %s) }; };
 %s
-setTimeout(() => {
+setTimeout(async () => {
   const shown = [els.linkCode.value, els.linkQr?.hidden ?? true, els.linkQrText?.textContent, /^<svg/.test(els.linkQrCode?.innerHTML)];
-  els.linkCode.value = "AB c-9";
-  els.linkCode.on.input?.();
+  if (%s) { els.linkCode.value = "AB c-9"; els.linkCode.on.input?.(); }
   const more = [];
   %s
   console.log(JSON.stringify({ asked, shown, then: els.linkQrText?.textContent, more }));
-}, 20);""" % (json.dumps(address), json.dumps(list(profiles)), json.dumps(me), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), then))
+}, 20);""" % (json.dumps(address), json.dumps(re.search(r'id="linkNote">([^<]+)', source("../link.html"))[1]),
+                json.dumps(fail_discovery), json.dumps(list(profiles)), json.dumps(dict(me, pairing={"expected_user": "Sam", "expected_profile": "Kids", "expected_profile_id": "p_1"})), re.sub(r"^import .*$", "", source("../link.js"), flags=re.M), json.dumps(edit), then))
 
     def test_at_home_without_a_sign_in_the_visitor_picks_only_the_role(self):
         look = "more.push([els.linkRole.value, els.linkRole.options, els.linkBtn.disabled]);"
@@ -82,11 +84,154 @@ setTimeout(() => {
         got = self.page("https://coax.example.com/link.html", {"user": "Sam", "role": "recorder", "local": False}, (), look)
         self.assertEqual(got["more"], [["recorder", ["viewer", "recorder"], False]])   # signed in: as before
 
+    def test_remote_codes_default_to_viewer_and_keep_the_away_qr(self):
+        me = {"user": "Sam", "role": "admin", "local": False}
+        got = self.page("https://coax.example.org/link.html?away=0A23B45C", me, (), "more.push(els.linkRole.value);", edit=False)
+        self.assertEqual(got["shown"][:2], ["0A23B45C", True])
+        self.assertEqual(got["more"], ["viewer"])
+        got = self.page("https://coax.example.org/link.html", me, (),
+                        "els.linkCode.value = '0A23 B45C'; els.linkCode.on.input(); more.push(els.linkRole.value);", edit=False)
+        self.assertEqual(got["more"], ["viewer"])
+        self.assertEqual(got["then"], "https://coax.example.org/link.html?away=0A23B45C")
+        got = self.page("https://coax.example.org/link.html?code=0A23B45C", me, (), "more.push(els.linkRole.value);", edit=False)
+        self.assertEqual(got["more"], ["viewer"])
+
+    def test_pending_approval_keeps_edits_and_refuses_a_second_submission(self):
+        # Edits during confirmation cancel the POST. Edits after the POST survive its response.
+        for wait, requests in (("", 0), ("await Promise.resolve();", 1)):
+            got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+                const send = () => els.linkForm.on.submit({ preventDefault() {} });
+                const pending = send();
+                %s
+                els.linkCode.value = "9P2D7K4M";
+                els.linkCode.on.input();
+                els.linkRole.on.change();
+                more.push(els.linkBtn.disabled);
+                await send();
+                await pending;
+                more.push(sentBodies.length, els.linkCode.value, els.linkBtn.disabled);
+            """ % wait, edit=False)
+            self.assertEqual(got["more"], [True, requests, "9P2D7K4M", False])
+
+    def test_remote_confirmation_cancellation_sends_nothing(self):
+        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+            confirmDialog = async ({title, message, focusCancel}) => { more.push(title, message, focusCancel); return false; };
+            await els.linkForm.on.submit({preventDefault() {}});
+            more.push(sentBodies.length, els.linkBtn.disabled);
+        """, edit=False)
+        self.assertIn("7K4M9P2D", got["more"][0])
+        self.assertIn("Sam, profile Kids", got["more"][1])
+        self.assertEqual(got["more"][2:], [True, 0, False])
+
+    def test_active_discovery_without_a_handle_never_shows_a_tunnel_error(self):
+        got = self.page("https://coax.example.org/link.html",
+                        {"user": "Sam", "role": "viewer", "enabled": True, "active": True}, (),
+                        'more.push(el("awayStatus").textContent, el("rememberServer").hidden);')
+        self.assertEqual(got["more"], ["", True])
+
+    def test_home_admin_without_session_gets_remember_instructions(self):
+        got = self.page("http://coax.local/link.html",
+                        {"user": "local", "local": True, "enabled": True, "active": True, "signed_role": None},
+                        [{"owner": True, "role": "admin"}],
+                        'more.push(el("awayStatus").textContent, el("rememberServer").hidden);')
+        self.assertIn("sign in as an admin", got["more"][0])
+        self.assertTrue(got["more"][1])
+
+    def test_editing_away_codes_never_restores_admin(self):
+        got = self.page("https://coax.example.org/link.html?away=7K4M9P2D", {"user": "Sam", "role": "admin"}, (), """
+            for (const value of ["9P2D7K4M", "9P2D7", "ABC123", "9P2D7K4M"]) {
+              if (els.linkCode.value.length === 8) els.linkRole.value = "manager";
+              els.linkCode.value = value;
+              els.linkCode.on.input();
+              more.push(els.linkRole.value);
+            }
+            els.linkRole.value = "admin";
+            await els.linkForm.on.submit({preventDefault() {}});
+            more.push(els.linkRole.value);
+        """, edit=False)
+        self.assertEqual(got["more"], ["viewer"] * 5)
+
+    def test_home_pasted_codes_use_only_the_intended_account(self):
+        main = [{"role": "admin", "owner": True, "pin": True}]
+        for query in ("away=7K4M9P2D", "code=ABC123"):
+            for signed in (None, "manager"):
+                got = self.page("https://coax.example.org/link.html?" + query,
+                                {"user": "local", "local": True, "signed_role": signed}, main, """
+                    if (els.linkCode.value !== "7K4M9P2D") {
+                      els.linkCode.value = "7K4M9P2D"; els.linkCode.on.input();
+                    }
+                    more.push(els.linkBtn.disabled, els.linkPinField.hidden, els.linkRole.options);
+                    await els.linkForm.on.submit({preventDefault() {}});
+                    more.push(sentBodies[0]);
+                    els.linkCode.value = "ABC123"; els.linkCode.on.input();
+                    more.push(els.linkRole.value, els.linkPinField.hidden);
+                    els.linkRole.value = "viewer"; els.linkPin.value = "246824";
+                    await els.linkForm.on.submit({preventDefault() {}});
+                    more.push(sentBodies.at(-1));
+                """, edit=False)
+                self.assertEqual(got["more"][:2], [not signed, True])
+                if signed:
+                    self.assertEqual(got["more"][2], ["viewer"])
+                self.assertEqual(got["more"][3:], [
+                    {"user_code": "7K4M9P2D", "role": "viewer", "away": True, "own": True,
+                     "expected_user": "Sam", "expected_profile": "Kids", "expected_profile_id": "p_1"} if signed else None,
+                    "", False, {"user_code": "ABC123", "role": "viewer", "pin": "246824"}])
+
+    def test_manual_entry_note_returns_after_clearing_away_code(self):
+        got = self.page("http://coax.local/link.html", {"user": "Sam", "role": "viewer"}, edit=False,
+                        then="""more.push(els.linkNote.hidden, els.linkNote.textContent);
+                        els.linkCode.value = "0A23B45C"; els.linkCode.on.input();
+                        els.linkCode.value = ""; els.linkCode.on.input();
+                        more.push(els.linkNote.hidden, els.linkNote.textContent);""")
+        self.assertEqual(got["more"], [False, "Enter the code your TV shows. It works for 10 minutes."] * 2)
+
+    def test_a_home_guest_needs_to_sign_in_for_eight_characters(self):
+        got = self.page("http://coax.local/link.html", {"user": "local", "local": True, "enabled": True},
+                        [{"role": "admin", "pin": True, "owner": True}],
+                        """more.push(els.awayStatus.textContent, document.getElementById("rememberServer").hidden);
+                        for (const value of ["0A23B45C", "ABC123"]) {
+                          els.linkCode.value = value; els.linkCode.on.input();
+                          els.linkRole.value = "viewer"; els.linkRole.on.change();
+                          more.push([els.linkBtn.disabled, els.linkPinField.hidden, els.linkNote.textContent]);
+                        }""")
+        self.assertIn("the public HTTPS address in Settings > Access", got["more"][0])
+        self.assertTrue(got["more"][1])
+        self.assertEqual(got["more"][2:], [[True, True, got["more"][0]],
+                                      [False, False, "Enter the code your TV shows. It works for 10 minutes."]])
+
+    def test_guest_guidance_depends_on_discovery(self):
+        for active, message in ((False, "Remote discovery is off"), (True, "Open the remote address")):
+            got = self.page("http://coax.local/link.html?away=0A23B45C",
+                            {"user": "local", "local": True, "enabled": active, "active": active},
+                            [{"role": "admin", "owner": True}],
+                            "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False)
+            self.assertTrue(got["more"][0])
+            self.assertIn(message, got["more"][1])
+
+    def test_discovery_failure_does_not_ask_the_account_to_sign_in(self):
+        got = self.page("http://coax.local/link.html?away=0A23B45C", {"user": "local", "local": True},
+                        [{"role": "admin", "owner": True}],
+                        "more.push(els.linkBtn.disabled, els.linkNote.textContent);", edit=False, fail_discovery=True)
+        self.assertEqual(got["asked"].count(["/api/discovery", False]), 2)
+        self.assertTrue(got["more"][0])
+        self.assertIn("Reload to retry", got["more"][1])
+
+    def test_discovery_changes_account_only_for_eight_characters(self):
+        got = self.page("http://coax.local/link.html",
+                        {"user": "local", "local": True, "signed_role": "manager", "enabled": True, "remember": "https://pair.example/#id"},
+                        [{"role": "admin", "pin": True, "owner": True}],
+                        """more.push(els.rememberServer.href);
+                        for (const value of ["0A23 B45C", "ABC123"]) {
+                          els.linkCode.value = value; els.linkCode.on.input();
+                          more.push([els.linkRole.value, els.linkPinField.hidden]);
+                        }""")
+        self.assertEqual(got["more"], ["https://pair.example/#id", ["viewer", True], ["", False]])
+
     def test_the_code_in_the_address_is_filled_in_and_never_sent_by_itself(self):
         got = self.page("http://192.168.1.50:7780/link.html?code=k7m2xq", {"user": "Sam", "role": "viewer"})
         self.assertEqual(got["shown"], ["k7m2xq", False, "http://192.168.1.50:7780/link.html?code=k7m2xq", True])
         self.assertEqual(got["then"], "http://192.168.1.50:7780/link.html?code=abc9")
-        self.assertEqual(got["asked"], [["/api/auth/me", False]])
+        self.assertEqual(got["asked"], [["/api/auth/me?pairing=1", False]])
 
     def test_the_code_survives_the_sign_in(self):
         got = self.page("https://coax.example.com/link.html?code=k7m2xq", {})
@@ -1819,26 +1964,46 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         """And taken from every answer: a page left open from before a change must not undo it, at its second save either."""
         js = source("settings.js")
         fn = re.search(r"^function accessOf\(.*?^}\n", js, re.S | re.M).group(0)
+        switch = re.search(r'<input type="checkbox" data-discovery [^>]*>', js).group(0)
+        listener = re.search(r'^  form\.addEventListener\("input",.*?^  \}\);', js[js.index("function wire()"):], re.S | re.M).group(0)
         before = re.search(r"^  const access = \{\}.*?(?=^  try \{)", js, re.S | re.M).group(0)
         after = re.search(r"^    Object\.assign\(d, accessOf\(cfg\)\);.*?(?=^    // The key fields empty again)", js, re.S | re.M).group(0)
         self.assertRegex(js, r"(?m)^      access,$")
         got = run(fn + """const root = {}, boxes = {}, $ = (sel) => (boxes[sel] ||= {}), $$ = () => [], out = [];
 const saved = (signin) => ({ access: { require_signin_at_home: signin, collect_captions: !signin } });
 for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home: true }, saved(true)],
-     [saved(true), { signin_home: false }, saved(false)]]) {
+     [saved(true), { signin_home: false }, saved(false)],
+     [{}, null, { access: { remote_discovery: true } }],
+     [{ access: { remote_discovery: true } }, null, {}],
+     [{}, { remote_url: " https://tv.example.org " }, { access: { remote_url: "https://tv.example.org" } }],
+     [{access: {remote_url: "https://tv.example.org"}}, {remote_url: ""}, {}]]) {
   let cfg = shown;
   const d = Object.assign(accessOf(cfg), click);
+  if (click === null) {
+    const draft = d, markDirty = () => {};
+    const html = `%s`;
+    const form = { addEventListener(name, fn) { this[name] = fn; } };
+    %s
+    const target = { dataset: {}, closest: () => null, checked: !html.includes(" checked"),
+                     matches: selector => selector === "[data-discovery]" };
+    form.input({target});
+  }
   for (let i = 0; i < 2; i++) {
     %s
     out.push(access);
     cfg = answer;
     %s
   }
-  out.push(Object.values(boxes).map((b) => b.checked));
+  out.push(Object.values(boxes).filter(b => "checked" in b).map((b) => b.checked), boxes["#sRemote"].value);
 }
-console.log(JSON.stringify(out));""" % (before, after))
+console.log(JSON.stringify(out));""" % (switch, listener, before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
-        self.assertEqual(got, [{}, {}, [True, False], on, {}, [True, False], off, {}, [False, True]])
+        self.assertEqual(got, [{}, {}, [True, False, False], "", on, {}, [True, False, False], "",
+                               off, {}, [False, False, True], "",
+                               {"remote_discovery": True}, {}, [False, True, False], "",
+                               {"remote_discovery": False}, {}, [False, False, False], "",
+                               {"remote_url": "https://tv.example.org"}, {}, [False, False, False], "https://tv.example.org",
+                               {"remote_url": ""}, {}, [False, False, False], ""])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")

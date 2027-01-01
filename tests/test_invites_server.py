@@ -271,7 +271,7 @@ class AcceptTests(InviteCase):
                 status, _, response = self.request("GET", path)
                 self.assertEqual(status, 200, path)
             self.assertEqual(self.request("GET", "/invite.html")[2].getheader("Referrer-Policy"), "no-referrer")
-            self.assertIsNone(self.request("GET", "/login.html")[2].getheader("Referrer-Policy"))
+            self.assertEqual(self.request("GET", "/login.html")[2].getheader("Referrer-Policy"), "no-referrer")
 
     def test_a_failed_account_write_keeps_the_invite(self):
         code = self.code()

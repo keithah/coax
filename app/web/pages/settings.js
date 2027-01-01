@@ -1160,6 +1160,16 @@ function render() {
     <section class="card" data-tab="access" data-need="admin"><div class="card-head"><h2>Ad detection</h2></div>
       <div class="card-body stack" style="gap:4px"><label class="switch"><input type="checkbox" data-captions ${d.captions ? "checked" : ""}><span class="track"></span><span>Collect captions</span></label>
         <p class="faint small">Off by default. On, coax's own apps send the closed captions of every channel they play, shown or not. They are for teaching coax to find ads, and mute nothing by themselves. coax keeps the channel, the time and the words for 14 days in <code>captions</code> in its data folder, at most 10 MB a day, not who watched. Nothing leaves your server.</p></div></section>
+    <section class="card" data-tab="access" data-need="admin"><div class="card-head"><h2>Remote discovery</h2></div>
+      <div class="card-body stack" style="gap:6px">
+        <label class="switch"><input type="checkbox" data-discovery ${d.discovery ? "checked" : ""}><span class="track"></span><span>Enable Away from home pairing</span></label>
+        <p class="faint small">Off by default. When on, coax sends its server ID and remote HTTPS address to the pairing service. There is no public list. Manual connections work either way.</p>
+        <div class="field"><label for="sRemote">Public HTTPS address</label>
+          <input class="input mono" id="sRemote" data-k="remote_url" value="${esc(d.remote_url)}" placeholder="https://tv.example.org" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <span class="hint">Leave blank to use your connected tunnel. For a reverse proxy, enter the address without a path.</span></div>
+        <p class="faint small">After saving, open Link a TV on your phone to check availability.</p>
+        <a href="/link.html" target="_blank" rel="noopener">Link a TV or remember this server on your phone</a>
+      </div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Devices</h2><p class="faint small">TVs, phones and computers signed in to one of coax's own apps. A device stays signed in until you revoke it, its account's password or role changes, or it is not used for 180 days. To link a TV, type the code it shows on the Link a TV page, or scan that page to do it on your phone.</p></div><a class="btn btn-sm" href="/link.html" target="_blank" rel="noopener">${icon("link")}Link a TV</a></div>
       <div class="card-body stack" id="dvList" style="gap:8px"><span class="skel" style="height:40px"></span></div></section>
     <section class="card" data-tab="access"><div class="card-head"><div><h2>Tunnel</h2><p class="faint small">Reach coax from anywhere through Cloudflare, without opening a port on your router. Everyone who comes in through the tunnel signs in with an account from the Users page.</p></div></div>
@@ -1843,6 +1853,8 @@ function wire() {
       drawOutputControls();
     } else if (t.matches("[data-signinhome]")) {
       draft.signin_home = t.checked;
+    } else if (t.matches("[data-discovery]")) {
+      draft.discovery = t.checked;
     } else if (t.matches("[data-captions]")) {
       draft.captions = t.checked;
     } else if (t.matches("[data-tcd]")) {
@@ -1979,7 +1991,7 @@ function sourceOut(s, i) {
 }
 // The switches of Settings > Access, as the draft holds it.
 function accessOf(cfg) {
-  return { signin_home: cfg.access?.require_signin_at_home === true, captions: cfg.access?.collect_captions === true };
+  return { remote_url: cfg.access?.remote_url || "", discovery: cfg.access?.remote_discovery === true, signin_home: cfg.access?.require_signin_at_home === true, captions: cfg.access?.collect_captions === true };
 }
 // Settings > Transcode > Quality limits, one per place.
 function qualityOf(cfg) {
@@ -2028,8 +2040,10 @@ async function save() {
   }
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
+  if (d.remote_url != null && d.remote_url.trim() !== was.remote_url) access.remote_url = d.remote_url.trim();
+  if (d.discovery !== was.discovery) access.remote_discovery = d.discovery;
   if (d.captions !== was.captions) access.collect_captions = d.captions;
-  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root)];
+  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root), ...$$("[data-discovery], #sRemote", root)];
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
@@ -2082,6 +2096,10 @@ async function save() {
     Object.assign(d, accessOf(cfg));   // they may have been changed on another page meanwhile
     const home = $("[data-signinhome]", root);
     if (home) home.checked = d.signin_home;
+    const discovery = $("[data-discovery]", root);
+    if (discovery) discovery.checked = d.discovery;
+    const address = $("#sRemote", root);
+    if (address) address.value = d.remote_url;
     const captions = $("[data-captions]", root);
     if (captions) captions.checked = d.captions;
     // The key fields empty again: a saved key is never shown back.

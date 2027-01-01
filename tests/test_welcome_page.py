@@ -8,6 +8,7 @@ from tests.test_lineupview_page import NODE, plain, read
 
 # The page's elements are those welcome.html names, each hidden or not as the markup has it.
 FAKE = r"""
+let confirmDialog = async () => true;
 const els = {}, sent = [], copied = [];
 const el = (id) => (els[id] ||= { id, hidden: HIDDEN.includes(id), value: "", textContent: "", href: "",
   disabled: false, listeners: {}, addEventListener(t, fn) { this.listeners[t] = fn; }, focus() {}, select() {} });
@@ -26,7 +27,8 @@ const submit = async () => { await el("tvCode").listeners.submit({ preventDefaul
 const shown = () => ["welcome", "watchHere", "apple", "android", "kodi", "iptv", "tvCode"].filter((id) => !el(id).hidden);
 """
 
-WELCOME = {"name": "Mia", "web_player": False, "xtream_user": "Mia"}
+PAIRING = {"expected_user": "Mia", "expected_profile": "Family", "expected_profile_id": "p_1"}
+WELCOME = {"pairing": PAIRING, "name": "Mia", "web_player": False, "xtream_user": "Mia"}
 NONE = {"APPLE_APP_URL": "", "ANDROID_APP_URL": "", "KODI_ADDON_URL": ""}
 # Ids that start hidden in welcome.html; test_the_markup_hides_what_the_fake_says keeps the two alike.
 HIDDEN = ["welcome", "welcomeError", "watchHere", "apple", "android", "kodi", "codeError", "codeDone", "appOut"]
@@ -39,7 +41,7 @@ class WelcomePageTests(unittest.TestCase):
                    "/client/v1/me/app-password": [200, {"password": "s3cr3t-app-pass"}]}
         consts = "".join("const %s = %s;\n" % (k, json.dumps(v)) for k, v in links.items())
         script = "const ANSWERS = %s, HIDDEN = %s;\n%s%s\n%s\n(async () => { await settle(); %s })();" % (
-            json.dumps(answers), json.dumps(HIDDEN), consts, FAKE, plain(read("welcome.js")), body)
+            json.dumps(answers), json.dumps(HIDDEN), consts, FAKE, plain(read("pairing.js")) + plain(read("welcome.js")), body)
         out = subprocess.run([NODE, "-"], input=script, capture_output=True, text=True, timeout=30)
         if out.returncode:
             raise AssertionError(out.stderr)
@@ -67,6 +69,21 @@ console.log(JSON.stringify([sent.at(-1), el("codeDone").textContent, el("code").
         self.assertEqual(got, [["/client/v1/link/approve", "POST", {"user_code": "ab cd23", "own": True}],
                                "Den TV is linked to Mia. It starts in a few seconds.", ""])
 
+    def test_cancelling_the_away_warning_never_submits(self):
+        got = self.run_js("""let warning;
+confirmDialog = async ({ message, focusCancel }) => { warning = focusCancel && message; return false; };
+el("code").value = "0A23B45C"; await submit();
+console.log(JSON.stringify([warning, sent.length, el("codeBtn").disabled]));""")
+        self.assertIn("Never approve", got[0])
+        self.assertEqual(got[1:], [1, False])
+
+    def test_away_code_asks_for_viewer_and_shows_the_approved_address(self):
+        got = self.run_js("""el("code").value = "0A23 B45C"; await submit();
+console.log(JSON.stringify([sent.at(-1)[2], el("codeDone").textContent]));""",
+                          approve=(200, {"away": True, "device_name": "Remote TV abc123", "away_url": "https://tv.example.org"}))
+        self.assertEqual(got, [{"user_code": "0A23 B45C", "own": True, "role": "viewer", **PAIRING},
+                               "Approved Remote TV abc123. Choose Connect only if the TV shows https://tv.example.org."])
+
     def test_a_wrong_code_says_why(self):
         got = self.run_js("""await submit(); console.log(JSON.stringify([el("codeError").textContent,
 el("codeError").hidden, el("codeBtn").disabled]));""", approve=(403, {"error": "That code is wrong or has expired."}))
@@ -87,6 +104,7 @@ sent.filter((s) => s[0].endsWith("app-password"))]));""")
 
     def test_the_markup_hides_what_the_fake_says(self):
         page = read("welcome.html")
+        self.assertIn('id="modalRoot"', page)
         tags = re.findall(r"<[^>]*\sid=\"([^\"]+)\"([^>]*)>", page)
         self.assertEqual(sorted(i for i, rest in tags if re.search(r"\shidden\b", rest)), sorted(HIDDEN))
         order = [page.index('id="%s"' % i) for i in ("watchHere", "apple", "android", "kodi", "iptv", "tvCode")]
