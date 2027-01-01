@@ -13,11 +13,12 @@ function execute(statements) {
 import json, sqlite3, sys
 db = sqlite3.connect(sys.argv[1])
 db.row_factory = sqlite3.Row
+db.create_function("unixepoch", 0, lambda: int(sys.argv[2]))
 with db:
     for statement in json.load(sys.stdin):
         row = db.execute(statement["sql"], statement["args"]).fetchone()
 print(json.dumps(dict(row) if row else None))
-`, process.env.TEST_DB], {input: JSON.stringify(statements)}));
+`, process.env.TEST_DB, String(Math.floor(Date.now() / 1000))], {input: JSON.stringify(statements)}));
 }
 
 const DB = {
@@ -69,6 +70,25 @@ test("reject invalid requests before rate accounting and separate poll limits", 
   assert.deepEqual(polls, ["/poll:192.0.2.10"]);
 });
 
+test("start retries code collisions and refuses exhausted attempts or repeated proofs", async t => {
+  const random = crypto.getRandomValues.bind(crypto);
+  const codes = [123, 123, 456, ...Array(5).fill(123), ...Array(5).fill(789)];
+  t.mock.method(crypto, "getRandomValues", bytes => {
+    if (!(bytes instanceof Uint32Array)) return random(bytes);
+    assert.ok(codes.length);
+    return bytes.fill(codes.shift());
+  });
+  const start = proof => post("/start", {proof: proof.repeat(64)}, {DB, LIMIT: allow});
+  assert.equal((await (await start("1")).json()).code, "000123");
+  assert.equal((await (await start("2")).json()).code, "000456");
+  for (const proof of ["3", "2"]) {
+    const response = await start(proof);
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), {});
+  }
+  assert.equal(codes.length, 0);
+});
+
 test("one claim and one ready per code, live lease and ticket required for disclosure", async t => {
   let now = Date.now();
   const clock = Date.now;
@@ -105,6 +125,7 @@ test("one claim and one ready per code, live lease and ticket required for discl
   assert.deepEqual(await api("/poll", {ticket}), {id, url});
   const next = await api("/start", {proof: other});
   now += 300000;
+  await worker.scheduled(null, {DB});
   await api("/resolve", {handle}, 404);
   await api("/claim", {key, code: next.code}, 410);
   assert.deepEqual(await api("/poll", {ticket}), {});

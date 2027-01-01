@@ -45,7 +45,11 @@ account access. The Worker is trusted to route pairing requests.
 
 The TV generates 32 random bytes as lowercase hex and sends the SHA-256 hex
 digest of that string to /start. The public six-digit code and private polling
-ticket expire after ten minutes. The phone can open the server's approval page via a saved handle or a manually
+ticket expire after ten minutes. If /start returns HTTP 409, the proof is
+already in use or all five attempts to allocate a code failed. Generate a new
+secret and retry with its digest.
+
+The phone can open the server's approval page via a saved handle or a manually
 entered HTTPS address. A signed-in app or web browser can submit the code directly.
 While showing the code, the TV advertises `coax-123456` (using the actual digits)
 as a `_coax-pair._tcp` service via Bonjour or Android NSD. Phones read only the
@@ -71,4 +75,6 @@ approval. Renewal can resume pairing before expiry. Changing or removing the
 address cancels outstanding approvals. An expired ticket returns HTTP 410
 from /poll. Start again on the TV. Disabling discovery requests removal.
 coax retries failed removal until the lease expires. A scheduled task deletes expired records every five
-minutes. D1 retention and any infrastructure backups are separate from active lookup.
+minutes. It keeps an expired registration while a claimed ticket is live so
+renewal can check the address. The address stays unavailable during the lapse.
+D1 retention and any infrastructure backups are separate from active lookup.

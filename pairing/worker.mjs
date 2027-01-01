@@ -81,8 +81,11 @@ async function api(path, b, db) {
 
 export default {
   async scheduled(_, env) {
-    await env.DB.batch(["pairs", "servers"].map(table =>
-      env.DB.prepare("DELETE FROM " + table + " WHERE expires<=unixepoch()")));
+    // Keep the old address for renewal checks while a claimed ticket is live.
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM pairs WHERE expires<=unixepoch()"),
+      env.DB.prepare("DELETE FROM servers WHERE expires<=unixepoch() AND NOT EXISTS (SELECT 1 FROM pairs WHERE pairs.handle=servers.handle)")
+    ]);
   },
   async fetch(req, env) {
     const u = new URL(req.url);
