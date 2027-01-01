@@ -1967,14 +1967,15 @@ for (const [shown, click, answer] of [[{}, {}, saved(true)], [{}, { signin_home:
     cfg = answer;
     %s
   }
-  out.push(Object.values(boxes).filter(b => "checked" in b).map((b) => b.checked));
+  out.push(Object.values(boxes).filter(b => "checked" in b).map((b) => b.checked), boxes["#sRemote"].value);
 }
 console.log(JSON.stringify(out));""" % (before, after))
         on, off = {"require_signin_at_home": True}, {"require_signin_at_home": False}
-        self.assertEqual(got, [{}, {}, [True, False, False], on, {}, [True, False, False], off, {}, [False, False, True],
-                               {"remote_discovery": True}, {}, [False, True, False],
-                               {"remote_url": "https://tv.example.org"}, {}, [False, False, False],
-                               {"remote_url": ""}, {}, [False, False, False]])
+        self.assertEqual(got, [{}, {}, [True, False, False], "", on, {}, [True, False, False], "",
+                               off, {}, [False, False, True], "",
+                               {"remote_discovery": True}, {}, [False, True, False], "",
+                               {"remote_url": "https://tv.example.org"}, {}, [False, False, False], "https://tv.example.org",
+                               {"remote_url": ""}, {}, [False, False, False], ""])
 
     def test_a_blank_xmltv_source_warns_on_the_guide_tab(self):
         js = source("settings.js")
