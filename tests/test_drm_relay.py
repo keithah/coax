@@ -910,6 +910,15 @@ class WarpTests(RelayCase):
             self.open()
         self.assertEqual(started, [True])
 
+    def test_warp_remembers_an_early_start_only_in_the_master(self):
+        self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        status, master = self.get(self.open())
+        self.assertEqual(status, 200)
+        self.assertNotIn(START, master)
+        self.assertEqual(self.get(master.decode().splitlines()[4])[0], 200)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual(row["streams"][0]["drm"]["rewind_seconds"], 6)
+
     def test_warp_measures_video_without_an_extra_request_or_a_short_audio_override(self):
         self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTINF:6.0,", b"#EXTINF:900,")
         status, master = self.get(self.open())

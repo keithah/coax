@@ -654,8 +654,12 @@ def _depth_changed(state, provider, entry, system, channel, seconds):
     if previous is not None and time.time() - sample["at"] >= 86400:
         return True
     selected = rewind_seconds(state, provider, entry, system)
-    # Ignore segment-length jitter, but never ignore a change in availability.
-    return any(n is None or bool(n) != bool(seconds) or abs(n - seconds) >= 10 for n in (previous, selected))
+    # Record availability changes and large jumps immediately. Ignore one segment of jitter and
+    # coalesce gradual changes (such as a growing event) to at most one write per minute.
+    if any(n is None or bool(n) != bool(seconds) for n in (previous, selected)):
+        return True
+    delta = max(abs(n - seconds) for n in (previous, selected))
+    return delta >= 300 or (delta > 15 and time.time() - sample["at"] >= 60)
 
 
 def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None):
@@ -666,10 +670,11 @@ def mark_rewind(provider, entry, seconds=None, system="fairplay", snapshot=None)
     source = system + " " + mark
     prefix = _channel_prefix(source)
     channel = prefix + entry["xmltv_id"]
-    # DASH updates already loaded this state for authorization. Only re-read under lock for a possible change.
+    # Playlist and DASH polls already loaded this state for authorization. Re-read only for a possible change.
     with state_lock(pid):
-        if isinstance(snapshot, _Snapshot) and system != "fairplay" and seconds is not None and snapshot.current(pid):
-            if not _depth_changed(snapshot, provider, entry, system, channel, seconds):
+        if isinstance(snapshot, _Snapshot) and snapshot.current(pid):
+            needs_mark = system == "fairplay" and seconds != 0 and mark not in snapshot["rewind"]
+            if not needs_mark and (seconds is None or not _depth_changed(snapshot, provider, entry, system, channel, seconds)):
                 return
         state = load_state(pid)
         depths = state["rewind_seconds"]

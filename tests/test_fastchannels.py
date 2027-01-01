@@ -1189,6 +1189,26 @@ class ResolveTests(unittest.TestCase):
         with patch.object(fastchannels, "load_state", side_effect=AssertionError("read twice")):
             fastchannels.mark_rewind(self.provider, entry, 3601, "widevine", snapshot=state)
 
+    def test_short_playlist_polls_share_the_authorization_read_and_coalesce_writes(self):
+        entry = {"xmltv_id": "src.x"}
+        for system in ("fairplay", "widevine"):
+            with self.subTest(system=system), patch.object(fastchannels, "time", wraps=time) as clock:
+                now = time.time()
+                clock.time.return_value = now
+                fastchannels.mark_rewind(self.provider, entry, 3600, system)
+                snapshot = fastchannels.load_state("p9")
+                with patch.object(fastchannels, "load_state", wraps=fastchannels.load_state) as load, \
+                        patch.object(fastchannels, "save_state", wraps=fastchannels.save_state) as save:
+                    for age, change in ((5, 10), (10, 0), (15, 10), (20, 20), (30, 30), (50, 50), (61, 10)):
+                        clock.time.return_value = now + age
+                        fastchannels.mark_rewind(self.provider, entry, 3600 + change, system, snapshot=snapshot)
+                    load.assert_not_called()
+                    save.assert_not_called()
+                    fastchannels.mark_rewind(self.provider, entry, 3660, system, snapshot=snapshot)
+                    self.assertEqual((load.call_count, save.call_count), (1, 1))
+                    fastchannels.mark_rewind(self.provider, entry, 0, system, snapshot=snapshot)
+                    self.assertEqual(save.call_count, 2)
+
     def test_play_between_preview_read_and_capture_wins(self):
         now = time.time()
         entry = {"xmltv_id": "src.x", "captured_at": now+200}

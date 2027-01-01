@@ -105,7 +105,7 @@ RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/ma
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
-DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.track\.m3u8)"   # the same t=
+DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.(?:track|early)\.m3u8)"   # the same t=
 DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
 # Audited as their own events, not as changes.
 AUTH_EVENTS = ("/api/auth/login", "/api/auth/logout", "/client/v1/login", "/client/v1/logout",
@@ -3561,17 +3561,23 @@ class Handler(BaseHTTPRequestHandler):
                 # live: a redirect to the source held a player to nothing either, and an app keeps its own limit
                 limit = None if live else self.app.limit_of(*self._viewer())
                 playlist = body.decode("utf-8", "replace")
-                text, master = drmrelay.warp_playlist(
-                    playlist, at,
-                    lambda address, ending: address if live and not (ending or "").endswith("m3u8") else
-                    self.app.renditions.name("drm/" + uid, address, origin, ending) + query, limit)
+                early = not live and (name.endswith(".early.m3u8") or rewind.hls_starts_in_past(playlist))
+
+                def hls_name(address, ending):
+                    if live and not (ending or "").endswith("m3u8"):
+                        return address
+                    # A master can be the only playlist with EXT-X-START. Carry that hint on video variants.
+                    if early and ending == "m3u8":
+                        ending = "early.m3u8"
+                    return self.app.renditions.name("drm/" + uid, address, origin, ending) + query
+
+                text, master = drmrelay.warp_playlist(playlist, at, hls_name, limit)
                 if limit and not master and url == origin[1]:
                     raise drmrelay.RelayError("playlist: it names no versions to hold to the quality limit")
                 # Measure the selected video playlist before stripping its start tag. Audio, subtitles
                 # and I-frame playlists can have shorter windows and must not overwrite this measurement.
                 if not live and not master and not name.endswith(".track.m3u8"):
-                    self._remember_rewind(provider, entry, system, states, [rewind.hls_history(playlist)],
-                                          rewind.hls_starts_in_past(playlist))
+                    self._remember_rewind(provider, entry, system, states, [rewind.hls_history(playlist)], early)
                 code, part, body = 200, None, text.encode()
         except (renditions.RenditionError, drmrelay.RelayError) as exc:
             self._drm_failed(channel, system, "stream", "not read%s: %s" % ("" if live else " through WARP", exc), True)
