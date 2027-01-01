@@ -1849,6 +1849,7 @@ class Hub:
                     if (not current_locked() or joined.session is not session
                             or not any(s is session for s in self._sessions) or session.cur_key != feed
                             or session.closed or session.share.ended or joined.dropped or joined not in session.share.live
+                            or not arrival and joined.aligned_end != session.share.end
                             or unmarked and session.share._marked):
                         return False
                     # A new engine has no video until its first viewer starts reading.

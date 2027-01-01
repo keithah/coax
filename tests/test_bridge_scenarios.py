@@ -79,7 +79,7 @@ class BridgeScenarios(relay.RelayCase):
 
     def ready_session(self):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
-                                 cond=threading.Condition(), _marked=False, handoff=mock.Mock(return_value=True))
+                                 cond=threading.Condition(), end=188, _marked=False, handoff=mock.Mock(return_value=True))
         session = SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
                                   no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         return session
@@ -93,7 +93,7 @@ class BridgeScenarios(relay.RelayCase):
             with self.subTest(loss=loss):
                 session = self.ready_session()
                 stream = session.share
-                joined = mock.Mock(session=session, dropped=False)
+                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end)
 
                 def join(*args, **kwargs):
                     stream.live.append(joined)
@@ -123,7 +123,7 @@ class BridgeScenarios(relay.RelayCase):
             with self.subTest(field=field), ThreadPoolExecutor(1) as pool:
                 session = self.ready_session()
                 stream = session.share
-                joined = mock.Mock(session=session, dropped=False)
+                joined = mock.Mock(session=session, dropped=False, aligned_end=stream.end)
                 stream.live.append(joined)
                 waiting, changed = threading.Event(), threading.Event()
 
@@ -142,6 +142,38 @@ class BridgeScenarios(relay.RelayCase):
                     changed.set()
                     self.assertIsNone(result.result(timeout=5))
                     joined.close.assert_called_once_with()
+                    self.assertIs(drm.current(who), play)
+
+    def test_new_bytes_after_alignment_keep_direct_play(self):
+        from app import share
+        from tests.test_adbreaks import picture, tables
+
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, drm = self.app.hub, self.app.drm
+        (who, *_), = drm.held()
+        play = drm.current(who)
+        sei = share.adbreaks.admarks._sei
+        for left in (None, 20):
+            with self.subTest(left=left):
+                session = self.ready_session()
+                session.name = "BET"
+                session.hub = hub
+                session.channel_id = 3
+                stream = session.share = share.Share(session)
+                peer = share.Viewer(session, {"id": 3}, "ip", "app")
+                stream.add(peer)
+                stream._keep(tables() + picture(0, more=sei("one", left) if left else b""))
+
+                def guard(switch):
+                    self.assertEqual(stream.live[-1].aligned_end, stream.end)
+                    stream._keep(picture(1, more=sei("two", 19)))
+                    return switch()
+
+                with mock.patch.object(hub, "_sessions", [session]):
+                    check = hub.begin_bridge_check(who)
+                    self.assertTrue(hub.bridge_handoff(3, session.cur_key, who, left, play, check=check, guard=guard))
+                    self.assertIsNone(hub.bridge_view("u3", who, "ip", "app", play, relay=drm))
+                    self.assertEqual(stream.live, [peer])
                     self.assertIs(drm.current(who), play)
 
     def test_unmarked_playlist_can_join_without_a_break(self):
