@@ -752,8 +752,8 @@ paths:
       summary: The programs of a lineup's channels.
       parameters:
         - {$ref: "#/components/parameters/Lineup"}
-        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default three hours ago."}
-        - {name: end, in: query, schema: {type: integer}, description: "Unix seconds. Default three days after start, at most 14 days after it."}
+        - {name: start, in: query, schema: {type: integer}, description: "Unix seconds. Default 24 hours ago, trimmed to fit the 14-day limit for previously supported end-only requests."}
+        - {name: end, in: query, schema: {type: integer}, description: "Unix seconds. Default three days from now or three days after an explicit start. Maximum span 14 days."}
         - {name: channel, in: query, schema: {type: integer}, description: "One channel's uid. Default every channel."}
       responses:
         "200":
@@ -1604,6 +1604,14 @@ components:
         logo: {type: string, description: "coax's own copy of the logo (`/logo?u=`), or empty. It needs no token and can be kept for a week. With `&b=rewind` it is of a channel that can be rewound and has a mark in its corner: the address changes when that is learned, so keep a logo by its whole address."}
         group: {type: string, description: "The first of `groups`, or empty."}
         groups: {type: array, items: {type: string}}
+        rewind_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: |
+            Shared estimate when every playback choice agrees. Otherwise use the chosen stream’s drm.rewind_seconds, with no history for a clear stream. Learned from a live
+            playlist or DASH manifest during channel refresh or playback. A channel without its own measurement uses its source's
+            estimate. Absent when unknown. The player's current seekable range determines what can play.
         playable: {type: boolean, description: "False when `streams` is empty: list the channel, but gray it out."}
         streams:
           type: array
@@ -1662,7 +1670,7 @@ components:
           type: object
           description: |
             Every address is this server's and needs the device's token. Post the player's raw key request to
-            `license_url`. Apart from `rewind`, the other fields are only for a player that wraps its own requests; ignore
+            `license_url`. Apart from `rewind` and `rewind_seconds`, the other fields are only for a player that wraps its own requests; ignore
             them otherwise.
           required: [type, key_system, manifest_url, license_url]
           properties:
@@ -1671,12 +1679,17 @@ components:
             manifest_url: {type: string}
             certificate_url: {type: string, description: "FairPlay only."}
             license_url: {type: string}
+            rewind_seconds:
+              type: integer
+              minimum: 1
+              maximum: 86400
+              description: Estimated history in seconds for this stream. Absent when unknown or under ten minutes unless the playlist starts in the past. Clamp playback to the actual seekable range.
             rewind:
               type: boolean
               description: |
                 FairPlay only. True once coax knows this source keeps history before live to go back through; absent
-                otherwise. coax learns it from a play (the live playlist starts in the past, or holds 10 minutes or more), so a
-                source nobody has played yet is without it.
+                otherwise. Playback sets this source flag. A channel measurement from pairing or playback can
+                suppress it for a short playlist. Use rewind_seconds for guide history even when this flag is absent.
             server_certificate: {type: string}
             content_id: {type: string}
             req_data: {type: string}

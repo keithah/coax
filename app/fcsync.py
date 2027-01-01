@@ -78,8 +78,11 @@ def _captured(entry, now=None):
     and a bridged channel that stays bridged must re-resolve eventually or Kodi keeps the
     stale handoff forever. A channel that stops being bridged is re-resolved every pass
     again like any other, so a stale capture is never pinned by this either way. One with FairPlay whose Widevine FC
-    is not known (from before both were kept, or FC did not answer) is uncaptured too."""
+    is not known (from before both were kept, or FC did not answer) is uncaptured too. A transient failure
+    reading history makes a capture due for refresh once its shorter retry delay expires."""
     if not isinstance(entry, dict) or not any(k in entry for k in ("preview_url", "license_url", "drm_unfetchable")):
+        return False
+    if fastchannels.history_retry_due(entry, now):
         return False
     if fastchannels.has_fairplay(entry) and not fastchannels.widevine_known(entry, now):
         return False
@@ -229,7 +232,8 @@ def reconcile(provider, cfg, gen=None, current=None):
                 if fc_id not in bridged_attempt:
                     continue
             try:
-                fastchannels.resolve(provider, fc_id, gen=gen)   # FC's play address can move; tuning then needs no retry
+                # FC's play address can move. Keep asking, but reuse a recent optional history measurement.
+                fastchannels.resolve(provider, fc_id, gen=gen, sync_entry=resolved_before.get(fc_id))
             except ProviderError as exc:
                 errors.append("%s: %s" % (by_id[fc_id].get("name") or fc_id, exc))
     except ProviderError as exc:

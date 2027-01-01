@@ -38,6 +38,7 @@ app/
   playing.py         /client/v1/playing: what coax's own apps say they play, and how well, for Status
   adbreaks.py        /client/v1/ads: breaks from clear video marks or a protected playlist and captions
   captionlog.py      /client/v1/captions: captions of what coax's own apps play, kept to build the search for ads on
+  rewind.py         replay limits, HLS start offsets and playlist duration for sync and playback
   drmrelay.py        /client/v1/drm: a FastChannels channel's manifest, certificate and keys for coax's own apps
   recordings/        recordings of protected channels (/client/v1/recordings), saved encrypted; see "Client API"
     hls.py           reads a source playlist and builds coax's own for one key system; no I/O
@@ -953,7 +954,7 @@ files, and makes no request of its own. Only `dvrguide.read` does, to Channels D
 
 **Indexes.** One SQLite file per source, `cache/guide-<source>.db`: `dvr`, `events`, `xmltv-<provider or XMLTV source id>`.
 A `Writer` builds a temporary file and renames it over the old one; a `Reader` opens it read-only and immutable, one per
-request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 3 h ago to 14 days ahead
+request. No WAL (appdata can be a FUSE or network file system). Programs are kept from 24 h ago to 14 days ahead
 (`KEEP_BEFORE`, `KEEP_AHEAD`), descriptions to 400 characters. `search` (FTS5) has title and subtitle, and the description only
 without a subtitle; it is contentless (`content=''`): only its rowid can be read, the text is in `program`. `ends` has the
 last stop of each channel, so `covered()` never reads the programs. A write without any program keeps the old file, except
@@ -975,7 +976,15 @@ An index is given up when less than 500 MB of the volume is free (`RESERVE`), wi
 enough disk space"), to keep room for the downloads and lineup files. That is checked at the start and at each batch of
 programs, not while the SQL and search indexes are built: a finished index can leave less than that free.
 
-**Rows.** `Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
+`Writer.commit()` carries earlier listings only for returning channels with the same source `origin` (including XMLTV).
+The XMLTV origin is an HMAC of the guide address using a key derived from the server identity.
+Within the 24-hour window, completed shows and already-started shows with explicit stops must end by the first
+new listing. A declared channel with no listings keeps only completed shows. The index records `last_fresh_id`
+before copying history. Sports, event and Gracenote matching pass `fresh_only=True` to exclude copied rows.
+
+**Rows.** `Browser.programmes()` first uses live source selection. For past windows it caches a second set of
+rows across lineups for only the channels missing live sources, then filters to the requested lineup.
+`Browser` builds all rows at once and keeps them until the config, a catalog or an index file changes
 (`_inputs`), or a channel's last program ends (checked at most once a minute, on a request). `Timer` calls
 `Browser.prepare` at every check (60 s): once a request has built rows in this process, it builds them again when an index
 file is new (at least hourly, after the `events` rebuild), so the next request does not wait. Before that it does nothing:
@@ -1341,14 +1350,21 @@ Stream ids, URLs and credentials never reach the browser.
   the letter, namespace prefixes included (players look for `cenc:pssh` by that name). An HTTP `UTCTiming` becomes a `direct` one (ExoPlayer takes a clock's address as it is, so one beside the manifest would not do) with the source's time: coax asks an `http-xsdate` or `http-iso` clock through WARP once in 10 minutes (`Relay.ahead`, `CLOCK_KEPT`) and sends its own time plus the difference, its own time for `http-head` or a missing address. A failed read keeps the last offset or zero and retries after a minute (`CLOCK_FAILED`); `Location` is taken out and followed by coax (`Names.move`: the player's `.mpd` name stands for it from then on); `PatchLocation`, `ContentSteering` and `Metrics` are dropped. A quality limit leaves out the
   pictures above it. A manifest FastChannels serves itself (`manifest_own`) is asked from FastChannels directly each
   time; it is served only when all it names is complete and at the source (`_stands_alone`), so its segments go through WARP.
-- A live stream whose playlist says to start in the past (`EXT-X-START` with a positive offset; Sling's RedZone and NFL
+- A live stream whose playlist says to start in the past (`EXT-X-START` with a nonnegative offset; Sling's RedZone and NFL
   Network, up to 155 minutes back, Dec 27, 2026) is not redirected to: AVPlayer obeys and the viewer is not live. The
-  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.starts_early`): playlists only, read the provider's
+  direct manifest is then coax's `/fairplay/live/<name>` (`drmrelay.probe_hls`): playlists only, read the provider's
   usual way, without the tag (the WARP ones lose it too), segments named at the source. A master `EXT-X-START` does not
   override the media playlist's in AVPlayer (tried on a Mac). A source that sets a cookie on the probe stays redirected.
   Each such play marks its source (the `xmltv_id` before the first ".") in the FastChannels state (`rewind`), and every
-  FairPlay entry of that source, direct and WARP, then says `drm.rewind`. So does a direct play whose live playlist
-  holds 10 minutes or more (`drmrelay.KEEPS`; ESPN keeps 4 hours and starts at live). Learned only there: no probe of its own.
+  FairPlay entry of that source, direct and WARP, then says `drm.rewind` unless measured short. So does a direct or WARP play whose live playlist
+  holds 10 minutes or more (`rewind.KEEPS`; ESPN keeps 4 hours and starts at live). The guide also reads `drm.rewind_seconds` from each stream.
+  Sync reads the first HLS variant or DASH timeShiftBufferDepth (16 MiB limit, 1 MiB during a tune). A tune skips the variant when a session key
+  proves pairing. Transient variant failures allow another sync after one hour on the primary stream.
+  A Widevine companion waits for its weekly preview because asking again can open a provider session.
+  Matching primary and companion previews keep their last depth through a failed weekly measurement, for at most 14 days. Definite failures use the usual TTL.
+  Sync and playback tolerate a 15-second dip below ten minutes once that channel and key system have a measured window.
+  Newer playback measurements, including DASH manifest updates, win for that
+  channel and key system. Unknown channels use a source estimate from plays in the past seven days.
 - The DRM relay asks only the provider's own server, for a channel some lineup lists, and follows no redirect; a license
   request carries the stored `license_headers` (else `custom_headers`), which no app is told; the
   manifest is a 302 to a public address, never a private one (with `as=json` the address in a 200). A DASH manifest FastChannels serves itself (NBC, CNN, HLN) is

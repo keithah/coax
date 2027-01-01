@@ -65,12 +65,16 @@ class AirsTest(unittest.TestCase):
         with index.Writer("xmltv-fc", now=NOW) as w:
             w.program("espn.us", NOW + H, NOW + 4 * H, TITLE)
             w.commit()
-        self.write("dvr", (self.coax + "1", "Cat Court", NOW))
+        self.write("dvr", (self.coax + "1", "Cat Court", NOW - 60))
         for mode, sent, want in (("gracenote", None, {}), ("xmltv", None, {"g1": ["1"]}), ("none", "xmltv", {"g1": ["1"]}),
                                  ("none", "gracenote", {})):
             guide_of["mode"], self.cfg["lineups"][0]["guide"] = mode, sent
             self.assertEqual(self.ids(), want, (mode, sent))
-        self.write("dvr", (self.coax + "1", "Cat Court", NOW + 6 * H))    # nothing listed at the game's time
+        self.write("dvr", (self.coax + "1", "Cat Court", NOW + 6 * H))    # nothing fresh at the game's time
+        with index.Reader("dvr") as reader:
+            key = self.coax + "1"
+            self.assertEqual(reader.programs([key], NOW, NOW+1)[key][0].title, "Cat Court")
+            self.assertEqual(reader.programs([key], NOW, NOW+1, fresh_only=True), {})
         self.assertEqual(self.ids(), {"g1": ["1"]})
 
     def test_a_provider_sorted_lineup_numbers_as_its_playlist_does(self):
@@ -113,11 +117,11 @@ class AirsTest(unittest.TestCase):
         self.write("xmltv-fc", ("fox.us", TITLE, NOW + H))
         real = index.Reader.programs
 
-        def damaged_on_the_second(reader, chans, start, stop):
+        def damaged_on_the_second(reader, chans, start, stop, **kwargs):
             if reader.source == "xmltv-fc" and start > NOW + H:
                 reader.damaged = True
                 return {}
-            return real(reader, chans, start, stop)
+            return real(reader, chans, start, stop, **kwargs)
         with mock.patch.object(index.Reader, "programs", damaged_on_the_second), \
                 self.assertLogs("coax.sports.airs", logging.ERROR):
             out = airs.channels(self.cfg, [GAME, dict(GAME, key="g2", start=NOW + 3 * H)])
@@ -184,6 +188,14 @@ class AirsTest(unittest.TestCase):
         self.write("dvr", *[(self.coax + "1", title, NOW + H) for title in programs], **kw)
         with index.Reader("dvr") as reader:
             return airs.own_shows(self.cfg, reader)(game)
+
+    def test_history_cannot_rule_out_an_own_channel(self):
+        key = self.coax + "1"
+        self.write("dvr", (key, "Carolina Panthers at Pittsburgh Steelers", NOW-60))
+        self.write("dvr", (key, "Later", NOW+4*H))
+        with index.Reader("dvr") as reader:
+            self.assertIn(key, reader.programs([key], NOW+H, NOW+2*H))
+            self.assertEqual(airs.own_shows(self.cfg, reader)(GAME), (set(), set()))
 
     def test_a_channel_showing_another_game_is_ruled_out(self):
         self.assertEqual(self.others("Carolina Panthers at Pittsburgh Steelers"), (set(), {("fc", "a")}))

@@ -552,8 +552,23 @@ class PvrEpgTests(PvrChannelsCase):
         self.assertEqual(status, 200)
         [(lineup_id, start, stop)] = calls
         self.assertEqual(lineup_id, "main")
-        self.assertTrue(before - 3 * 3600 - 5 <= start <= after - 3 * 3600 + 5, (before, start, after))
-        self.assertEqual(stop - start, 3 * 86400)
+        self.assertTrue(before - 86400 <= start <= after - 86400, (before, start, after))
+        self.assertEqual(stop - start, 4 * 86400)
+
+    def test_end_only_uses_guide_history(self):
+        from app.guide import index
+        import time
+        calls = self.stub_browser({})
+        before = int(time.time())
+        end = before + 3600
+        self.assertEqual(self.epg("?end=%d" % end)[0], 200)
+        [(_, start, stop)] = calls
+        self.assertEqual(stop, end)
+        self.assertTrue(before <= start + index.KEEP_BEFORE <= int(time.time()))
+        far = before + 14 * 86400 - 4 * 3600
+        self.assertEqual(self.epg("?end=%d" % far)[0], 200)
+        self.assertEqual(calls[-1], ("main", far - 14 * 86400, far))
+        self.assertEqual(self.epg("?end=%d" % (before + 14 * 86400))[0], 400)
 
     def test_start_only_defaults_end_three_days_later(self):
         calls = self.stub_browser({})
@@ -591,6 +606,16 @@ class PvrPureGameEpgTests(unittest.TestCase):
             tvg_id=lambda ch: "coax-game-%d" % ch["game_number"] if "game_number" in ch
             else "coax-%s" % ch["id"],
         )
+
+    def test_game_defaults_keep_yesterday_and_three_days_ahead(self):
+        from app import pvr
+        from app.guide import index
+        edge = -index.KEEP_BEFORE // 3600
+        elems = [self._game_elem(6000, self.T0 + h*3600, self.T0 + (h+1)*3600, str(h))
+                 for h in (edge-1, edge+1, 71, 72)]
+        out = pvr.epg({}, "main", {}, output=self._fake_output(), now=self.T0,
+                      game_entries=lambda cfg, lid, now=None: ([], elems))
+        self.assertEqual([p["title"] for p in out], [str(edge+1), "71"])
 
     def test_game_records_merged_in_window_only(self):
         from app import pvr

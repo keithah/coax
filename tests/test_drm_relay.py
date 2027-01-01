@@ -14,7 +14,7 @@ from urllib.parse import urljoin
 
 from app import audit
 from app import auth
-from app import drmrelay
+from app import drmrelay, rewind
 from app import egress
 from app import hub as hubmod
 from app import renditions
@@ -82,7 +82,7 @@ class RelayCase(ClientApiCase, PvrChannelsCase):
         self.fake = FakeProvider()
         self.addCleanup(self.fake.close)
         # The probe of the source's playlist would leave the machine; WarpTests, whose source is fake, run it.
-        self.probe = mock.patch.object(drmrelay, "starts_early", return_value=False)
+        self.probe = mock.patch.object(drmrelay, "probe_hls", return_value=(False, False))
         self.probe.start()
         self.addCleanup(mock.patch.stopall)
         self.token = self.login(device_name="Den TV")[1]["token"]
@@ -613,16 +613,90 @@ class RewindTests(RelayCase):
 
         plain = logo()
         self.assertIn("/logo?u=", plain)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(600.0)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(600.0) or (False, False)
         self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
         self.assertEqual(logo(), plain + "&b=rewind")
+
+    def depth(self):
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        return next((s["drm"]["rewind_seconds"] for s in row["streams"] if "rewind_seconds" in s.get("drm", {})), None)
+
+    def test_channel_history_overrides_source_estimate(self):
+        self.assertIsNone(self.depth())
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(14400.9) or (False, False)
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.depth(), 14400)
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.10"))
+        self.assertEqual(self.depth(), 14400)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(1800) or (False, False)
+        self.drm("/3/fairplay/manifest")
+        self.assertEqual(self.depth(), 1800)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(90) or (False, False)
+        self.drm("/3/fairplay/manifest")
+        self.assertIsNone(self.depth())
+        self.assertFalse(any(self.flags()))
+        # src.10 now has no replay. Unplayed src.11 inherits the remaining measurement from src.9.
+        self.resolve(dict(FAIRPLAY, xmltv_id="src.11"))
+        self.assertEqual(self.depth(), 14400)
+        self.resolve(FAIRPLAY)
+        self.assertEqual(self.depth(), 14400)
+        self.resolve(dict(FAIRPLAY, xmltv_id="other.9"))
+        self.assertIsNone(self.depth())
+
+    def test_mixed_windows_are_only_shared_when_they_agree(self):
+        for first, second in ((14400, 900), (1800, 1800), (0, 7200)):
+            self.resolve(FAIRPLAY, rewind_seconds=first, widevine=dict(WIDEVINE, rewind_seconds=second))
+            row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+            depths = {s["drm"]["type"]: s["drm"].get("rewind_seconds") for s in row["streams"] if "drm" in s}
+            self.assertEqual(depths, {"fairplay": first or None, "widevine": second})
+            self.assertEqual(row.get("rewind_seconds"), first if first == second else None)
+
+    def test_depth_limits(self):
+        self.assertEqual(rewind.guide_depth(120, early=True), 120)
+        self.assertEqual(rewind.guide_depth(120), 0)
+        self.assertEqual(rewind.guide_depth(90000), 86400)
+
+    def test_unknown_dash_window_does_not_claim_zero(self):
+        for body in ('<MPD type="dynamic"/>', '<MPD type="dynamic" timeShiftBufferDepth=""/>',
+                     '<Other/>', '<MPD'):
+            self.assertIsNone(drmrelay.dash_history(body), body)
+
+    def test_warp_learns_the_supplied_dash_window(self):
+        self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
+            {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
+        self.resolve(WIDEVINE, manifest_own=True)
+        body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT1H" ')
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
+        status, _, location = self.drm("/3/widevine/warp/manifest")
+        self.assertEqual(status, 302)
+        self.assertEqual(self.depth(), 3600)
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body.replace(b"PT1H", b"PT2H")))
+        self.assertEqual(self.drm(location.split("/client/v1/drm")[1], token=False)[0], 200)
+        self.assertEqual(self.depth(), 7200)
+
+    def test_live_dash_window(self):
+        self.resolve(WIDEVINE, manifest_own=True)
+        body = MPD.replace(b"<MPD ", b'<MPD type="dynamic" timeShiftBufferDepth="PT2H30M" ')
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, body))
+        status, _, location = self.drm("/3/widevine/manifest")
+        self.assertEqual(status, 302)
+        self.assertEqual(self.depth(), 9000)
+        for duration, expected in ((b"broken", 9000), (b"PT0S", None), (b"PT1H", 3600), (b"PT90S", None)):
+            updated = body.replace(b"PT2H30M", duration)
+            self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, updated))
+            response = self.drm(location.split("/client/v1/drm")[1], token=False)
+            self.assertEqual(response[:2], (200, updated))
+            self.assertEqual(self.depth(), expected)
+        self.assertIsNone(drmrelay.dash_history(body.replace(b"PT2H30M", b"broken")))
+        self.assertEqual(drmrelay.dash_history(body.replace(b"dynamic", b"static")), 0)
+        self.assertEqual(drmrelay.dash_history(MPD), 0)
 
     def test_a_play_marks_the_source(self):
         self.mutate(lambda cfg: cfg["egress"].update(enabled=True, endpoints=[
             {"id": "w", "kind": "warp", "name": "WARP", "socks": "coax-warp:1080", "enabled": True}]))
         self.drm("/3/fairplay/manifest")   # starts at live: nothing learned
         self.assertEqual(self.flags(), [None, None])
-        drmrelay.starts_early.return_value = True
+        drmrelay.probe_hls.return_value = (True, True)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [True, True])   # direct and WARP
         self.assertEqual([m.split()[1] for m in fastchannels.load_state("fc1")["rewind"]], ["src"])   # on disk, so it survives a restart
@@ -633,15 +707,15 @@ class RewindTests(RelayCase):
             self.assertEqual(self.flags(), [None, None])
         fastchannels.mark_rewind({"id": "fc1"}, {"xmltv_id": ""})
         self.assertEqual(len(fastchannels.load_state("fc1")["rewind"]), 1)   # no source, no mark
-        drmrelay.starts_early.return_value = False   # a source that starts at live and keeps history (ESPN)
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(599.0)
+        drmrelay.probe_hls.return_value = (False, False)   # a source that starts at live and keeps history (ESPN)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(599.0) or (False, False)
         self.resolve(dict(FAIRPLAY, xmltv_id="long.1"))
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [None, None])
-        drmrelay.starts_early.side_effect = lambda provider, url, kept: kept.append(14400.0)
+        drmrelay.probe_hls.side_effect = lambda provider, url, kept: kept.append(14400.0) or (False, False)
         self.drm("/3/fairplay/manifest")
         self.assertEqual(self.flags(), [True, True])
-        drmrelay.starts_early.side_effect = None
+        drmrelay.probe_hls.side_effect = None
         self.resolve(dict(FAIRPLAY, xmltv_id="src.9"))
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(server="http://other.invalid:5523"))
         self.assertEqual(self.flags(), [None, None])   # however the server came to change, its marks are not the new one's
@@ -655,12 +729,20 @@ class KeptTests(unittest.TestCase):
                  "https://cdn.invalid/v.m3u8": b"#EXTM3U\n" + b"#EXTINF:6.006,\ns.m4s\n" * 100 + ending}
         kept = []
         with mock.patch.object(renditions, "read", lambda provider, url, *a, **kw: (200, lists[url], url, None)):
-            self.assertFalse(drmrelay.starts_early({}, "https://cdn.invalid/m.m3u8", kept))
+            self.assertEqual(drmrelay.probe_hls({}, "https://cdn.invalid/m.m3u8", kept), (False, False))
         return kept
+
+    def test_short_playlist_uses_its_early_start_even_when_relay_is_impossible(self):
+        text = b"#EXTM3U\n#EXT-X-DEFINE:NAME=x,VALUE=y\n#EXT-X-START:TIME-OFFSET=0\n#EXTINF:60,\nx.ts\n"
+        kept = []
+        with mock.patch.object(renditions, "read", return_value=(200, text, "https://cdn.invalid/v.m3u8", None)):
+            early, relay = drmrelay.probe_hls({}, "https://cdn.invalid/v.m3u8", kept)
+        self.assertFalse(relay)
+        self.assertEqual(rewind.guide_depth(kept[0], early), 60)
 
     def test_seconds_of_a_live_playlist(self):
         self.assertAlmostEqual(sum(self.kept()), 600.6)
-        self.assertEqual(self.kept(b"#EXT-X-ENDLIST\n"), [])   # not live: nothing to go back through while it plays
+        self.assertEqual(self.kept(b"#EXT-X-ENDLIST\n"), [0])   # not live: nothing to go back through while it plays
 
 
 class WarpTests(RelayCase):
@@ -827,6 +909,39 @@ class WarpTests(RelayCase):
                                or real(play, sources, starts)):
             self.open()
         self.assertEqual(started, [True])
+
+    def test_warp_remembers_an_early_start_only_in_the_master(self):
+        self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        status, master = self.get(self.open())
+        self.assertEqual(status, 200)
+        self.assertNotIn(START, master)
+        self.assertEqual(self.get(master.decode().splitlines()[4])[0], 200)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual(row["streams"][0]["drm"]["rewind_seconds"], 6)
+
+    def test_media_start_overrides_an_early_master(self):
+        self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
+        media = VARIANT.replace(b"#EXTM3U", b"#EXTM3U\n#EXT-X-START:TIME-OFFSET=-3")
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = media
+        self.assertFalse(rewind.hls_starts_in_past((self.source[CDN] + media).decode()))
+        status, master = self.get(self.open())
+        self.assertEqual(status, 200)
+        self.assertEqual(self.get(master.decode().splitlines()[4])[0], 200)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertNotIn("rewind_seconds", row["streams"][0]["drm"])
+
+    def test_warp_measures_video_without_an_extra_request_or_a_short_audio_override(self):
+        self.source["https://8.8.8.8/hi.m3u8?q=1"] = VARIANT.replace(b"#EXTINF:6.0,", b"#EXTINF:900,")
+        status, master = self.get(self.open())
+        self.assertEqual(status, 200)
+        lines = master.decode().splitlines()
+        self.assertEqual(self.get(lines[4])[0], 200)
+        audio = lines[2].partition('URI="')[2].partition('"')[0]
+        self.source[urljoin(CDN, "audio/en")] = VARIANT
+        self.assertEqual(self.get(audio)[0], 200)
+        self.assertEqual(len(self.asked), 3)
+        row = next(r for r in self.ask("GET", "/lineups/main/channels", self.token)[1] if r["uid"] == 3)
+        self.assertEqual(row["streams"][0]["drm"]["rewind_seconds"], 900)
 
     def test_the_whole_stream_goes_through_warp(self):
         status, master = self.get(self.open())

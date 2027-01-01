@@ -2865,6 +2865,14 @@ down in [docs/client-api/openapi.yaml](docs/client-api/openapi.yaml) for anyone 
 [Kodi add-on](#live-tv-in-kodi) uses it too. Channels DVR, Plex, Jellyfin, Emby and IPTV apps do not, and nothing about
 them depends on it.
 
+**Guide replay.** In versions of the Apple, Android and standalone web players that support replay,
+move left in the guide to see earlier programs on channels that
+support rewind. Coax estimates how far back you can go from each channel’s playlist or its source, up to
+24 hours where listings are available. Select an earlier program to play it from the beginning. If the
+stream no longer has the beginning, playback starts at the earliest point still available.
+Scroll between channels to return to the live time slot. If you’re looking ahead, changing channels
+keeps the future time selected.
+
 **Finding coax.** An app on your home network can find coax by itself when
 [discovery](#run-it-without-a-vpn) is set up. Otherwise type coax's address, or away from home the Cloudflare Tunnel's
 address.
@@ -3315,6 +3323,7 @@ home*.
 coax keeps a copy of channel logos so its own apps and web interface can load them away from home.
 If a channel has no logo, coax uses its Gracenote station’s logo when available. In coax’s apps, a rewind
 mark in the top right means coax has seen a stream from that source with rewind support.
+A channel known to have too little history for replay loses the mark.
 If coax cannot copy a logo, the original `http` address may still be blocked on an `https` page.
 
 ## Updating

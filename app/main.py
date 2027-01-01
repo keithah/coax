@@ -305,6 +305,8 @@ def main(argv=None):
             log.exception("could not tell the provider client which lines are streaming")
     migrate_users(store.data_dir, cfg)
     app = servermod.App(store, hub)
+    from app.guide import index as guide_index
+    guide_index.set_history_key(app.identity["key"])
     reown_recordings(store.data_dir, app.recorders.store)
     start_tv_groups(store)
     # Where provider traffic leaves the house: the downloads read the store directly, and the prober's timer is
