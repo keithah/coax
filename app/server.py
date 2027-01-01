@@ -3413,7 +3413,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if expected is None:
             # A playlist or key after expiry needs a new place on its pinned source. Never evict for a refresh.
-            if not self._claim(self._drm_row, note):
+            # A concurrent claim may already hold this viewer's slot. note still requires an absent play.
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            if not self._claim(self._drm_row, note, viewer):
                 raise ApiError(409, recorder.SOURCE_FULL)
         else:
             note()   # already inside the initial claim, or renewing that exact play

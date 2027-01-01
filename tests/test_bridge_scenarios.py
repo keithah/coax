@@ -131,6 +131,44 @@ class BridgeScenarios(relay.RelayCase):
         license_post()
         self.assertEqual(drm.held(), [])
 
+    def test_missing_license_counts_a_concurrent_play_only_once(self):
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=1))
+        drm = self.app.drm
+        for winner in ("manifest", "license", "other device", "bridge"):
+            with self.subTest(winner=winner):
+                pending, release = threading.Event(), threading.Event()
+                read = server.Handler._key_request
+
+                def delayed(handler):
+                    if not pending.is_set():
+                        pending.set()
+                        self.assertTrue(release.wait(5))
+                    return read(handler)
+
+                with mock.patch.object(server.Handler, "_key_request", delayed), ThreadPoolExecutor(1) as pool:
+                    first = pool.submit(self.drm, "/3/fairplay/license", relay.KEY_REQUEST)
+                    try:
+                        self.assertTrue(pending.wait(5))
+                        if winner == "license":
+                            self.assertEqual(self.drm("/3/fairplay/license", relay.KEY_REQUEST)[0], 200)
+                        else:
+                            token = self.other if winner == "other device" else True
+                            self.assertEqual(self.drm("/3/fairplay/manifest", token=token)[0], 302)
+                        (viewer, *_), = drm.held()
+                        play = drm.current(viewer)
+                        if winner == "bridge":
+                            self.assertTrue(drm.switched(viewer, play))
+                    finally:
+                        release.set()
+                    status = first.result()[0]
+                if winner == "bridge":
+                    self.assertEqual(drm.held(), [])
+                else:
+                    self.assertIs(drm.current(viewer), play)
+                    self.assertEqual(len(drm.held()), 1)
+                    drm.ended(play["user"], {"id": viewer[0]}, play["client_ip"], play)
+                self.assertEqual(status, 409 if winner == "other device" else 200)
+
     def test_bridge_switch_during_license_body_read_never_reclaims_a_slot(self):
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
         drm = self.app.drm
