@@ -42,6 +42,18 @@ def keys(results):
 
 
 class FeedTests(unittest.TestCase):
+    def test_legacy_entry_still_checks_variants(self):
+        streams = {sid: dict(stream_id=sid, name="News", feed=dict(language=sid))
+                   for sid in ("en", "es")}
+        candidate = backups.review_candidate({"by_id": streams}, "p", "en", list)
+        self.assertEqual(len(candidate["_variants"]), 2)
+
+    def test_removed_provider_is_skipped_for_primary_and_backups(self):
+        index = backups.Candidates(CATALOGS, [{"id": "p2"}])
+        self.assertNotIn(("p1", "1"), index.by_key)
+        main = index.primary(channel("CNN", ("p1", "1"), ("p2", "a")))
+        self.assertEqual(main["stream_id"], "a")
+
     def setUp(self):
         self.c = channel("Metro News", ("p", "1"))
         self.cat = catalog(("1", "Metro News HD", "News", "news.en"),

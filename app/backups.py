@@ -49,6 +49,8 @@ SCORE_CALL_SIGN = 0.97
 SCORE_SAME_TVG = 0.95
 SCORE_TVG_OTHER_NUMBER = 0.6
 SCORE_FILLER_ONLY = 0.6
+# Rank conflicting or ambiguous feeds alongside weak matches, even on an exact name.
+REVIEW_SCORE_CAP = 0.6
 SCORE_SIMILAR_MAX = 0.85
 QUALITY_STEP = 0.005  # tiny penalty per quality rank so better feeds sort first within a reason
 
@@ -430,7 +432,10 @@ def review_candidate(entry, pid, sid, picked):
     # Picks can change without replacing the catalog. A previously held stream outside
     # today's picks still needs its own evidence checked against the full primary.
     target = streams[sid]
-    peers = list(picked(entry["review_peers"].get(sid, [target])))
+    groups = entry.get("review_peers")
+    if groups is None:  # Older entries still need all same-name variants checked.
+        groups = review_peers(streams)
+    peers = list(picked(groups.get(sid, [target])))
     if target not in peers:
         peers = [target]
     return Candidates({pid: {"streams": peers}}).by_key.get((pid, sid))
@@ -527,7 +532,7 @@ def suggest(channel, catalogs, limit=MAX_SUGGESTIONS, *, providers=None, index=N
         reason = review_reason(channel, primary, st, why)
         score = _score(why, best, st["_d"]["q"])
         results.append({"provider": st["provider"], "stream_id": st["stream_id"], "name": st["name"],
-                        "group": st["group"], "score": min(score, 0.60) if reason else score,
+                        "group": st["group"], "score": min(score, REVIEW_SCORE_CAP) if reason else score,
                         "reason": reason or why, "sure": sure and not reason})
     results.sort(key=lambda r: (not r["sure"], -r["score"]))
     return results[:max(0, int(limit))]
@@ -615,7 +620,7 @@ def for_lineup(stations, catalogs, used=(), first=(), allowed=None, progress=Non
             keep = {_key(c) for c in verified} if not ambiguous(verified) else set()
             for c in proposed:
                 if _key(c) not in keep:
-                    c.update(sure=False, score=min(c["score"], .60), reason=_AMBIGUOUS)
+                    c.update(sure=False, score=min(c["score"], REVIEW_SCORE_CAP), reason=_AMBIGUOUS)
         ranked = sorted(found.values(), key=lambda f: (f[0]["provider"] not in first, order.get(f[0]["provider"], 99),
                                                        -f[0]["score"]))
         if groups:

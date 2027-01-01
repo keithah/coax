@@ -251,6 +251,11 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(self.r.snapshot()["minimum_reserve_seconds"], 0)
         self.assertEqual(self.r.snapshot()["reserve_exhaustions"], 2)
 
+    def test_sanitized_history_path_shares_one_lock(self):
+        with self.h._history_lock("a/b"):
+            self.assertTrue(self.h._history_lock("a.b").locked())
+        self.assertFalse(self.h._history_locks)
+
     def test_last_valid_history_row_wins_after_clock_rollback(self):
         totals = dict(covered_stalls=2, covered_seconds=9.5, reserve_exhaustions=1,
                       failovers=1, minimum_reserve_seconds=0, recoveries=1)

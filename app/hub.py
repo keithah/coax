@@ -1771,6 +1771,8 @@ class Hub:
                 session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
             # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
             # another request finds this session and may start its engine first.
+            # Direct HLS serves stored segments. No shared TS output clock can
+            # tell us when the player runs out of video or recovers.
             session.recovery = None
             session.hls_last_seen = time.time()
             self._ensure_started(session)
@@ -2677,7 +2679,7 @@ class Hub:
     def _history_lock(self, channel_id):
         # Only active readers, writers and waiters keep a file lock alive.
         with self._history_guard:
-            return self._history_locks.setdefault(str(channel_id), threading.Lock())
+            return self._history_locks.setdefault(self._history_path(channel_id), threading.Lock())
 
     def recovery_history(self, channel_id):
         latest = {}

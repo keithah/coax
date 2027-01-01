@@ -629,7 +629,9 @@ class App:
                     continue
                 if b.get("reason") != reason or b.get("sure") is not False:
                     score = b.get("score")
-                    b.update(reason=reason, checked=False, sure=False, score=min(score, .60) if isinstance(score, (float, int)) else .60)
+                    cap = backups.REVIEW_SCORE_CAP
+                    b.update(reason=reason, checked=False, sure=False,
+                             score=min(score, cap) if isinstance(score, (float, int)) else cap)
                     changed = True
                 if selected and (not b.get("checked") or rev is None):
                     stale = True
