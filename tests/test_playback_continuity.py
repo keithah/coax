@@ -451,10 +451,22 @@ def check_handoff(previous, first):
         raise AssertionError(f"replayed sequence {previous} -> {first}")
 
 
+def continuous_marker(sound, frames, index, samples):
+    # Raw PCM concatenates the two sides of a timestamp gap at a switch.
+    # Never decode the tail of a word from the next feed.
+    while samples > frames[index]["nb_samples"]:
+        count = frames[index]["nb_samples"]
+        if sound[index + 1] - sound[index] != count * 90000 / 48000:
+            return False
+        samples -= count
+        index += 1
+    return True
+
+
 def audio_markers(pcm, sound, frames):
     pulses = {}
     pos = resume = 0
-    for tick, frame in zip(sound, frames):
+    for index, (tick, frame) in enumerate(zip(sound, frames)):
         end = pos + frame["nb_samples"]
         if pos >= resume:
             start = next((i for i in range(pos, end) if abs(pcm[i]) > 4000), None)
@@ -463,7 +475,11 @@ def audio_markers(pcm, sound, frames):
                 def loud(offset):
                     return any(abs(v) > 4000 for v in pcm[start + offset - 120 : start + offset + 120])
 
-                if loud(1200) and loud(2400) and not loud(3360):
+                if (
+                    loud(1200) and loud(2400) and not loud(3360)
+                    and continuous_marker(sound, frames, index, start - pos + 19680)
+                    and not any(loud(4920 + bit * 1440) for bit in range(11))
+                ):
                     code = sum(loud(4200 + bit * 1440) << bit for bit in range(11))
                     key = ("b" if code & 1024 else "a", code & 1023)
                     pulses.setdefault(key, []).append(tick + (start - pos) * 90000 / 48000)
@@ -621,6 +637,27 @@ class PacketLog:
 
 
 class Fast(unittest.TestCase):
+    def test_audio_marker_splice(self):
+        # A/3 with two set bits. The same samples across a gap are not a word.
+        word = [6000] * 2880 + [0] * 960 + ([6000] * 720 + [0] * 720) * 2 + [0] * (48000 - 6720)
+        frames = [{"nb_samples": 960}] * 100
+        sound = [i * 1800 for i in range(100)]
+        run = [(seq, seq * 3600) for seq in range(50, 101)]
+        pulses, _ = audio_markers(word * 2, sound, frames)
+        with self.assertRaisesRegex(AssertionError, "duplicate audio marker"):
+            pulse_offsets("a", run, pulses)
+        for i in range(55, 100):
+            sound[i] += 36000
+        pulses, _ = audio_markers(word * 2, sound, frames)
+        self.assertEqual(pulses, {("a", 3): [0]})
+        with self.assertRaisesRegex(AssertionError, "missing"):
+            pulse_offsets("b", run, pulses)
+        # A splice with continuous timestamps can still overwrite a quiet half-slot.
+        word[4920] = 6000
+        pulses, _ = audio_markers(word, sound[:50], frames[:50])
+        with self.assertRaisesRegex(AssertionError, "missing"):
+            pulse_offsets("a", run, pulses)
+
     def test_audio_takeover_drift(self):
         run = [(seq, seq * 3600) for seq in range(125)]
         for shift in (-48000, -2945, -2944, 2944, 2945, 48000):
