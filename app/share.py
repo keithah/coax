@@ -20,6 +20,7 @@ log = logging.getLogger("coax.hub")
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
 MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
+AD_TOLERANCE = 2.0        # seconds of jitter allowed when comparing break ends
 FRESH = 3.0               # a stream nobody pulled from for this long (its one viewer is paused) takes no new viewer
 
 # PMT stream types of video: MPEG-1/2, MPEG-4, H.264, HEVC
@@ -70,10 +71,16 @@ class _AdRun:
         mark = adbreaks.Pictures._mark(head)
         if mark and not mark[0].startswith("quiet-"):
             changed = self.name is not None and self.name != mark[0]
+            # Some sources reuse an id for a different break. Compare with the
+            # first end in this run so small corrections cannot accumulate.
+            if self.countdown and mark[1] is not None:
+                origin, left = self.countdown
+                remaining = left - adbreaks.admarks.elapsed(pts, origin)
+                changed |= abs(remaining - mark[1]) > AD_TOLERANCE
             self.name = mark[0]
             if changed:
                 self.countdown = None
-            if mark[1] is not None:
+            if mark[1] is not None and self.countdown is None:
                 self.countdown = pts, mark[1]
             return mark, changed
         # Only a keyframe confirms that the programme has resumed. Intermediate
@@ -328,7 +335,7 @@ class Share:
             match = min(covered if covered and self.session.reserve_empty else candidates)
             error, at, matched_pts = match
             buffered = match in covered
-            if timed and error > 2:
+            if timed and error > AD_TOLERANCE:
                 at = None
             else:
                 # Keep the tables with the offset. They can leave the history before the matched picture.
@@ -357,6 +364,10 @@ class Share:
                 return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
+            if candidates and not arrival and not timed:
+                # A first timed mark during align must agree with the direct
+                # player's countdown at the pinned untimed picture.
+                ad.countdown = matched_pts, left
             scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
@@ -389,6 +400,7 @@ class Share:
                                 or not self._fresh_video(latest_packet, time.monotonic())):
                             return False
                     viewer.at, viewer.tables = at, tables
+                    viewer.aligned_end = self.end
                     self.start_join_clock(viewer, project=True, start=start)
                     return True
                 tail = []
@@ -631,6 +643,7 @@ class Viewer:
         self.bridge_viewer = None
         self.join_clock = False
         self.join_start = None
+        self.aligned_end = None     # last byte boundary checked by align()
         self.channel_id = channel_cfg.get("id")
         self.uuid = channel_cfg.get("uuid")
         self.name = channel_cfg.get("name") or str(self.channel_id)

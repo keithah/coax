@@ -251,6 +251,29 @@ class ConcurrentJoinTests(unittest.TestCase):
                     self.assertEqual(stream.align(mock.Mock(dropped=False), ("xr",)), valid)
                     self.assertEqual(stream.handoff(("tv",), 20), valid)
 
+    def test_same_break_id_with_changed_countdown_across_wrap(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        start = int(share.quality.WR) - 3
+        for timed in (False, True):
+            initial = tables() + b"".join(
+                picture(start + i, more=mark("one", 20 - i if timed else None)) for i in range(5))
+            for remaining, valid in ((50, False), (5, False), (16, True)):
+                with self.subTest(timed=timed, remaining=remaining):
+                    stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+                    stream._keep(initial)
+                    self.assertTrue(stream.handoff(("direct",), 20))
+                    self.assertTrue(stream.handoff(("arrival",), None, arrival=True))
+                    stream._keep(picture(start + 5, more=mark("one", remaining)))
+                    viewer = share.Viewer(stream.session, {}, "direct", "app")
+                    self.assertIsNone(viewer.aligned_end)
+                    self.assertEqual(stream.align(viewer, ("direct",)), valid)
+                    self.assertEqual(viewer.aligned_end, stream.end if valid else None)
+                    self.assertTrue(stream.align(mock.Mock(dropped=False), ("arrival",)))
+                    if timed or not valid:
+                        self.assertEqual(stream.handoff(("tv",), 20), valid)
+
     def test_unbuffered_ad_match_requires_fresh_video(self):
         from tests.test_adbreaks import picture, tables
 

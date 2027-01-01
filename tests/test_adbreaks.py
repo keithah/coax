@@ -871,18 +871,21 @@ class AdsTests(RelayCase):
             self.assertFalse(stream.joining())
 
     def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):
-        for left in (None, 20):
-            mark = adbreaks.admarks._sei("one", left)
+        # The first picture ahead of the timed peer is at 5 s, with 20 s left.
+        for end in (None, 25):
+            def marked(i):
+                return picture(i, more=adbreaks.admarks._sei("one", None if end is None else end - i))
+
             stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
             peer = share.Viewer(stream.session, {}, "ip", "app")
             with mock.patch.object(share.time, "monotonic", return_value=10):
-                stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(7)))
+                stream._keep(tables() + b"".join(marked(i) for i in range(7)))
                 self.assertTrue(stream.add(peer))
-                position = 2 if left is None else 4
+                position = 2 if end is None else 4
                 stream.bridge_time(viewer=peer, pictures=True, frames=(position, dict.fromkeys(range(5), 0)))
                 self.assertFalse(stream.handoff(("mac",), 20))
                 self.assertNotIn(("mac",), stream._handoffs)
-                stream._keep(picture(7, more=mark))
+                stream._keep(marked(7))
                 self.assertTrue(stream.handoff(("mac",), 20))
 
     def test_no_reachability_across_a_reset_or_during_a_group_slowdown(self):
