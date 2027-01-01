@@ -3446,14 +3446,12 @@ class Handler(BaseHTTPRequestHandler):
                 target = ("channel", str(found[0]["id"]))   # as the hub knows it: a game channel's uid is another number
             name = found[1] if found else ""
         me = (self.user, self.device, self.client_address[0])
-        failed = self.app.playing.note(*me, target, name, report)
+        failed, fallback = self.app.playing.note(*me, target, name, report, playing.fairplay_fallback(body, report))
         if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
-        fallback = playing.fairplay_fallback(body, report)
-        if failed is not None and fallback:
-            viewer = self._log_viewer()
-            if self.app.drm.is_news("fairplay fallback %s %s" % (viewer, report["play"])):
-                log.warning("[%s] FairPlay fallback to %s for %s: %s", self._log_name(name), report["stream"], viewer, fallback)
+        if fallback:
+            log.warning("[%s] FairPlay fallback to %s for %s: %s", self._log_name(name), report["stream"],
+                        self._log_viewer(), fallback)
         if failed:
             log.warning("[%s] the player gave up for %s: %s", self._log_name(name), self._log_viewer(),
                         ", ".join(report["quality"].get("ec") or ["no reason given"]))

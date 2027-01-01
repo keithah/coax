@@ -60,7 +60,7 @@ def fairplay_fallback(body, report):
             or report["state"] not in ("starting", "playing", "rebuffering")
             or not isinstance(attempts, list) or not 1 <= len(attempts) <= 2):
         return ""
-    return ", ".join(a for a in attempts if isinstance(a, str) and _FALLBACK.fullmatch(a))
+    return ", ".join(a if isinstance(a, str) and _FALLBACK.fullmatch(a) else "invalid attempt" for a in attempts)
 
 
 class Plays:
@@ -71,17 +71,18 @@ class Plays:
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
 
-    def note(self, user, device, ip, target, name, report):
+    def note(self, user, device, ip, target, name, report, fallback=""):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
-        that such a report does not bring it back."""
+        that such a report does not bring it back.
+        The second result is the first FairPlay fallback of this play, independent of any final failure."""
         who, now = device["id"] if device else ip, time.monotonic()
         key = (user, who, report["play"])
         with self._lock:
             self._drop_silent(now)
             old = self._plays.get(key)
             if old and old["state"] == "ended":
-                return None
+                return None, ""
             same = old if old and old["target"] == target else {}
             row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip,
                        target=target, channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
@@ -91,11 +92,12 @@ class Plays:
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
             row["failed"] = same.get("failed", False) or report["state"] == "error"
+            row["logged_fallback"] = same.get("logged_fallback", False) or bool(fallback)
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
-            return row["failed"] and not same.get("failed")
+            return row["failed"] and not same.get("failed"), "" if same.get("logged_fallback") else fallback
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""
@@ -119,7 +121,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("seen", "started", "elapsed", "play", "program", "failed", "logged_fallback")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}
