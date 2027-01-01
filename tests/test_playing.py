@@ -1,5 +1,6 @@
 """What coax's apps report as playing (POST /client/v1/playing), and how Status shows it."""
 import os
+import tempfile
 import time
 import types
 import unittest
@@ -162,6 +163,26 @@ class ReportTests(RelayCase):
         self.drm("/3/fairplay/manifest")   # the channel again
         self.send(report("p"))             # of the first play
         self.assertNotIn("app", next(iter(self.app.drm._plays.values())))
+
+
+class HistoryTests(unittest.TestCase):
+    def test_reports_after_restart_keep_or_correct_the_stored_start(self):
+        device = {"id": "one", "name": "TV"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "history.db")
+            def send(now, state, **fields):
+                plays = playing.Plays(path)
+                with mock.patch.object(time, "time", return_value=now), mock.patch.object(time, "monotonic", return_value=5):
+                    plays.note("Sam", device, "127.0.0.1", ("channel", "3"), "News", playing.read(report(state, **fields), str))
+                return plays.history(device, now + playing.PLAY_FOR, 1)[0]
+
+            send(5000, "p")
+            resumed = send(5060, "p")
+            self.assertEqual((resumed["started"], resumed["watched_s"]), (5000, 60))
+            corrected = send(5100, "p", elapsed=3840)
+            self.assertEqual((corrected["started"], corrected["watched_s"]), (1260, 3840))
+            ended = send(5110, "e")
+            self.assertEqual((ended["started"], ended["watched_s"]), (1260, 3850))
 
 
 class ReadTests(unittest.TestCase):

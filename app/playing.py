@@ -90,7 +90,7 @@ class Plays:
     @staticmethod
     def _setup(db):
         db.execute("""CREATE TABLE IF NOT EXISTS plays (
-            device TEXT, play TEXT, started INTEGER, seen REAL, finished INTEGER,
+            device TEXT, play TEXT, started REAL, seen REAL, finished INTEGER,
             kind TEXT, channel_name TEXT, title TEXT, watched_s INTEGER,
             PRIMARY KEY(device, play))""")
         db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
@@ -98,18 +98,23 @@ class Plays:
     def _remember(self, row):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
-        seconds = max(0, round(row["seen"] - row["started"]))
+        duration = max(0, row["seen"] - row["started"])
+        # Only an explicit elapsed time may correct the start saved before a server restart.
+        corrected = "elapsed" in row
         try:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
                 self._setup(db)
                 db.execute("DELETE FROM plays WHERE seen < ?", (now - 365 * 86400,))
                 db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen,
-                    finished=excluded.finished, watched_s=excluded.watched_s,
+                    started=CASE WHEN ? THEN excluded.started ELSE plays.started END,
+                    finished=excluded.finished,
+                    watched_s=CASE WHEN ? THEN excluded.watched_s
+                                   ELSE max(plays.watched_s, round(excluded.seen - plays.started)) END,
                     title=coalesce(excluded.title, plays.title)
                     WHERE excluded.seen >= plays.seen""",
-                    (row["device_id"], row["play"], int(now - seconds), now, row["state"] == "ended",
-                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), seconds))
+                    (row["device_id"], row["play"], now - duration, now, row["state"] == "ended",
+                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), round(duration), corrected, corrected))
         except sqlite3.Error as exc:
             logging.getLogger("coax.playing").warning("Cannot save device history: %s", exc)
 
