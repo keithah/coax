@@ -1353,6 +1353,9 @@ with the same commands; everything coax keeps is in `data`.
 2. **Providers.** Add a provider:
    - *Xtream Codes*: the server URL (`http://host:port`) and a username and password.
    - *M3U*: the playlist URL, and optionally an XMLTV URL.
+     Test Connection counts live HTTP and HTTPS addresses before removing duplicates. Refresh keeps
+     each address once. Both report invalid addresses they skipped. If no valid live address remains,
+     coax keeps the previous catalog.
 
    Press *Test connection*. Pick the *Stream format* (HLS unless the provider only offers MPEG-TS; see
    [HLS or MPEG-TS](#hls-or-mpeg-ts)) and how often coax refreshes the provider's channel list (*Refresh every

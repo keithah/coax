@@ -64,7 +64,7 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(self.entries[2]["group"], "Misc")
         self.assertEqual(self.entries[3]["name"], "Only TVG Name")
         bare = self.entries[4]
-        self.assertEqual(bare["name"], bare["url"])
+        self.assertEqual(bare["name"], "")
         self.assertEqual(bare["group"], "Uncategorized")
         self.assertEqual(len(self.entries), 6)
 
@@ -200,6 +200,84 @@ class DownloadTests(unittest.TestCase):
         for text in (str(failed.exception), "\n".join(logs.output)):
             self.assertIn("ConnectionError", text)
             self.assertNotIn("hunter2meow", text)
+
+    def test_rejected_responses_keep_last_catalog_and_never_notify(self):
+        provider = make_provider(self.fake.url + "/live")
+        path = catalog.cache_path("m1")
+        self.fake.set("/live", (200, {}, b"Account expired"))
+        with self.assertRaisesRegex(ProviderError, "no valid stream addresses"):
+            catalog.refresh(provider)
+        self.assertFalse(os.path.exists(path))
+        self.fake.set("/live", (200, {}, b"http://tv/u/p/1"))
+        catalog.refresh(provider)
+        with open(path, "rb") as handle:
+            previous = handle.read()
+        cached = catalog.find_stream("m1", "1")
+        hook = mock.Mock()
+        for body in (b"Account expired", b'{"error":"secret"}', b"<html>secret", b"",
+                     b"http://secret:99999/x", b"http://[secret", b"http://secret/film.mp4",
+                     gzipped(b"http://secret/new")[:-3], b"http://secret/partial"):
+            with self.subTest(body=body):
+                headers = {"Content-Length": "1024"} if body.endswith(b"/partial") else {}
+                self.fake.set("/live", (200, headers, body))
+                test = providers.test_connection(provider)
+                self.assertFalse(test["ok"])
+                with self.assertLogs("coax", "ERROR") as logs:
+                    status = providers.scheduler.refresh_provider(provider, hook)
+                self.assertFalse(status["ok"])
+                self.assertEqual(status["error"], test["error"])
+                self.assertNotIn("secret", str(logs.output) + str(status))
+                if body.endswith(b".mp4"):
+                    self.assertIn("on-demand", test["error"])
+                with open(path, "rb") as handle:
+                    self.assertEqual(handle.read(), previous)
+                self.assertIs(catalog.find_stream("m1", "1"), cached)
+        hook.assert_not_called()
+
+    def test_mixed_rows_and_clean_recovery(self):
+        provider = make_provider(self.fake.url + "/live")
+        url = "https://u:p@[::1]:8443/watch?b=%2F&a=1+2"
+        self.fake.set("/live", (200, {}, (
+            '#EXTINF:-1 group-title="Lost",Secret\nexpired\nhttp://tv/u/p/1\n'
+            'http://tv/u/p/1\nhttp://tv/movie.mp4\nhttp://host:bad\nhttp://[broken\n' + url).encode()))
+        self.assertEqual(providers.test_connection(provider), {"ok": True, "streams": 3, "skipped_invalid": 3})
+        hook = mock.Mock()
+        result = providers.scheduler.refresh_provider(provider, hook)
+        self.assertEqual((result["streams"], result["skipped_invalid"]), (2, 3))
+        report = hook.call_args.args[1]
+        self.assertEqual(report["groups"], ["Uncategorized"])
+        self.assertEqual(report["streams"][1]["url"], url)
+        self.assertEqual(report["streams"][1]["name"], "Stream " + report["streams"][1]["stream_id"])
+        self.assertNotIn("Secret", str(report))
+        self.fake.set("/live", (200, {}, b"http://tv/u/p/1\nhttp://tv/u/p/2"))
+        clean = providers.scheduler.refresh_provider(provider, hook)
+        self.assertNotIn("skipped_invalid", clean)
+        self.assertNotIn("skipped_invalid", providers.test_connection(provider))
+        self.assertEqual(clean["added_sample"], ["2"])
+        self.assertEqual(clean["removed_sample"], [report["streams"][1]["stream_id"]])
+
+    def test_invalid_authorities_controls_and_missing_url(self):
+        for url in ("relative", "/file", "rtsp://host", "https:///path", "https://host:",
+                    "http://[::1]junk", "http://host:0", "https://bad host", "http://u@@host",
+                    "http://host/\x00", "http://host/\t", "http://host/\x7f", "http://host\\foo"):
+            self.assertFalse(m3u.valid_stream_url(url), url)
+        rows = m3u.parse_lines(m3u.iter_text_lines([
+            b"#EXTINF:-1,Missing\n\n#EXTINF:-1,Good\r", b"\nhttp://live"]))["entries"]
+        self.assertEqual([row["name"] for row in rows], ["Good"])
+
+    def test_playlist_padding_and_spaces_preserve_metadata_and_id(self):
+        provider = make_provider(self.fake.url + "/live")
+        url = b"https://tv/My Channel?key=a b&n=%20"
+        info = b'#EXTINF:-1 tvg-id="news" tvg-language="English",News\n#EXTGRP:Local\n'
+        self.fake.set("/live", (200, {}, info + url))
+        expected = m3u.fetch_catalog(provider)
+        self.fake.set("/live", (200, {}, info + b"\n\t" + url + b"\t\nhttps://tv/a\tb"))
+        actual = m3u.fetch_catalog(provider)
+        self.assertEqual(actual["streams"], expected["streams"])
+        self.assertEqual(actual["groups"], ["Local"])
+        self.assertEqual(actual["streams"][0]["name"], "News")
+        self.assertEqual(actual["streams"][0]["url"], url.decode())
+        self.assertEqual(actual["skipped_invalid"], 1)
 
     def test_plain_download_dedupes_by_url(self):
         self.fake.set("/list.m3u", (200, {}, fixture_bytes("playlist.m3u")))

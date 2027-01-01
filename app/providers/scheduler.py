@@ -4,6 +4,7 @@ Everything runs on one daemon thread and every error is caught and logged; a pro
 only means the last good catalog keeps being served.
 """
 
+import datetime
 import logging
 import threading
 import time
@@ -77,7 +78,7 @@ def refresh_provider(provider, on_refresh=None, get_config=None):
     """Refresh one provider, record the outcome, never raise. Returns the summary dict."""
     pid = provider.get("id")
     started = clock()
-    summary = {"provider": pid, "at": catalog.now_iso()}
+    summary = {"provider": pid, "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")}
     try:
         result = catalog.refresh(provider, get_config=get_config) if get_config else catalog.refresh(provider)
     except catalog.StaleRefresh:
@@ -94,6 +95,8 @@ def refresh_provider(provider, on_refresh=None, get_config=None):
     summary.update(ok=True, error="", seconds=round(clock() - started, 1),
                    streams=len(result["streams"]), groups=len(result["groups"]),
                    updated=result["updated"])
+    if result.get("skipped_invalid"):
+        summary["skipped_invalid"] = result["skipped_invalid"]
     # Counts plus a small sample: full id lists of a 50k-stream provider would make every
     # Status poll multi-megabyte. The on_refresh hook still gets the full result.
     for key in ("added", "removed", "added_selected", "removed_selected"):

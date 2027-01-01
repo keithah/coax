@@ -507,7 +507,9 @@ class App:
     def _refresh(self, provider, previous=None):
         pid = provider["id"]
         started = time.time()
-        result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": now_iso()}
+        # refresh_status compares these strings with scheduled results, even within one second.
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+        result = {"provider": pid, "name": provider.get("name", ""), "started_at": now_iso(), "at": at}
         stale_error = ()
         try:
             catalog_module = lazy("app.providers.catalog")
@@ -537,6 +539,8 @@ class App:
                           added=len(report.get("added_selected") or []),
                           vanished=removed[:500], vanished_count=len(removed),
                           updated=report.get("updated", 0))
+            if report.get("skipped_invalid"):
+                result["skipped_invalid"] = report["skipped_invalid"]
             if old_ids is not None:
                 auto = self.on_refresh(provider, report)
                 if auto:

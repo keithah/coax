@@ -124,8 +124,8 @@ def test_connection(provider):
     """
     try:
         if _kind(provider) == "m3u":
-            parsed = m3u.download(provider)
-            return {"ok": True, "streams": len(parsed["entries"])}
+            rows, diagnostics = m3u.live_rows(provider)
+            return {"ok": True, "streams": len(rows), **diagnostics}
         if _kind(provider) == "fastchannels":
             from . import fastchannels
             return fastchannels.test_connection(provider)

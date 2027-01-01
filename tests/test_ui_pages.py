@@ -705,6 +705,21 @@ console.log(JSON.stringify([...kept,focus]));
         self.assertIn("Reading catalog", html)
         self.assertNotIn("undefined streams", html)
 
+    def test_skipped_address_warning_on_refresh_and_test(self):
+        src = source("providers.js")
+        helper = re.search(r"^function skippedAddresses\(.*?^}\n", src, re.S | re.M).group(0)
+        test = re.search(r"^function showTest\(.*?^}\n", src, re.S | re.M).group(0)
+        self.PROVIDER_STUBS += helper
+        p = self.fc_provider(type="m3u", refresh={"skipped_invalid": 3})
+        self.assertIn("Skipped 3 invalid stream addresses", self.provider_card(p))
+        p["refresh"] = {}
+        self.assertNotIn("Skipped", self.provider_card(p))
+        message = run(self.PROVIDER_STUBS + test + """
+const toast = (_, text) => console.log(JSON.stringify(text));
+showTest({ok:true, streams:4, skipped_invalid:1});
+""")
+        self.assertIn("Skipped 1 invalid stream address", message)
+
     def test_provider_address_hides_credentials_and_query(self):
         fn = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
         self.assertEqual(run(fn + 'console.log(JSON.stringify(redact("http://user:pass@host:80/feed?token=secret")))'),

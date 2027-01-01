@@ -208,6 +208,8 @@ def refresh(provider, get_config=None):
              len(report["added"]), len(report["removed"]), report["updated"])
     result = dict(catalog)
     result.update(report)
+    if fresh.get("skipped_invalid"):
+        result["skipped_invalid"] = fresh["skipped_invalid"]
     if new_routes:
         result["new_bridged"] = new_routes   # their DRM blocks are lifted (App.on_refresh)
     return result

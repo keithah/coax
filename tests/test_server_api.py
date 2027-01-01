@@ -749,6 +749,22 @@ class ProviderRoutes(ApiTestCase):
         self.assertEqual(self.request("GET", "/api/providers/p1/sources")[0], 400)
         self.assertEqual(self.request("PUT", "/api/providers/p1/sources", {"changes": {"fubo": {"limit": 1}}})[0], 400)
 
+    def test_manual_refresh_clears_invalid_address_count(self):
+        self.refreshed_provider()
+        catalog = self.stubs["app.providers.catalog"]
+        route = "/api/providers/p1/refresh?wait=1"
+        with unittest.mock.patch.object(self.app, "on_refresh") as hook:
+            hook.return_value = 0
+            catalog.next_catalog = dict(CATALOG, skipped_invalid=3)
+            self.assertEqual(self.request("POST", route)[1]["skipped_invalid"], 3)
+            self.assertEqual(hook.call_args.args[1]["skipped_invalid"], 3)
+            catalog.fail = True
+            self.assertFalse(self.request("POST", route)[1]["ok"])
+            hook.assert_called_once()
+            catalog.fail = False
+            catalog.next_catalog = CATALOG
+            self.assertNotIn("skipped_invalid", self.request("POST", route)[1])
+
     def test_refresh_failure_and_vanished(self):
         self.refreshed_provider()
         catalog = self.stubs["app.providers.catalog"]

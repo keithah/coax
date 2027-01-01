@@ -194,6 +194,8 @@ def parse_lines(lines):
             continue
         upper = line[:8].upper()
         if upper.startswith("#EXTM3U"):
+            pending = None
+            extgrp = ""
             header.update(parse_attributes(line[7:]))
             continue
         if upper.startswith("#EXTINF"):
@@ -209,12 +211,13 @@ def parse_lines(lines):
             # #EXTVLCOPT, #KODIPROP and comments carry nothing the catalog needs.
             continue
         # A URL line. Lines without a preceding #EXTINF are still valid streams.
-        url = line
+        # Tabs may pad a line. Embedded controls must reach validation unchanged.
+        url = raw.lstrip("\ufeff").strip(" \t")
         info = pending or {"attrs": {}, "name": ""}
         attrs = info["attrs"]
         tvg_name = attrs.get("tvg-name", "")
         entries.append({
-            "name": info["name"] or tvg_name or url,
+            "name": info["name"] or tvg_name,
             "url": url,
             "tvg_id": attrs.get("tvg-id", ""),
             "num": attrs.get("tvg-chno", "") or attrs.get("channel-number", ""),
@@ -268,14 +271,17 @@ def iter_text_lines(chunks):
                 chunk = inflater.unconsumed_tail
             chunk = b"".join(parts)
         pending += decoder.decode(chunk)
-        parts = _NEWLINE.split(pending)
-        # A CRLF split across chunks yields one extra empty line, which the parser skips.
-        pending = parts.pop()
+        # A CRLF split across chunks is one separator, never a blank URL row.
+        trailing_cr = pending.endswith("\r")
+        parts = _NEWLINE.split(pending.removesuffix("\r"))
+        pending = parts.pop() + ("\r" if trailing_cr else "")
         for part in parts:
             yield part
     if head:
         pending += decoder.decode(head)
     if inflater is not None:
+        if not inflater.eof:
+            raise ProviderError("M3U download ended before the gzip file was complete")
         pending += decoder.decode(inflater.flush())
     pending += decoder.decode(b"", final=True)
     for part in _NEWLINE.split(pending):
@@ -330,6 +336,42 @@ def _is_on_demand(url):
     return "." in name and name.rsplit(".", 1)[-1].lower() in VIDEO_EXT
 
 
+def valid_stream_url(url):
+    """Check the supplied address without rewriting it or contacting its host."""
+    if not url or re.search(r'[\x00-\x1f\x7f-\x9f]', url):
+        return False
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
+            return False
+    except ValueError:
+        return False
+    # urlsplit accepts stray text around an IPv6 literal and an empty port.
+    if parts.netloc.count("@") > 1 or re.search(r'[\s\\<>"{}|^`]|%(?![\da-fA-F]{2})', parts.netloc):
+        return False
+    authority = parts.netloc.rsplit("@", 1)[-1]
+    return bool(re.fullmatch(r"(?:\[[^\[\]]+\]|[^:\[\]]+)(?::[0-9]+)?", authority))
+
+
+def live_rows(provider):
+    """Return eligible rows before deduplication, plus optional operator diagnostics."""
+    rows = []
+    invalid = excluded = 0
+    for entry in download(provider)["entries"]:
+        url = entry.get("url")
+        if not valid_stream_url(url):
+            invalid += 1
+        elif _is_on_demand(url):
+            excluded += 1
+        else:
+            rows.append(entry)
+    if not rows:
+        if excluded:
+            raise ProviderError("M3U playlist has only on-demand videos and no live streams")
+        raise ProviderError("M3U playlist has no valid stream addresses")
+    return rows, {"skipped_invalid": invalid} if invalid else {}
+
+
 def fetch_catalog(provider):
     """Download the playlist and return {"groups": [...], "streams": [...]}.
 
@@ -337,8 +379,7 @@ def fetch_catalog(provider):
     not yet taken in this playlist, so ids stay the same across refreshes even when tokens
     or credentials in the URLs rotate.
     """
-    parsed = download(provider)
-    live_entries = [e for e in parsed["entries"] if not _is_on_demand(e.get("url"))]
+    live_entries, diagnostics = live_rows(provider)
     groups = []
     seen_groups = set()
     seen_urls = set()
@@ -366,9 +407,14 @@ def fetch_catalog(provider):
         if entry["group"] not in seen_groups:
             seen_groups.add(entry["group"])
             groups.append(entry["group"])
+        attrs = entry.get("attrs") or {}
+        feed = {field: attrs[attr] for attr, field in (
+            ("tvg-language", "language"), ("tvg-country", "country"), ("tvg-region", "region"),
+            ("tvg-shift", "shift"), ("tvg-name", "alias")) if attrs.get(attr)}
         streams.append({
+            **({"feed": feed} if feed else {}),
             "stream_id": sid,
-            "name": entry["name"],
+            "name": entry["name"] or f"Stream {sid}",
             "group": entry["group"],
             "logo": entry["logo"],
             "tvg_id": entry["tvg_id"],
@@ -376,7 +422,7 @@ def fetch_catalog(provider):
             "url": entry["url"],
             "format": stream_format_for_url(entry["url"]),
         })
-    return {"groups": groups, "streams": streams}
+    return {"groups": groups, "streams": streams, **diagnostics}
 
 
 def _python_replacement(replace):
