@@ -505,7 +505,8 @@ class Ads:
                 if isinstance(url, bytes):
                     self._sources[viewer] = {"at": now, "uid": uid, "play": play, "dash": True, "marked": marked or _dash_cues(url)}
                 return
-            self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
+            self._sources[viewer] = {"at": now, "uid": uid, "play": play, "provider": provider, "url": url,
+                                     "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
 
@@ -514,8 +515,8 @@ class Ads:
         if _dash_cues(body):
             with self._lock:
                 source = self._sources.get(viewer)
-                if source and source.get("dash") and source["uid"] == uid and source.get("play") is play:
-                    source["marked"] = True
+                if source and source["uid"] == uid and source["play"] is play and (play is not None or source.get("dash")):
+                    source.update(dash=True, marked=True)
 
     def _announced(self, source):
         """[[start, end or None]], as times of day."""

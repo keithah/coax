@@ -1052,6 +1052,14 @@ class WarpTests(RelayCase):
                 found.setdefault(period.get("id"), {}).setdefault((item.tag.rpartition("}")[2], item.get("id")), item)
         return body, found
 
+    def test_previous_warp_manifest_cannot_mark_a_restarted_dash_play(self):
+        old = self.dash(DASH_MPD)
+        self.dash(DASH_MPD)
+        self.source[DASH] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        self.manifest(old)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer]["marked"])
+
     def test_later_manifest_cues_block_handoff(self):
         location = self.dash(DASH_MPD)
         self.manifest(location)

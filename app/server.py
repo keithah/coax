@@ -3481,7 +3481,7 @@ class Handler(BaseHTTPRequestHandler):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
         if not own:
             self._drm_play(uid, channel, system, self._drm_asked)
-            self._ads_in(uid, provider, url)
+            self._ads_in(uid, provider, url, self._drm_noted)
         elif self.app.drm.refresh(viewer, play, int(uid), system) and isinstance(url, bytes):
             self.app.ads.dash_update(viewer, int(uid), url, play)
         self._remember_rewind(provider, entry, system, states, kept, early)
@@ -3496,9 +3496,9 @@ class Handler(BaseHTTPRequestHandler):
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
-    def _ads_in(self, uid, provider, url, proxies=None):
+    def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
-        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies, self._drm_noted)
+        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies, play)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
@@ -3533,20 +3533,22 @@ class Handler(BaseHTTPRequestHandler):
             with self._drm_step(channel, system, step):
                 url = self.app.drm.manifest(provider, found, history=kept)
         self._remember_rewind(provider, entry, system, states, kept)
-        self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
+        play = os.urandom(16).hex() if dash else None
+        self._ads_in(uid, provider, url, play, self._warp())
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
             url = drmrelay.at_fastchannels(provider, found["manifest"])
-        url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
+        url = self._drm_playlist(uid, system, provider, url, "warp", play)
         if "as" in self.query:
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
-    def _drm_playlist(self, uid, system, provider, url, way, ending="m3u8"):
+    def _drm_playlist(self, uid, system, provider, url, way, play=None):
         """coax's own address of the playlist or DASH manifest at url, of the channel's way "warp" or "live"."""
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         # A DASH Location can change on every refresh and belongs to just this play.
-        origin = (provider["id"], url, os.urandom(16).hex()) if ending == "mpd" else (provider["id"], url)
+        origin = (provider["id"], url, play) if play else (provider["id"], url)
+        ending = "mpd" if play else "m3u8"
         name = self.app.renditions.name("drm/" + uid, url, origin, ending)
         return "%s/client/v1/drm/%s/%s/%s/%s%s" % (self._xc_base(), uid, system, way, name, "?t=" + token if token else "")
 
@@ -3569,6 +3571,9 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_failed(channel, system, "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
         (url, origin), is_list, is_mpd = found, name.endswith(".m3u8"), name.endswith(".mpd")
+        if is_mpd:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(viewer)
         jar = lambda: self.app.drm.cookies((origin[0], origin[-1]))   # noqa: E731 - one per manifest, never per provider
         asked = self.headers.get("Range") or ""
         asked = asked if not (is_list or is_mpd) and re.fullmatch(r"bytes=\d+-\d*", asked) else None
@@ -3593,7 +3598,8 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
-                self.app.ads.dash_update(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), body)
+                if self.app.drm.refresh(viewer, play, int(uid), system):
+                    self.app.ads.dash_update(viewer, int(uid), body, origin[2])
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -3641,7 +3647,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list or is_mpd:
-            self._drm_play(uid, channel, system, self._drm_asked)
+            if is_list:
+                self._drm_play(uid, channel, system, self._drm_asked)
             headers["Vary"] = "Accept-Encoding"
             # Some list hours of video, a t= on every line, and a player reads them again every few seconds.
             if re.search(r"(?i)\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self.headers.get("Accept-Encoding") or ""):
