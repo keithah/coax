@@ -2826,7 +2826,8 @@ Removing a profile signs its devices out.
 to switch to that profile. **Set one on the main profile** if another profile is meant to limit someone: without it,
 anyone on that account can switch to the main profile and leave the limit behind. A device opened with a PIN has all
 the rights of that profile, even if it was linked or signed in with fewer, until it switches profile or the PIN is
-changed or removed. A TV linked from such a device with a lower role picked is held to that role. Without a PIN,
+changed or removed. A TV paired through *Away from home* stays a Viewer even with a PIN.
+A TV linked locally from such a device with a lower role picked is held to that role. Without a PIN,
 switching never gives a device a higher role than it was linked or signed in with. It can give more channels: a
 profile's channel limits hold only if every other profile that can play a channel it cannot, the main one included,
 has a PIN. A PIN
@@ -2874,10 +2875,11 @@ address.
 an account's name and password. What it may do is the account's role (see [Remote access](#remote-access)), and what
 it may watch is set on the [Users](#users) page.
 
-**Linking a TV.** Six digits mean *Away from home* and always require a signed-in account.
-The following instructions cover local codes, which contain at least one letter.
+**Linking a TV.** For an eight-character code, follow [Away from home](#away-from-home-on-apple-tv-and-android-tv).
+Approval requires a signed-in account and gives the TV Viewer access only. If the TV shows six digits,
+get a new code. coax no longer accepts those codes.
 
-Instead of typing a password with a remote, the TV shows a 6-character code. On a phone or computer
+A local code has six characters including at least one letter. On a phone or computer
 open *Settings > Access > Link a TV* (or `/link.html` on coax's address), type the code and choose what the TV may do.
 Signed in, the TV joins your account, with at most your own role. **At home without a sign-in the TV always joins the
 default user**, and the page asks for that user's PIN when its main profile has one. To put a TV on someone's account,
@@ -3191,11 +3193,12 @@ work without the pairing service. Enabling a tunnel does not enable discovery.
    tunnel. Turn on **Enable Away from home pairing** and save. Open **Link a TV**
    to check registration.
 3. On the TV choose **Away from home > Pair with a code**. Leave the eight characters
-   on screen while you approve the TV. They expire in ten minutes.
+   on screen while you approve the TV. They expire in ten minutes. **Only approve a code
+   you can see on your own TV.** Never approve one someone sent you.
 4. On the same Wi-Fi, open the signed-in coax app on your iPhone or Android
    phone. Match the code in **Link nearby TV?** to the one on your TV before
-   choosing **Link TV**. The TV gets viewer access. On the TV check the server
-   address and choose **Connect**. Away-paired TVs cannot elevate using a profile PIN,
+   choosing **Link TV**. The TV gets Viewer access. Choose **Connect** on the TV
+   only if its HTTPS address matches the one shown after approval. Away-paired TVs cannot elevate using a profile PIN,
    change the account, or approve another device. Use a password sign-in or appropriate local pairing for higher privileges.
 
 The TV advertises its public code on the local network only while showing it.
@@ -3225,7 +3228,7 @@ sign-in, open the public HTTPS address to sign in. You can leave
   in **Settings > Access**. Reload **Link a TV** and retry the same code.
 - If coax is renewing discovery, wait a few seconds. For **Too many remote
   pairing attempts**, wait a minute. In either case, retry the same code
-  before it expires.
+  before it expires. If coax says to wait 15 minutes, get a fresh code after the wait.
 - If discovery is unavailable or the code has expired, get a new code on
   the TV or choose **Connect manually**.
 

@@ -481,7 +481,8 @@ paths:
       description: |
         Send `id`, or `name`. With a token the device keeps it and opens that profile of its own user. A profile with
         a PIN needs it; opened with its PIN, the device's own limit does not hold, only the profile's and the user's
-        role. `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
+        role. TVs paired through Away from home stay Viewers even with a PIN.
+        `role` in the answer is what the device can do as it; a changed PIN has to be sent again. Without a
         token, at home while `signin_at_home` is false, it makes a device on the default user and returns its token.
         That device can do at most what the default user's role allows: read `role`.
       security: [{device: []}, {}]
@@ -575,6 +576,7 @@ paths:
     post:
       summary: "Link a TV without typing a password: get a code to show on the screen."
       description: |
+        This endpoint issues local codes. Away from home uses the pairing service's v2 `/start`.
         Show `user_code` and the page to type it on, `<server>/link.html`. Upper case and a space in the middle are
         fine to show. A QR code of `<server>/link.html?code=<user_code>` opens that page with the code filled in; use
         an address the phone can reach, and put nothing else in it. Never show or log `device_code`. A restart of coax drops the codes: a poll then says `expired`.
@@ -622,6 +624,10 @@ paths:
     post:
       summary: Check for approval and collect the device token once.
       description: |
+        For Away from home, poll the pairing service with the private ticket. Show the returned HTTPS
+        address on the TV and ask the viewer to confirm it matches the address shown after approval.
+        Check that `/client/v1/server` returns the same `id` as the pairing service. Only after both
+        checks may the TV send its secret directly to that server. Discard the secret on cancellation.
         Remote polls return `pending` while the server confirms readiness with the pairing service
         or registration has lapsed at the same address. Keep polling while the approval is valid.
         If the approved HTTPS address changes or discovery stops before redemption, the grant expires.
@@ -664,8 +670,10 @@ paths:
       summary: "Link the TV that shows this code to the caller's account."
       description: |
         Asked with a device's token or by the web page `/link.html`: the TV goes on the caller's user and open profile.
-        Six digits require a signed-in account even at home. They use the browser session or signed-in device
-        and default to viewer access. A home guest or a device on the default user gets 403.
+        For Away from home, show the eight characters and ask the user to confirm they match their TV
+        before submitting, even for a prefilled or nearby code. Require a signed-in account even at home.
+        The TV receives Viewer access only. Approval lasts for the remaining time on the original ten-minute code.
+        If the TV shows six digits, get a new code.
         A browser requesting its own account without a session gets 401.
         For local codes without a token at home while `signin_at_home` is false it goes on the default user, at that user's role; to put
         a TV on a named user, sign in as them. When the default user's main profile has a PIN (`pin` in
@@ -690,7 +698,9 @@ paths:
                 pin: {type: string, pattern: "^[0-9]{4,8}$", description: "Without a sign-in only: the PIN of the default user's main profile, when it has one."}
       responses:
         "200":
-          description: The TV can collect its token on the next poll. Show the device name and compare away_url with the TV before connecting.
+          description: |
+            Show the device name. For remote approvals, also display `away_url` so the viewer can
+            compare it with the TV before connecting. The TV may still receive `pending` on its next poll.
           content:
             application/json:
               schema:
@@ -706,13 +716,17 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403":
-          description: Six digits without a signed-in account (including a default user's device), a wrong, used or expired code, a role above the caller's, or a missing or wrong PIN.
+          description: |
+            A remote approval without a named account or with a role above Viewer, any approval by
+            a remote-paired TV, a wrong, used or expired code, a role above the caller's, or a missing or wrong PIN.
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Error"}
         "429":
           description: |
             Ten wrong codes or failed sign-ins from this address in 15 minutes, or ten wrong PINs.
+            For "Too many pairing attempts", the address or account reached ten attempts in 15 minutes.
+            Wait 15 minutes and get a new code.
             For "Too many remote pairing attempts", the service has not consumed the code.
             Wait one minute and retry the same code if it is still valid.
           content:
