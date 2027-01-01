@@ -3229,7 +3229,8 @@ class HlsServingTests(unittest.TestCase):
 
     def test_engine_death_closes_the_serving_session(self):
         cfg = hls_config([("fc", "x")], lines=(0,))
-        h, eng = make(cfg, "--exit-after", "0.3")
+        # HLS leaves stdout unread. One packet per tick fits even a 4 KiB pipe until exit.
+        h, eng = make(cfg, "--rate", str(188 * 50), "--exit-after", "0.3")
         session, _ = h.hls_session("uuid-1", "ip", "ua")
         self.assertIsNotNone(session)
         self.assertTrue(wait_for(lambda: session.proc is not None, 5))

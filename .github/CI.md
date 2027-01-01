@@ -2,13 +2,33 @@
 
 coax has two GitHub Actions workflows in `.github/workflows/`. Both run on GitHub-hosted runners and use no
 custom secrets: the only credential is the automatic `GITHUB_TOKEN`. They work in any repository without
-edits; the image name comes from the repository itself.
+edits; the published image name comes from the repository itself.
 
 ## The workflows
 
 ### `tests.yml`: unit tests on every push and pull request
 
 - Runs `python -m unittest discover tests -v` on Python 3.11 and 3.13.
+- The separate `continuity` job runs the default HLS and MPEG-TS manual switches with Jellyfin
+  FFmpeg 8.1.3 from a public coax image pinned by digest. Docker mounts the checkout read-only
+  at `/src` and runs the checked-out tests and engines as the runner's non-root user.
+  Keep the tuner step limit (10 minutes) below the job limit (15 minutes) so a stalled
+  test leaves time to upload captures.
+  Failed synthetic captures go to a separate runner temp directory. On failure, download
+  `continuity-<attempt>` from the run summary within three days if captures were produced.
+  Missing or mismatched FFmpeg fails the job. Only the extended cases should skip.
+  When changing the FFmpeg pin, first update `JELLYFIN_FFMPEG` (including the package revision)
+  and the amd64 and arm64 SHA-256 values together in `Dockerfile`. Run `image.yml` only on a trusted,
+  reviewed branch containing that change. Set `tag` to `test` and leave `version` blank.
+  Use the trial image’s digest and FFmpeg version in `tests.yml`.
+  Update every image digest in the
+  [playback checks](../docs/playback-guide-regression.md) and the current version requirement.
+  Leave recorded benchmark results and their versions intact. Update the version here, in the
+  stack description in `AGENTS.md`, in “Facts and numbers” in `CLAUDE.md` (current version only),
+  and in the checks in `tests/test_playback_continuity.py`,
+  `tests/test_quality_ffmpeg.py` and `scripts/benchmark-screens.py`.
+  Before publishing `latest`, verify in the `continuity` job log that both switch tests ran and passed.
+  The playback checks also describe the two open synthetic faults.
 - One run per ref and event. A newer push to a branch cancels the older push run, and a
   newer pull request run cancels the older run for that pull request, so runs for commits
   already replaced stop instead of taking runners. A push and a pull request never cancel
@@ -32,7 +52,8 @@ edits; the image name comes from the repository itself.
 
 ### `image.yml`: build and publish the Docker image (manual only)
 
-Pushes never publish an image. You run it by hand from **Actions > image > Run workflow** on `main`, with:
+Pushes never publish an image. Open **Actions > image > Run workflow** and select `main` for every build
+except an FFmpeg trial. For that trial, follow the [FFmpeg pin instructions above](#testsyml-unit-tests-on-every-push-and-pull-request).
 
 - `version`: a release number such as `1.2.0`. It becomes an image tag and the version shown in the web UI.
 - `tag`: an extra tag, `latest` by default. Use `test` or `beta` for trial builds.
@@ -53,7 +74,7 @@ It has three jobs:
 
 1. **Push the repository.** Actions are on by default for a new repository. If the Actions tab says workflows
    are disabled, enable them under **Settings > Actions > General**.
-2. **Check the tests.** The first push triggers `tests.yml`. Confirm both Python versions pass.
+2. **Check the tests.** The first push triggers `tests.yml`. Confirm both Python versions and `continuity` pass.
 3. **Publish the first image.** Run **Actions > image > Run workflow** with a version (e.g. the next release)
    and `tag` = `latest`. The job declares `packages: write` itself, so no token or secret has to be created.
 4. **Make the package public.** GHCR creates a new package as **private**, so anonymous `docker pull` fails until

@@ -1,0 +1,644 @@
+"""Continuity of one HTTP response, from a local provider to the tuner client."""
+
+import array
+import http.client
+import http.server
+import itertools
+import json
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from time import monotonic, sleep
+from unittest import mock
+
+from app import config as settings
+from app import hub, server, share
+from tests.fixtures.hub.support import (
+    EngineCommand,
+    channel,
+    config,
+    fake_stream_url,
+    provider,
+)
+from tests.test_quality_ffmpeg import VERSION
+
+extended = unittest.skipUnless(os.getenv("COAX_TEST_EXTENDED") == "1", "set COAX_TEST_EXTENDED=1 for long outages")
+
+
+def generate(folder, source):
+    # At the middle scan line, 16 luma cells encode a sync bit, source and 14-bit frame number.
+    bars = ["drawbox=x=0:y=0:w=20:h=ih:color=white:t=fill"]
+    if source == "b":
+        bars.append("drawbox=x=20:y=0:w=20:h=ih:color=white:t=fill")
+    for bit in range(14):
+        bars.append(f"drawbox=x={40 + 20 * bit}:y=0:w=20:h=ih:color=white:t=fill:enable='bitand(n,{1 << bit})'")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=320x180:r=25",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=exprs='lt(mod(t,1),0.06)*sin(2*PI*880*t)':s=48000",
+            "-vf",
+            ",".join(bars),
+            "-t",
+            "600",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-threads",
+            "2",
+            "-g",
+            "50",
+            "-c:a",
+            "aac",
+            "-ac",
+            "2",
+            "-output_ts_offset",
+            "5000",
+            "-f",
+            "hls",
+            "-hls_time",
+            "2",
+            "-hls_list_size",
+            "0",
+            source + ".m3u8",
+        ],
+        cwd=folder,
+        check=True,
+        timeout=90,
+    )
+
+
+class FeedServer(http.server.ThreadingHTTPServer):
+    # server_close joins these readers before the class removes the segments.
+    daemon_threads = False
+
+    def __init__(self, folder, handler=None):
+        super().__init__(("127.0.0.1", 0), handler or LocalFeed)
+        self.folder = folder
+        self.floor = 0
+        self.down = set()
+        self.paused = False
+        self.start = monotonic()
+        self.stopping = threading.Event()
+
+    def shutdown(self):
+        self.stopping.set()
+        super().shutdown()
+
+
+class LocalFeed(http.server.BaseHTTPRequestHandler):
+    timeout = 5  # Bound a blocked socket write during teardown.
+
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        try:
+            self.serve()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def serve(self):
+        fixture = self.server
+        name = self.path[1:]
+        source = name[:1]
+        if source not in ("a", "b") or not (
+            name in (source + ".ts", source + ".m3u8") or name.endswith(".ts") and name[1:-3].isdigit()
+        ):
+            self.send_error(404)
+            return
+        while fixture.paused:
+            if fixture.stopping.wait(0.05):
+                return
+        if source in fixture.down:
+            self.send_error(500)
+            return
+        end = int((monotonic() - fixture.start) // 2) + 15
+        first = max(end - 15, fixture.floor if source == "b" else 0)
+        if name.endswith(".m3u8"):
+            body = f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{first}\n"
+            body += "".join(f"#EXTINF:2.0,\n{source}{i}.ts\n" for i in range(first, end))
+            data = body.encode()
+        elif name == source + ".ts":
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp2t")
+            self.end_headers()
+            i = first
+            while not fixture.stopping.is_set() and source not in fixture.down and i < 300:
+                if fixture.paused or i >= 15 + (monotonic() - fixture.start) / 2:
+                    fixture.stopping.wait(0.05)
+                    continue
+                self.wfile.write((fixture.folder / f"{source}{i}.ts").read_bytes())
+                i += 1
+            return
+        else:
+            data = (fixture.folder / name).read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+class Capture:
+    def __init__(self, port, number, path):
+        self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
+        self.conn.request("GET", f"/stream/uuid-{number}.ts")
+        self.socket = self.conn.sock
+        self.body = self.conn.getresponse()
+        if self.body.status != 200:
+            raise AssertionError(self.body.status)
+        self.size = self.nulls = self.pictures = 0
+        self.path = path
+        self.worker = threading.Thread(target=self.read, daemon=True)
+        self.worker.start()
+
+    def read(self):
+        pending = b""
+        with self.path.open("wb", buffering=0) as out, self.path.with_suffix(".csv").open("w") as times:
+            while data := self.body.read1(65536):
+                out.write(data)
+                self.size += len(data)
+                pending += data
+                end = len(pending) // 188 * 188
+                for i in range(0, end, 188):
+                    p = pending[i : i + 188]
+                    if p[0] != 71:
+                        raise AssertionError(f"sync lost at {self.size - len(pending) + i}")
+                    self.nulls += (p[1] & 31, p[2]) == (31, 255)
+                    if p[1] & 64:
+                        off = 4 + (p[4] + 1 if p[3] & 32 else 0)
+                        self.pictures += p[off : off + 4] == b"\0\0\1\xe0"
+                pending = pending[end:]
+                print(monotonic(), self.size, self.nulls, self.pictures, sep=",", file=times)
+
+    def close(self):
+        if self.worker.is_alive():
+            self.socket.shutdown(socket.SHUT_RDWR)
+            self.worker.join(3)
+        self.body.close()
+        self.conn.close()
+
+
+@unittest.skipUnless("version 8.1.3" in VERSION, "requires pinned FFmpeg")
+class Tuner(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = Path(tempfile.mkdtemp())
+        cls.addClassCleanup(shutil.rmtree, cls.folder)
+        for source in "ab":
+            generate(cls.folder, source)
+
+    def listen(self, web):
+        self.addCleanup(web.server_close)
+        self.addCleanup(web.shutdown)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        return web.server_port
+
+    def mark(self, stage):
+        s = self.session
+        record = {
+            "stage": stage,
+            "time": monotonic(),
+            "source": s.cur_key,
+            "process": s.proc and s.proc.pid,
+            "reserve": self.h._live_reserve(s),
+            "pictures": self.client.pictures,
+            "size": self.client.size,
+            "nulls": self.client.nulls,
+            "silence": s.no_video,
+            "screen": bool(s.screen),
+            "segment": int((monotonic() - self.feed.start) // 2) + 15,
+            "events": [(e["t"], e["kind"]) for e in list(s.events)],
+        }
+        with (self.work / "manifest.jsonl").open("a") as f:
+            print(json.dumps(record), file=f)
+        return record
+
+    def wait(self, stage, condition, seconds=120):
+        until = monotonic() + seconds
+        while not condition():
+            if monotonic() >= until or not self.client.worker.is_alive():
+                self.fail((self.work, self.mark(stage + " failed")))
+            sleep(0.1)
+        self.assertTrue(self.client.worker.is_alive())
+        self.mark(stage)
+
+    def tune(self, fmt, preset="off", backup=False):
+        self.work = Path(tempfile.mkdtemp(prefix=f"continuity-{fmt}-{preset}-", dir=os.getenv("COAX_TEST_OUTPUT")))
+        feed = self.feed = FeedServer(self.folder)
+        base = f"http://127.0.0.1:{self.listen(feed)}/"
+        self.number = 9400 + (fmt == "ts") + 2 * backup + 4 * (preset != "off")
+        refs = [("p1", "a"), ("p2", "b")][: 1 + backup]
+        cfg = config([provider(p, 1, fmt=fmt) for p, _ in refs], [channel(self.number, refs)], transcode=preset)
+        path = self.work / "config.json"
+        path.write_text(json.dumps(cfg))
+        self.enterContext(mock.patch.dict(os.environ, COAX_CONFIG=str(path)))
+        self.h = hub.Hub(lambda: cfg, stream_url=lambda p, l, key: base + key + (".ts" if fmt == "ts" else ".m3u8"))
+        self.addCleanup(self.h.shutdown)
+        self.h.port = self.listen(server.make_server(server.App(settings.ConfigStore(str(path)), self.h), "127.0.0.1", 0))
+        self.client = Capture(self.h.port, self.number, self.work / "viewer.ts")
+        self.addCleanup(self.client.close)
+        (self.session,) = self.h._sessions
+        self.wait("control", lambda: self.client.pictures >= 160 and (self.h._live_reserve(self.session) or 0) >= 4, 40)
+
+    def repeat(self, fmt):
+        self.tune(fmt)
+        s = self.session
+        for _ in range(2):
+            self.feed.down.add("a")
+            self.mark("offline")
+            self.wait("message", lambda: s.screen and s.no_video >= hub.SCREEN_AFTER)
+            n = self.client.pictures
+            self.wait("showing", lambda n=n: self.client.pictures >= n + 75)
+            self.feed.down.clear()
+            self.mark("online")
+            self.wait("resuming", lambda: not s.screen and s.no_video < 1)
+            n = self.client.pictures
+            self.wait("stable", lambda n=n: self.client.pictures >= n + 200 and not s.screen)
+        second = Capture(self.h.port, self.number, self.work / "second.ts")
+        self.addCleanup(second.close)
+        self.wait("shared", lambda: second.pictures >= 40 and len(self.h.status()[0]["clients"]) == 2, 12)
+        second.close()
+        n = self.client.pictures
+        self.wait("alone", lambda: self.client.pictures >= n + 60 and len(self.h.status()[0]["clients"]) == 1, 12)
+        self.finish()
+
+    @extended
+    def test_repeat_ts(self):
+        self.repeat("ts")
+
+    @extended
+    def test_repeat_hls(self):
+        self.repeat("hls")
+
+    @extended
+    def test_recording(self):
+        self.tune("ts")
+        s = self.session
+        s._watch("[tsloop x] recording: Channels DVR is recording this channel")
+        self.feed.down.add("a")
+        self.mark("offline")
+        self.wait("recording stalled", lambda: s.stuck_at and s.no_video > hub.SCREEN_AFTER + 1)
+        self.assertTrue(s.recording)
+        self.assertIsNone(s.screen)
+        self.feed.down.clear()
+        self.mark("online")
+        n = self.client.pictures
+        self.wait("stable", lambda: self.client.pictures >= n + 200)
+        self.finish()
+
+    def takeover(self, fmt, preset):
+        self.tune(fmt, preset, True)
+        s = self.session
+        process = s.proc
+        self.feed.paused = True
+        self.mark("pause")
+        n = self.client.pictures
+        self.wait("covered", lambda: self.client.pictures >= n + 20, 4)
+        self.feed.paused = False
+        self.assertIs(s.proc, process)
+        self.assertEqual(s.transcoded, preset != "off")
+        self.assertFalse(s.screen)
+        self.assertEqual(s.cur_key, ("p1", "a"))
+        self.feed.down.add("a")
+        fault = self.mark("offline")
+        if not os.environ.get("COAX_TEST_OVERLAP"):
+            self.feed.floor = fault["segment"]
+            self.wait("backup published", lambda: int((monotonic() - self.feed.start) // 2) + 15 > self.feed.floor, 4)
+        if preset == "off":
+            self.h.switch(self.number, 0, "p2", "b")
+        self.wait("backup", lambda: s.cur_key == ("p2", "b"))
+        n = self.client.pictures
+        self.wait("stable", lambda: self.client.pictures >= n + 400)
+        self.finish()
+
+    def test_switch_hls(self):
+        self.takeover("hls", "off")
+
+    def test_switch_ts(self):
+        self.takeover("ts", "off")
+
+    @extended
+    def test_auto_hls(self):
+        self.takeover("hls", "720p25")
+
+    @extended
+    def test_auto_ts(self):
+        self.takeover("ts", "720p25")
+
+    def finish(self):
+        # Automatic cross-provider failover retains the home slot for failback.
+        expected = 2 if self.session.transcoded and self.session.cur_key[0] == "p2" else 1
+        self.assertEqual(sum(line["used"] for line in self.h.line_status()), expected)
+        proc = self.session.proc
+        self.client.close()
+        until = monotonic() + 10
+        while self.h._sessions and monotonic() < until:
+            sleep(0.1)
+        self.assertFalse(self.h._sessions)
+        self.assertIsNotNone(proc.poll())
+        self.assertFalse(any(line["used"] for line in self.h.line_status()))
+        with self.subTest(capture=str(self.work)):
+            inspect_capture(self.work)
+            shutil.rmtree(self.work)
+
+
+def unwrapped(ticks):
+    wrap = 1 << 33
+    prev = None
+    for tick in ticks:
+        if prev is not None:
+            tick = prev + (tick - prev + wrap // 2) % wrap - wrap // 2
+            if tick < prev:
+                raise AssertionError(f"backwards clock {prev} -> {tick}")
+        yield tick
+        prev = tick
+
+
+def inspect_capture(folder):
+    path = folder / "viewer.ts"
+
+    def read(*args):
+        with (folder / "decoder.log").open("ab") as errors:
+            return subprocess.check_output(args, stderr=errors, timeout=60)
+
+    probe = json.loads(
+        read(
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "packet=stream_index,dts:frame=stream_index,pts,nb_samples",
+            "-of",
+            "json",
+            str(path),
+        )
+    )
+    frames = [[], []]
+    clocks = [[], []]
+    for item in probe["packets_and_frames"]:
+        index = item["stream_index"]
+        if item["type"] == "packet":
+            if "dts" in item:
+                clocks[index].append(item["dts"])
+        else:
+            frames[index].append(item)
+    for name, track in zip(("video", "audio"), clocks):
+        if not track:
+            raise AssertionError(f"missing {name} decode timestamps")
+        try:
+            list(unwrapped(track))
+        except AssertionError as exc:
+            raise AssertionError(f"{name} DTS {exc}") from exc
+    video, sound = [list(unwrapped(f["pts"] for f in track)) for track in frames]
+    bars = read(
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-vf",
+        "scale=16:1:flags=neighbor,format=gray",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "rawvideo",
+        "-",
+    )
+    pcm = array.array("h", read("ffmpeg", "-v", "error", "-i", str(path), "-ac", "1", "-f", "s16le", "-"))
+    pulses = []
+    pos = 0
+    for tick, frame in zip(sound, frames[1]):
+        end = pos + frame["nb_samples"]
+        if not pulses or tick - pulses[-1] > 45000:
+            start = next((j for j, v in enumerate(pcm[pos:end]) if abs(v) > 4000), None)
+            if start is not None:
+                pulses.append(tick + start * 90000 / 48000)
+        pos = end
+    if len(pcm) != pos or len(bars) != len(video) * 16:
+        raise AssertionError(("decode length", pos, len(pcm), len(video), len(bars)))
+    runs = []
+    for i, tick in enumerate(video):
+        cells = bars[i * 16 : i * 16 + 16]
+        kind = "screen" if cells[0] < 128 else "b" if cells[1] > 128 else "a"
+        seq = sum((value > 128) << k for k, value in enumerate(cells[2:]))
+        if not runs or kind != runs[-1][0]:
+            runs.append((kind, []))
+        runs[-1][1].append((seq, tick))
+    manifest = [json.loads(row) for row in (folder / "manifest.jsonl").read_text().splitlines()]
+    stages = [row["stage"] for row in manifest]
+    recording = "recording stalled" in stages
+    expected = ["a", "b"] if "backup" in stages else ["a"] if recording else ["a", "screen", "a", "screen", "a"]
+    if [kind for kind, run in runs] != expected:
+        raise AssertionError(("source order", [(k, len(r)) for k, r in runs]))
+    if recording:
+        # The recorded channel has no visible boundary. Split using provider time.
+        run = runs[0][1]
+        boundary = max(range(1, len(run)), key=lambda i: run[i][0] - run[i - 1][0])
+        runs = [("a", run[:boundary]), ("a", run[boundary:])]
+    faults = iter(row for row in manifest if row["stage"] == "offline")
+    restores = iter(row for row in manifest if row["stage"] in ("online", "backup"))
+    previous = control = None
+    for kind, run in runs:
+        if len(run) < 50:
+            raise AssertionError(("short run", kind, len(run)))
+        if kind == "screen":
+            continue
+        first, last = run[0][0], run[-1][0]
+        if previous is not None:
+            fault, restore = next(faults), next(restores)
+            if first <= previous:
+                raise AssertionError(f"replayed sequence {previous} -> {first}")
+            # A published segment spans 50 frames. A reconnect may consume the current segment.
+            if "backup" in stages and fault["pictures"] > len(runs[0][1]) + 1:
+                raise AssertionError("primary ended before injected failure")
+            if previous > (fault["segment"] + 1) * 50 or first > (restore["segment"] + 1) * 50:
+                raise AssertionError(("gap outside outage", previous, first, fault, restore))
+        previous = last
+        for i, ((a, t), (b, u)) in enumerate(itertools.pairwise(run)):
+            # At disconnect a reference picture can precede its intervening B frames on the wire.
+            # Only the final decoded pair beyond the last DTS is outside this response's decode window.
+            if kind == "b" and i == len(run) - 2 and t >= clocks[0][-1] and 1 < b - a <= 4 and u - t == (b - a) * 3600:
+                continue
+            if b - a not in (0, 1) or u - t > 7200:
+                raise AssertionError(("sequence or clock gap", kind, i, a, b, t, u))
+            if i >= 25 and b == run[i - 25][0]:
+                raise AssertionError(("frozen sequence", kind, b))
+        offsets = [
+            round((min(pulses, key=lambda p: abs(p - tick)) - tick) * 48000 / 90000) for seq, tick in run[25:-25] if seq % 25 == 0
+        ]
+        if len(offsets) < 2:
+            raise AssertionError(("missing pulse anchors", kind, len(run)))
+        if control is None:
+            control = offsets[0]
+        with (folder / "offsets.jsonl").open("a") as f:
+            print(json.dumps({"source": kind, "first": first, "last": last, "samples": offsets}), file=f)
+        # 25 fps at 48 kHz, plus one AAC access unit.
+        if max(abs(v - control) for v in offsets) > 48000 // 25 + 1024:
+            raise AssertionError(("pulse drift in samples", control, offsets))
+
+
+class PacketLog:
+    """The fake producer writes a fresh packet counter after each restart."""
+
+    def __init__(self, channel_id):
+        self.channel_id = channel_id
+        self.producer = self.number = None
+        self.pending = b""
+
+    def accept(self, data):
+        data = self.pending + data
+        end = len(data) // 188 * 188
+        for i in range(0, end, 188):
+            packet = data[i : i + 188]
+            if packet[:4] == b"G\x1f\xff\x10":
+                continue
+            number = int.from_bytes(packet[1:5], "big")
+            source, producer = packet[5:7]
+            if packet[0] != 71 or source != self.channel_id:
+                raise AssertionError("foreign packet")
+            if self.producer is not None:
+                if producer < self.producer:
+                    raise AssertionError("retired producer")
+                if producer == self.producer and number != self.number + 1:
+                    raise AssertionError("repeated or missing packet")
+            self.producer, self.number = producer, number
+        self.pending = data[end:]
+
+
+class Fast(unittest.TestCase):
+    def test_feed_shutdown(self):
+        paused = threading.Event()
+        readers = []
+
+        class Reader(LocalFeed):
+            def serve(self):
+                readers.append(threading.current_thread())
+                if self.server.paused:
+                    paused.set()
+                super().serve()
+
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for i in range(16):
+            (folder / f"b{i}.ts").write_bytes(b"x")
+        stream = self.enterContext(socket.socket())
+        playlist = self.enterContext(socket.socket())
+        with FeedServer(folder, Reader) as feed:
+            listener = threading.Thread(target=feed.serve_forever, args=(0.02,))
+            listener.start()
+            try:
+                stream.settimeout(3)
+                stream.connect(feed.server_address)
+                stream.sendall(b"GET /b.ts HTTP/1.0\r\n\r\n")
+                response = http.client.HTTPResponse(stream)
+                response.begin()
+                self.assertEqual(response.read(15), b"x" * 15)
+                feed.paused = True
+                playlist.connect(feed.server_address)
+                playlist.sendall(b"GET /a.m3u8 HTTP/1.0\r\n\r\n")
+                self.assertTrue(paused.wait(3))
+            finally:
+                feed.shutdown()
+                listener.join()
+        self.assertEqual(len(readers), 2)
+        self.assertFalse(any(reader.is_alive() for reader in readers))
+        response.close()
+
+    def test_clocks(self):
+        end = 1 << 33
+        # I P B in decode order. Only decoded presentation times should be sorted.
+        packets = [(end - 2, end - 1), (end - 1, 1), (0, 0)]
+        self.assertEqual(list(unwrapped(d for d, p in packets)), [end - 2, end - 1, end])
+        self.assertEqual(list(unwrapped(packets[i][1] for i in (0, 2, 1))), [end - 1, end, end + 1])
+        with self.assertRaisesRegex(AssertionError, "backwards"):
+            list(unwrapped([end - 1, 1, 0]))
+
+    def test_screen_boundaries(self):
+        # Keep the stalled engine's report fresh, then move beyond its validity.
+        stalled = mock.Mock(
+            recording=False,
+            screen_failed=False,
+            no_video=hub.SCREEN_AFTER,
+            stuck_at=100,
+            stuck_on=("p1", "a"),
+            cur_key=("p1", "a"),
+            had_video=True,
+            hls_last_seen=None,
+            auto_switching=False,
+        )
+        with mock.patch.object(hub, "time") as clock:
+            clock.monotonic.return_value = 100 + stalled.no_video
+            self.assertTrue(hub.Session._screen_due(stalled))
+            stalled.hls_last_seen = 100
+            self.assertFalse(hub.Session._screen_due(stalled))
+            stalled.hls_last_seen, stalled.recording = None, True
+            self.assertFalse(hub.Session._screen_due(stalled))
+            stalled.recording = False
+            clock.monotonic.return_value += hub.SCREEN_STUCK + 1
+            self.assertFalse(hub.Session._screen_due(stalled))
+
+    def test_injections(self):
+        def packet(n, producer=1, source=1):
+            return bytes([71, 0, 0, 0, n, source, producer]) + bytes(181)
+
+        log = PacketLog(1)
+        data = packet(1) + packet(2) + packet(0, 2)
+        for i in range(0, len(data), 13):
+            log.accept(data[i : i + 13])
+        for bad in (packet(0, 2), packet(2, 2), packet(3), packet(1, 2, 3)):
+            with self.assertRaises(AssertionError):
+                log.accept(bad)
+
+    def test_shared_readers(self):
+        cmd = EngineCommand("--rate", str(188 * 4000), "--odd-writes")
+        counts = {1: 0, 2: 0}
+
+        def marked(fmt, url, ua, number):
+            number = int(number)
+            counts[number] += 1
+            return cmd(fmt, url, ua, number) + ["--marker", str(number * 256 + counts[number])]
+
+        cfg = config([provider("p1", 2)], [channel(i, [("p1", str(i))]) for i in counts])
+        h = hub.Hub(lambda: cfg, stream_url=fake_stream_url, engine_command=marked)
+        self.addCleanup(h.shutdown)
+        self.enterContext(mock.patch.object(share, "MAX_BYTES", 188 * 2400))
+
+        def viewer(n):
+            v, _ = h.view(f"uuid-{n}", "ip", "ua")
+            self.addCleanup(v.close)
+            return v
+
+        readers = [viewer(1), viewer(2)]
+        logs = [PacketLog(n) for n in counts]
+        streams = [reader.iter_bytes() for reader in readers]
+        for log, stream in zip(logs, streams):
+            log.accept(next(stream))
+        slow = viewer(1)
+        self.assertIs(slow.session, readers[0].session)
+        next(slow.iter_bytes())
+        for reader in readers:
+            reader.session.proc.kill()
+        until = monotonic() + 15
+        while not slow.dropped or any(log.producer != 2 or log.number < 4000 for log in logs):
+            self.assertLess(monotonic(), until)
+            for log, stream in zip(logs, streams):
+                log.accept(next(stream))
+        slow.close()
+        for reader, log, stream in zip(readers, logs, streams):
+            self.assertFalse(reader.dropped or reader.session.closed)
+            self.assertFalse(h._is_bad(*reader.session.cur_key))
+            log.accept(next(stream))
