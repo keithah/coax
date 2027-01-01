@@ -40,10 +40,10 @@ class Discovery:
         self.wake = threading.Event()
         self.stopped = False
 
-    def _target(self):
+    def _target(self, *, check_accounts=True):
         """Return the eligible origin, tunnel mode and whether cloudflared is restarting."""
         access = self.app.store.get()["access"]
-        if not access["remote_discovery"] or self.app.users.none_made():
+        if not access["remote_discovery"] or (check_accounts and self.app.users.none_made()):
             return "", None, False
         if access["remote_url"]:
             return remote_origin(access["remote_url"]), None, False
@@ -109,10 +109,10 @@ class Discovery:
             self.published, self.until = url, now + 295
         self.tunnel_mode = mode
 
-    def registration(self):
+    def registration(self, *, check_accounts=True):
         """Keep the eligible address during a renewal lapse, but suspend redemption."""
         url = self.published
-        target, _, restarting = self._target()
+        target, _, restarting = self._target(check_accounts=check_accounts)
         if not url or url != target:
             return "", False
         return url, not restarting and time.monotonic() < self.until

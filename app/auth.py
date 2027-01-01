@@ -1066,33 +1066,54 @@ class Links:
         with self.lock:
             self.items = {k: v for k, v in self.items.items() if not k.startswith("remote:")}
 
-    def poll(self, device_code, create, registration=lambda: ("", False)):
-        """"pending", "slow_down", "expired" (an unknown code too), or once create(user, name, kind, cap, linked_by, pin, top,
-        profile).
-        create runs under the lock, so end_user() either drops the link before it or finds its device after it."""
-        now = time.monotonic()
-        with self.lock:
-            if isinstance(device_code, str) and device_code.startswith("remote:"):
-                if not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
-                    return "expired"
-                device_code = "remote:" + hashlib.sha256(device_code[7:].encode()).hexdigest()
-            link = self._live().get(device_code) if isinstance(device_code, str) else None
-            if not link:
+    def poll(self, device_code, prepare, registration=lambda: ("", False), none_made=lambda: True):
+        """Read remote account data outside the lock. Only the same live approval can issue a
+        token, under the lock so end_user either cancels it or finds its device."""
+        def prepare_device(link):
+            return prepare(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
+                           link["pin"], link["top"], link["profile"])
+
+        if not isinstance(device_code, str):
+            return "expired"
+        remote = device_code.startswith("remote:")
+        if remote:
+            if not re.fullmatch("[a-f0-9]{64}", device_code[7:]):
                 return "expired"
-            if "url" in link:
+            device_code = "remote:" + hashlib.sha256(device_code[7:].encode()).hexdigest()
+            with self.lock:
+                approval = self._live().get(device_code)
+                if not approval:
+                    return "expired"
                 url, active = registration()
-                if link["url"] != url:
+                if approval["url"] != url:
                     del self.items[device_code]
                     return "expired"
-                if not active or not link["ready"]:
+                ready = approval["ready"] and active
+            missing = none_made()
+            create = prepare_device(approval) if ready and not missing else None
+
+        with self.lock:
+            link = self._live().get(device_code)
+            if not link:
+                return "expired"
+            if remote:
+                if link is not approval:
+                    return "expired"
+                url, active = registration()
+                if missing or link["url"] != url:
+                    del self.items[device_code]
+                    return "expired"
+                if not active or not ready:
                     return "pending"
+            now = time.monotonic()
             if link["polled"] is not None and now - link["polled"] < LINK_POLL:
                 return "slow_down"
             link["polled"] = now
             if "user" not in link:
                 return "pending"
-            made = create(link["user"], link["name"], link["kind"], link["cap"], link["linked_by"],
-                          link["pin"], link["top"], link["profile"])
+            if not remote:
+                create = prepare_device(link)
+            made = create() if create else "expired"
             del self.items[device_code]
             return made
 

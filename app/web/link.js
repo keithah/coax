@@ -29,6 +29,7 @@ async function ask(url, body) {
   return data;
 }
 
+const defaultNote = $("linkNote").textContent;
 const signInNote = "Open the remote address and sign in to approve this TV.";
 let needsSignIn = false;
 let busy = false;
@@ -87,7 +88,7 @@ async function start() {
       needsSignIn = away && local;
       $("linkPinField").hidden = away || !main?.pin;
       draw(initial);
-      show("linkNote", needsSignIn ? discoveryError || signInNote : away ? awayWarning : "");
+      show("linkNote", needsSignIn ? discoveryError || signInNote : away ? awayWarning : defaultNote);
     };
     resetAccount();
     if (!filled) {

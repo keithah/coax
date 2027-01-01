@@ -50,8 +50,8 @@ class LinksTests(unittest.TestCase):
         self.links.approve(got["user_code"], "Sam", "viewer")
         with mock.patch.object(auth, "LINK_POLL", 0):
             with self.assertRaises(OSError):
-                self.links.poll(got["device_code"], mock.Mock(side_effect=OSError))
-            self.assertEqual(self.links.poll(got["device_code"], lambda *args: args),
+                self.links.poll(got["device_code"], lambda *args: mock.Mock(side_effect=OSError))
+            self.assertEqual(self.links.poll(got["device_code"], lambda *args: lambda: args),
                              ("Sam", "Den TV", "tv", "viewer", "Sam", None, None, None))
 
 
@@ -514,6 +514,33 @@ class LinkApiTests(ClientApiCase):
         service.call.return_value = {}
         for _ in range(auth.FAIL_LIMIT):
             self.assertEqual(self.approve("123456", "Sam")[0], 403)
+
+    def test_remote_account_reads_leave_links_unlocked_and_recheck_revocation(self):
+        self.discovery()
+        link = {"device_code": "remote:" + "a" * 64}
+        users, links = self.app.users, self.app.links
+        user = users.id_of("Sam")
+        for revoke in (False, True):
+            self.assertEqual(self.approve("123456", "Sam")[0], 200)
+            reads = []
+
+            def check(original):
+                def read(*args):
+                    reads.append(links.lock.locked())
+                    if revoke and not reads[-1]:
+                        links.end_user(user)
+                    return original(*args)
+                return read
+
+            with mock.patch.object(users, "none_made", check(users.none_made)), \
+                    mock.patch.object(users, "_all", check(users._all)):
+                answer = self.poll(link)[1]
+            self.assertTrue(reads)
+            self.assertFalse(any(reads))
+            if revoke:
+                self.assertEqual(answer, {"status": "expired"})
+            else:
+                self.assertIn("token", answer)
 
     def test_approved_link_waits_for_renewal_without_extending_its_lifetime(self):
         service = self.discovery()

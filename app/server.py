@@ -3110,22 +3110,29 @@ class Handler(BaseHTTPRequestHandler):
         return link
 
     def h_client_link_poll(self):
-        def create(user, name, kind, cap, linked_by, pin, top, profile):
+        def prepare(user, name, kind, cap, linked_by, pin, top, profile):
             account = self.app.users.get(user)
             if not account or account["blocked"] or self._profile_gone(account, profile) \
                     or not authmod.role_at_least(self.app.users.role(user), "viewer"):
-                return "expired"
+                return None
             opened = self.app.users.profile(user, profile)
             if not opened or profile is not None and opened["id"] != profile:
-                return "expired"   # deleted since the check: never the main one in its place
-            device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
-            self.user = account["name"]
-            self._audit("device_added", name=name, kind=kind)
+                return None   # deleted since the check: never the main one in its place
             made = {"user": user, "cap": cap, "pin": pin, "top": top, "profile": opened["id"]}
-            return {"token": token, "device_id": device_id, "user": account["name"],
-                    "role": self._device_role(account, opened, made)}
+            role = self._device_role(account, opened, made)
+
+            def create():
+                device_id, token = self.app.devices.create(user, name, kind, cap, linked_by, pin, top, profile=opened["id"])
+                self.user = account["name"]
+                self._audit("device_added", name=name, kind=kind)
+                return {"token": token, "device_id": device_id, "user": account["name"], "role": role}
+            return create
+
+        def registration():
+            return self.app.discovery.registration(check_accounts=False)
+
         device_code = self._body_object(limit=4096).get("device_code")
-        answer = self.app.links.poll(device_code, create, self.app.discovery.registration)
+        answer = self.app.links.poll(device_code, prepare, registration, self.app.users.none_made)
         return {"status": answer} if isinstance(answer, str) else answer
 
     def h_client_lineups(self):
