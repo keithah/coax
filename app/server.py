@@ -3494,7 +3494,7 @@ class Handler(BaseHTTPRequestHandler):
             if system == "fairplay" and isinstance(url, str):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
         if not own:
-            self._drm_play(uid, channel, system, self._drm_asked)
+            self._drm_play(uid, channel, system, self._drm_asked, expected=self._drm_noted)
             self._ads_in(uid, provider, url, self._drm_noted)
         else:
             self._dash_refresh(viewer, play, uid, channel, system, provider, url)
@@ -3523,7 +3523,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
-        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies, play)
+        if play is not None:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            self.app.ads.sent(viewer, int(uid), provider, url, proxies, play, current=self.app.drm.current)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
@@ -3563,6 +3565,7 @@ class Handler(BaseHTTPRequestHandler):
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
         if not dash:
             warp_token = None
+        self._drm_play(uid, channel, system, self._drm_asked, expected=self._drm_noted)
         self._ads_in(uid, provider, url, self._drm_noted, self._warp())
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
             url = drmrelay.at_fastchannels(provider, found["manifest"])

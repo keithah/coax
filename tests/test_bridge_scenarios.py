@@ -5,6 +5,7 @@ import time
 from types import SimpleNamespace
 from unittest import mock
 
+from app import server
 from tests import test_drm_relay as relay
 
 
@@ -17,6 +18,36 @@ class BridgeScenarios(relay.RelayCase):
         self.limit_one()
         self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
         self.bridge_fc()
+
+    def test_delayed_manifest_cannot_replace_new_play_cues(self):
+        ads, drm = self.app.ads, self.app.drm
+        for path, target, method in (("manifest", drm, "manifest"), ("manifest", ads, "sent"),
+                                     ("warp/manifest", ads, "sent")):
+            with self.subTest(path=path, delay=method):
+                pending, release = threading.Event(), threading.Event()
+                original = getattr(target, method)
+
+                def delayed(*args, **kwargs):
+                    if not pending.is_set():
+                        pending.set()
+                        self.assertTrue(release.wait(5))
+                    return original(*args, **kwargs)
+
+                with mock.patch.object(server.Handler, "_warp", return_value={}), \
+                        mock.patch.object(target, method, side_effect=delayed), ThreadPoolExecutor(1) as pool:
+                    first = pool.submit(self.drm, "/3/fairplay/" + path)
+                    try:
+                        self.assertTrue(pending.wait(5))
+                        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+                        (who, *_), = drm.held()
+                        source = ads._sources[who]
+                        source.update(marked=True, spans=[(100, 120)])
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result()[0], 302)
+                self.assertIs(drm.current(who), source["play"])
+                self.assertIs(ads._sources[who], source)
+                self.assertEqual(source["spans"], [(100, 120)])
 
     def test_three_concurrent_checks_choose_one_starter(self):
         tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]

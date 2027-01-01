@@ -515,11 +515,15 @@ class Ads:
         self._sources = {}      # drmrelay.Relay.viewer() -> what its player was sent to, below
         self._plays = {}        # (viewer, the app's id of the play) -> [last asked, Talk]
 
-    def sent(self, viewer, uid, provider, url, proxies=None, play=None, *, refresh=False):
+    def sent(self, viewer, uid, provider, url, proxies=None, play=None, *, refresh=False, current=None):
         """The viewer's player was sent to this manifest (bytes: DASH, which coax passes on). A device plays one channel at
         a time."""
         now = time.monotonic()
         with self._lock:
+            # A restart can publish between Relay.note and sent. Check under
+            # the ads lock, in the same ads -> relay order as prepare_handoff.
+            if current is not None and current(viewer) is not play:
+                return
             # A delayed license can mutate the relay row. Keep the feed as it
             # was when the manifest was sent, including for WARP plays.
             feed = play.get("source") if isinstance(play, dict) else play
