@@ -1023,6 +1023,8 @@ class AdsTests(RelayCase):
             for ends in ([back, end], [end, back]):
                 self.assertFalse(adbreaks._playlist_cues(starts + ends))
                 self.assertTrue(adbreaks._playlist_cues(starts + ends + [end]))
+        self.assertFalse(adbreaks._playlist_cues([plain, back]))
+        self.assertTrue(adbreaks._playlist_cues([plain, back, "#EXT-X-CUE-OUT-CONT"]))
         self.assertFalse(adbreaks._playlist_cues([out, end]))
         self.assertTrue(adbreaks._playlist_cues([out, back, end]))
 
@@ -1030,7 +1032,7 @@ class AdsTests(RelayCase):
         out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
         back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
         plain, end = "#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-IN"
-        for starts, returns in (([out], [back]), ([out], [end]), ([plain], [end]),
+        for starts, returns in (([out], [back]), ([out], [end]), ([plain], [end]), ([plain], [back]),
                                 ([out, plain], [back, end]), ([plain, out], [end, back])):
             ads = adbreaks.Ads()
             ads.sent("tv", 3, {}, CDN)

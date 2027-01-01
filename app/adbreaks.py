@@ -65,7 +65,7 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
             # Ignore only the matching return. A stray IN still signals ads.
-            program = "plain"
+            program = admarks.program_out(program, "plain")
             continue
         if tag == "#EXT-X-CUE-IN" and program:
             program = False
@@ -76,7 +76,7 @@ def _playlist_cues(lines, skip_return=False, programs=None):
                 continue
             if length is None or 0 < length <= admarks.LONGEST:
                 return True
-            program = "plain"
+            program = program or "plain"
             continue
         if tag == "#EXT-X-CUE-IN":
             return True
@@ -102,13 +102,14 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             out, _, length, ident, kind = cue
             # Splice inserts and segmentation descriptors have separate ID spaces.
             if not out:
-                if program == "binary":
-                    program = False
+                if program == "plain":
+                    non_ads.add((kind, ident))
+                program = "plain" if program == "both" else False
                 returns.add((kind, ident))
             elif length is None or 0 < length <= admarks.LONGEST:
                 return True
             else:
-                program = program or "binary"
+                program = admarks.program_out(program, "binary")
                 if ident is not None:
                     non_ads.add((kind, ident))
     if programs is not None:

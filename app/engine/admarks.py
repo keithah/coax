@@ -117,6 +117,11 @@ def binary_cue(name, value):
         return None
 
 
+def program_out(program, kind):
+    """Either kind of return closes a single OUT. Two OUT formats have separate returns."""
+    return "both" if program and program != kind else kind
+
+
 def cue_progress(value):
     """Elapsed and total seconds for either form of CUE-OUT-CONT."""
     so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
@@ -159,7 +164,7 @@ class Marks:
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
-        self.program = False    # "binary" or "plain" while a non-ad OUT owns the return
+        self.program = False    # "binary", "plain" or "both" for non-ad OUTs
         self.starts_in_program = False
         self.in_program = {}  # segments entered in that state, for overlapping playlist reads
         self.lost = False       # that ad went on for MOST: its end was missed
@@ -290,7 +295,7 @@ class Marks:
                     if self.program and (whole is None or whole <= (elapsed or 0)):
                         continue
                     if whole is not None and not 0 < whole <= LONGEST:
-                        self.program, self.open = "plain", None
+                        self.program, self.open = self.program or "plain", None
                     elif whole is not None and whole > (elapsed or 0):
                         self.program = False
                     if self.program or self.open:
@@ -310,8 +315,7 @@ class Marks:
                     self._start(said[2], binary=True)
                 elif said[4] != "cancel":
                     self.open, self.lost = None, False
-                    if self.program == "binary":
-                        self.program = False
+                    self.program = "plain" if self.program == "both" else False
         if not self.open:
             return []
         ident, left, so_far = self.open
@@ -322,8 +326,7 @@ class Marks:
 
     def _start(self, left, binary=False):
         if left is not None and not 0 < left <= LONGEST:
-            # A plain OUT still needs its own IN after a binary return.
-            self.program = (self.program or "binary") if binary else "plain"
+            self.program = program_out(self.program, "binary" if binary else "plain")
             self.open = None
             return
         self.program = False
