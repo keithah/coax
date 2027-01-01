@@ -11,7 +11,7 @@ from unittest.mock import Mock
 def load_writer():
     path = Path(__file__).resolve().parents[1] / "app/engine/hlsloop.py"
     tree = ast.parse(path.read_text())
-    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("takeover_time", "writer", "tpos")]
+    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ("takeover_time", "writer", "tpos", "tix")]
     namespace = {}
     exec(compile(tree, str(path), "exec"), namespace)
     return namespace
@@ -71,11 +71,13 @@ class TakeoverClock(unittest.TestCase):
         for index, skipped in ((None, .015), ([(0, 0.), (376, .1), (564, .3), (199 * 188, .99)], .3)):
             with self.subTest(index=index):
                 queue = deque([(["remux", "switch", 0, None, "new"], 0),
-                               (["seg", bytes(200 * 188), 1., 0, None, 0, index], 0),
+                               (["seg", bytes(200 * 188), 1., 0, None, 0, index, 40. if index else None, 1700000000.], 0),
                                (["remux", "restart", 0, None], 1),
-                               (["seg", bytes(188), 1., 1, None, 0, None], 1)])
+                               (["seg", bytes(188), 1., 1, None, 0, None, None, None], 1)])
                 env, offsets, saved = self.run_writer(
                     queue, SV=[True], SPD=1.05, kfo=Mock(side_effect=[None, 564, 0]))
+                self.assertIsNone(env["written_end"])
+                self.assertIsNone(env["written_date"])
                 start = takeover_time(30., "aac")
                 lead = (1. - skipped) * 1.05
                 self.assertAlmostEqual(env["wlead"], lead)
@@ -85,7 +87,7 @@ class TakeoverClock(unittest.TestCase):
                 self.assertEqual(sum(len(call.args[0]) for call in env["put"].call_args_list), 198 * 188)
 
     def test_rate_change_sends_prefix_at_old_speed(self):
-        queue = deque([(["seg", bytes(200 * 188), 1., 0, None, 0, None], 0)])
+        queue = deque([(["seg", bytes(200 * 188), 1., 0, None, 0, None, None, 1700000000.], 0)])
         env, offsets, saved = self.run_writer(
             queue, RP=["rate change", 0.], SPA=1.05, kfo=lambda *_: 188)
         boundary = 30. + .005 * 1.05
@@ -100,8 +102,11 @@ class TakeoverClock(unittest.TestCase):
         queue = deque()
         for i in range(4):
             queue.append((["remux", "switch", 0, None] + (["new"] if i < 3 else []), i))
-            queue.append((["seg", bytes(188), 1., i, None, 0, None], i))
-        _, offsets, saved = self.run_writer(queue)
+            queue.append((["seg", bytes(188), 1., i, None, 0, None, None, 1700000000. + i], i))
+        env, offsets, saved = self.run_writer(
+            queue, tix=Mock(side_effect=[([(0, 0.)], pts) for pts in (10., 90., 20., 21.)]))
+        self.assertEqual(env["written_end"], 22.)
+        self.assertEqual(env["written_date"], 1700000004.)
 
         first = takeover_time(31., "aac")
         second = takeover_time(first + .6 + 1., "aac")
