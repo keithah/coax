@@ -49,6 +49,34 @@ class BridgeScenarios(relay.RelayCase):
                 self.assertIs(ads._sources[who], source)
                 self.assertEqual(source["spans"], [(100, 120)])
 
+    def test_delayed_initial_claim_cannot_take_a_newer_play(self):
+        ads, drm = self.app.ads, self.app.drm
+        claim = server.Handler._claim
+        for path in ("manifest", "warp/manifest"):
+            with self.subTest(path=path):
+                pending, release = threading.Event(), threading.Event()
+
+                def delayed(*args, **kwargs):
+                    if not pending.is_set():
+                        pending.set()
+                        self.assertTrue(release.wait(5))
+                    return claim(*args, **kwargs)
+
+                with mock.patch.object(server.Handler, "_claim", delayed), ThreadPoolExecutor(1) as pool:
+                    first = pool.submit(self.drm, "/3/fairplay/" + path)
+                    try:
+                        self.assertTrue(pending.wait(5))
+                        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+                        (who, *_), = drm.held()
+                        source = ads._sources[who]
+                    finally:
+                        release.set()
+                    self.assertEqual(first.result()[0], 409)
+                self.assertIs(drm.current(who), source["play"])
+                self.assertIs(ads._sources[who], source)
+                self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+                self.assertIsNot(drm.current(who), source["play"])
+
     def test_three_concurrent_checks_choose_one_starter(self):
         tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]
         barrier = threading.Barrier(3, timeout=5)

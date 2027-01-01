@@ -3374,7 +3374,15 @@ class Handler(BaseHTTPRequestHandler):
 
             def take(row):
                 self._drm_stream = row[1]
-                return self._claim(row, lambda: self._drm_play(uid, found[1], system, warp_token=warp_token), me) and [row]
+
+                def start():
+                    self._drm_play(uid, found[1], system, warp_token=warp_token, start_at=self._drm_asked)
+
+                if not self._claim(row, start, me):
+                    return None
+                if self._drm_noted is None:
+                    raise ApiError(409, "the device started another play")
+                return [row]
             sources = self._first_free([row for row in sources if fields(row) == fields(sources[0])], take, found[1], me)
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
@@ -3394,9 +3402,10 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=...):
+    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=..., start_at=0):
         self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked, warp_token=warp_token, restore=restore, expected=expected)
+                                            self._drm_stream, asked, warp_token=warp_token, restore=restore,
+                                            expected=expected, start_at=start_at)
 
     @contextlib.contextmanager
     def _drm_starting(self):

@@ -680,16 +680,20 @@ class Relay:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, restore=False, warp_token=None, expected=...):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *,
+             restore=False, warp_token=None, expected=..., start_at=0):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
         key, now = self.viewer(user, device, ip), time.monotonic()
         with self._lock:
             self._drop_ended(now)
-            if self._left.get(key, 0) > asked > 0:
+            if self._left.get(key, 0) > (start_at or asked) > 0:
                 return None
             play = self._plays.get(key)
+            # Same-channel restarts keep Status timing. Order claims by request arrival instead.
+            if play and play.get("start_at", play["started"]) > start_at > 0:
+                return None
             if expected is not ... and play is not expected:
                 return None     # another play took over while the license was pending
             if restore and (play is not None or key in self._left):
@@ -708,6 +712,8 @@ class Relay:
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
                 play = self._plays[key] = dict(play, app_before=play.get("app"))
                 play.pop("app", None)
+            if not asked:
+                play["start_at"] = start_at or now
             if not asked or restore:
                 play["warp_token"] = warp_token
             play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
@@ -735,5 +741,5 @@ class Relay:
         with self._lock:
             self._drop_ended(now)
             return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before", "warp_token")}}
+                     **{f: v for f, v in p.items() if f not in ("started", "start_at", "seen", "source", "app_before", "warp_token")}}
                     for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now and "app" not in p]
