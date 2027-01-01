@@ -202,10 +202,11 @@ class Share:
         candidates = []
         marked = timed = False
         untimed = []
-        # The SEI identifier can straddle a transport packet boundary.
-        if arrival or marks.UUID[:8] in data or marks.UUID[8:] in data:
+        # Even an unmarked join needs the scanner's PMT to recognize a first mark
+        # appended before align(). The SEI identifier can straddle packets.
+        if left is None or arrival or marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
-            latest_pts = None
+            latest_pts = latest_packet = None
             scanner = marks.Marks()
             ad = _AdRun()
             run = scanner.video_run
@@ -242,7 +243,7 @@ class Share:
                     untimed.append((base + first + i, pts))
                 elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
-            if run != scanner.video_run:  # no picture yet since the break
+            if run != scanner.video_run and (arrival or left is not None):  # no picture yet since the break
                 return False
             # Some bridges mark ads without an end time. Only during a dated source break,
             # require four seconds of confirmed ad ahead. A conflicting countdown must
@@ -320,9 +321,7 @@ class Share:
                 return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
-            scan = None
-            if candidates:
-                scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts, ad
+            scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
@@ -333,18 +332,18 @@ class Share:
         if not plan:
             return False
         expires, at, tables, feed, buffered, start, scan = plan
-        if scan:
-            scanner, offset, previous, latest_packet, matched_pts, ad = scan
+        scanner, offset, previous, latest_packet, matched_pts, ad = scan
+        unmarked = matched_pts is None  # arrivals always pin a picture
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
         while True:
             with self.cond:
                 if (viewer.dropped or expires <= time.monotonic() or not self.chunks
                         or self.session.cur_key != feed or at < max(self._feed_start, self.chunks[0][0])
-                        or self.session.reserve_empty and not buffered):
+                        or unmarked and self._marked or self.session.reserve_empty and not buffered):
                     return False
-                if not scan or self.end - offset < 188:
-                    if scan:
+                if self.end - offset < 188:
+                    if not unmarked:
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
                         # HISTORY limits arrival clock projection. A countdown match
                         # can still be retained across a larger burst of video.
@@ -363,15 +362,21 @@ class Share:
             data = b"".join(reversed(tail))[offset - base:end - base]
             run = scanner.video_run
             for i, packet, _, pts, head, cut in scanner.pictures(data, outgoing=True):
-                if _gap(pts, previous):
+                if not unmarked and _gap(pts, previous):
                     return False
                 if start is None:
                     access = packet[3] & 0x20 and packet[4] and packet[5] & 0x40
-                    if ad.read(packet, pts, head, cut, access)[1]:
+                    mark, changed = ad.read(packet, pts, head, cut, access)
+                    if unmarked and mark:
+                        with self.cond:
+                            if self._feed == feed and at >= self._feed_start:
+                                self._marked = True
+                        return False
+                    if changed:
                         return False
                 previous = pts
                 latest_packet = offset + i
-            if run != scanner.video_run:
+            if not unmarked and run != scanner.video_run:
                 return False
             offset = end
 

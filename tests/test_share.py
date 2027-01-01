@@ -56,6 +56,42 @@ class ConcurrentJoinTests(unittest.TestCase):
                 stream._keep(picture(5) + picture(6))
                 self.assertTrue(stream.handoff(("xr",), None, arrival=True))
 
+    def test_first_mark_before_alignment_revokes_unmarked_direct_join(self):
+        from tests.test_adbreaks import picture, tables
+
+        for second_request in (False, True):
+            with self.subTest(second_request=second_request):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=False))
+                marked = picture(4, more=share.adbreaks.admarks._sei("one", 20))
+                stream._keep(tables() + b"".join(picture(i) for i in range(4)) + marked[:30])
+                self.assertTrue(stream.handoff(("direct",), None))
+                self.assertTrue(stream.handoff(("arrival",), None, arrival=True))
+                stream._keep(marked[30:])
+                if second_request:
+                    self.assertTrue(stream.handoff(("tv",), 20))
+                    self.assertTrue(stream._marked)
+                self.assertFalse(stream.align(mock.Mock(dropped=False), ("direct",)))
+                self.assertTrue(stream._marked)
+                self.assertTrue(stream.align(mock.Mock(dropped=False), ("arrival",)))
+                if second_request:
+                    self.assertTrue(stream.align(mock.Mock(dropped=False), ("tv",)))
+                stream.session.cur_key = ("fc", "9")
+                stream._keep(tables() + picture(0))
+                self.assertTrue(stream.handoff(("direct",), None))
+
+    def test_unmarked_direct_join_does_not_require_h264_pictures(self):
+        from tests.test_adbreaks import picture, tables
+
+        data = bytearray(tables())
+        section = 188 + 6 + data[188 + 4]
+        data[section + 12] = 0x24  # HEVC
+        data[-4:] = share.adbreaks.admarks.aslots._crc(data[section:-4]).to_bytes(4, "big")
+        stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=False))
+        stream._keep(bytes(data) + picture(0))
+        self.assertTrue(stream.handoff(("direct",), None))
+        stream._keep(picture(1))
+        self.assertTrue(stream.align(mock.Mock(dropped=False), ("direct",)))
+
     def test_alignment_rechecks_appended_video_on_the_same_feed(self):
         from tests.test_adbreaks import picture, tables
 
