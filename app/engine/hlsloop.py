@@ -2147,7 +2147,7 @@ def writer():
             k = min(65424, max(len(d) // 100 // 188 * 188, 188), len(d) - it[5])
             e = it[5] + k
             cd = (it[2] if e >= len(d) else tpos(it[6], e, it[2])) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * k / max(len(d), 1)
-            cd = max(cd, 0.0)
+            queued = cd = max(cd, 0.0)
             if VIEWER:
                 qstep(now)
             if RP[0]:
@@ -2157,8 +2157,15 @@ def writer():
                 if k_ is not None:
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
-                    if k_ > it[5] and (not SWP[0]):
-                        put(d[it[5]:k_], revision)
+                    if k_ > it[5]:
+                        # Only bytes sent to an encoder earn output time. A
+                        # switch consumes the prefix from the queue either way.
+                        cp_ = max(tpos(it[6], k_, it[2]) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * (k_ - it[5]) / max(len(d), 1), 0.0)
+                        cd = max(cd - cp_, 0.0)
+                        if not SWP[0]:
+                            put(d[it[5]:k_], revision)
+                            lead += cp_ * SPA
+                            tout += cp_ * SPA
                     w_ = RP[0]
                     av_ = avlead(d, k_) if now - RP[1] < 10 else 0.0
                     q_ = pests(d[k_:k_ + 188])
@@ -2167,8 +2174,7 @@ def writer():
                     if o_ is not None and abs(o_ - (tout + 1.4 - av_)) > 3:
                         o_ = None
                     if o_ is not None:
-                        cp_ = max(tpos(it[6], k_, it[2]) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * (k_ - it[5]) / max(len(d), 1), 0.0)
-                        tout = o_ + av_ - 1.4 - cp_ * SPD
+                        tout = o_ + av_ - 1.4
                         remux(w_, o_)
                     elif takeover:
                         # Anchor the earliest track here. Subtracting the new
@@ -2183,7 +2189,9 @@ def writer():
                     if VIEWER and FEED.bypass:
                         put(INIT[0])
                     put(d[k_:e], revision)
-                elif not SWP[0]:
+                elif SWP[0]:
+                    cd = 0.0
+                else:
                     put(d[it[5]:e], revision)
             else:
                 put(d[it[5]:e], revision)
@@ -2192,7 +2200,7 @@ def writer():
             lead += cd * SPA
             tout += cd * SPA
             with ql:
-                Qs[0] -= cd
+                Qs[0] -= queued
             if it[4] is not None and it[5] < len(d):
                 # Output end so far, part of a segment included: a hand switch continues the timeline from here.
                 oend = partend(it, it[5])
