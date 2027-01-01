@@ -1283,7 +1283,7 @@ class Hub:
         self._sessions = []
         self._break_retries = {}  # viewer -> (feed, last poll, retries)
         self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
-        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play)
+        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play, arrival)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1715,15 +1715,17 @@ class Hub:
                 return "warming"
             now = time.monotonic()
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
+            if not playing and viewer in audience:
+                return "direct"
             sessions = self._bridges_locked(feed)
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), None, play)
+                        self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, id(session), None, play, True)
                     return "ready"
             if playing and sessions:
                 return "warming"
-            if viewer in audience or playing:
+            if playing:
                 return "direct"
             empty = next((s for s in sessions if self._takes(s, handoff=True)), None)
             if empty is None:
@@ -1737,7 +1739,7 @@ class Hub:
                         and self._bridge_room_locked(provider, ref, viewer)[0]:
                     choice = "start"
                 if choice == "start":
-                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, None, play)
+                    self._bridge_plans[viewer] = (now + self.BRIDGE_PLAN, channel["id"], feed, None, None, play, True)
                 self._arrivals[viewer] = (key, choice, now + self.BRIDGE_PLAN)
                 return choice
 
@@ -1750,7 +1752,7 @@ class Hub:
                 return "warming"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), check, play)
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel["id"], feed, id(empty), check, play, True)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
@@ -1778,7 +1780,7 @@ class Hub:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._break_retries.pop(viewer, None)
-            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play)
+            self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play, False)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None):
@@ -1796,7 +1798,7 @@ class Hub:
             plan = self._bridge_plans.pop(viewer, None)
         if not plan or not channel or not channel.get("enabled", True):
             return refused("missing plan or disabled channel")
-        until, cid, feed, expected, align, original = plan
+        until, cid, feed, expected, align, original, arrival = plan
         if original is not play or until <= time.monotonic() or channel["id"] != cid:
             return refused("expired plan or different play or channel")
         ref, provider = pvr.primary_feed(cfg, channel)
@@ -1806,11 +1808,19 @@ class Hub:
         if provider.get("type") != "fastchannels" or \
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
             return refused("route unavailable")
+        if arrival and play is not None:
+            # A license or heartbeat can revive the same row during the picture scan.
+            # Only an explicit handoff has checked the direct player's ad break.
+            from app import drmrelay
+            from app.guide import output
+            if (play["uid"] == pvr.channel_uid(channel, output) and play["source"] == feed
+                    and play["seen"] + drmrelay.PLAY_FOR > time.monotonic()):
+                return refused("direct play needs a handoff")
         if expected is not None:
             with self._lock:
                 session = next((s for s in self._sessions if id(s) == expected), None)
-            joined = session and self._join((session, feed), channel, ip, agent, align)
-            if joined and not align:
+            joined = session and self._join((session, feed), channel, ip, agent, align, arrival=arrival)
+            if joined and not joined.join_clock:
                 session.share.start_join_clock(joined)
             return joined or refused("session or picture changed")
 
@@ -2968,7 +2978,7 @@ class Hub:
             s.close()
         return bool(ending)
 
-    def _join(self, playing, channel_cfg, client_ip, user_agent, align=None):
+    def _join(self, playing, channel_cfg, client_ip, user_agent, align=None, *, arrival=False):
         """A Viewer on what _playing_for found, or None when that ended, moved to another stream or got in trouble since."""
         session, key = playing
         viewer = share.Viewer(session, channel_cfg, client_ip, user_agent)

@@ -2006,6 +2006,33 @@ class StatusTests(RelayCase):
             self.assertTrue(reply["joining"])
             self.assertFalse(self.ask("GET", clock, self.other)[1]["joining"])
 
+    def test_direct_play_revived_during_arrival_scan_needs_handoff(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        play["seen"] -= drmrelay.PLAY_FOR
+
+        def scan(key, left, arrival=False):
+            self.assertTrue(arrival)
+            self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+            return True
+
+        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
+        with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", return_value=None) as join:
+            self.assertEqual(self.bridge_choice(self.token), "ready")
+            self.assertIs(relay.current(who), play)
+            status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 409)
+            join.assert_not_called()
+            self.assertIs(relay.current(who), play)
+            session.reserve_empty = False
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+
     def test_delayed_bridge_arrival_cannot_replace_a_matched_ad_picture(self):
         self.limit_one()
         self.bridge_fc()
@@ -2066,7 +2093,7 @@ class StatusTests(RelayCase):
             self.assertEqual(self.bridge_choice(self.token), "direct")
             self.assertEqual(self.bridge_choice(self.other), "warming")
             session.had_video = True
-            self.assertEqual(self.bridge_choice(self.token), "ready")
+            self.assertEqual(self.bridge_choice(self.token), "direct")  # active player needs playing=1
             self.app.drm._plays.clear()
             session.reserve_empty = True
             session.share = share.Share(session)
