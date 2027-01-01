@@ -11,8 +11,8 @@ Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hu
 ### Continuity at the tuner
 
 Run the fast packet, clock and shared reader tests on the host. Run the HTTP checks with Jellyfin FFmpeg
-8.1.3 and ffprobe in the coax image. The default image run covers a short pause and a compatible manual
-switch on each input. The extended run adds two successive outages per input, a recording and automatic
+8.1.3 and ffprobe in the coax image. The default image run covers a short pause and four compatible manual
+switches. Each input runs with a backup starting at the fault and again with the full 30-second window. The extended run adds two successive outages per input, a recording and automatic
 failover with software transcoding. Allow several minutes for real reserve depletion and recovery.
 A skipped case leaves that check open. Run from the repository root as a non-root user.
 
@@ -40,13 +40,15 @@ On failure, look under `$out` for the capture directory. Inspect the original HT
 cumulative bytes, null packets and video starts), `manifest.jsonl` (stages, live segment number,
 reserve, process and session event kinds), `decoder.log` and any completed runs in `offsets.jsonl`.
 The fixture deletes successful captures. Each segment spans 50 frames and the segment number in
-the manifest is the next publication. The backup starts at the fault boundary by default.
+the manifest is the next publication. Automatic failover uses a backup starting at the fault boundary by default.
+Setting `COAX_TEST_OVERLAP=1` gives the original switch and automatic failover tests the full
+window and skips the two dedicated full-window tests to avoid duplicate runs.
 Run `python3 -m unittest tests.test_screen tests.test_hlscut tests.test_drm_relay tests.test_recordings_recorder`
 for screen eligibility, HLS delivery and protected paths.
 
-#### Open follow-up 1. Prevent audio clock reversal on automatic HLS failover
+#### Audio timing on automatic HLS failover
 
-With 720p25 software transcoding, audio DTS moved from 2,951,520 to 2,950,080 ticks
+With 720p25 software transcoding, audio DTS previously moved from 2,951,520 to 2,950,080 ticks
 at takeover, a 16 ms reversal. Run from the repository root as a non-root user.
 
 ```sh
@@ -57,28 +59,32 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence"
   -m unittest -v tests.test_playback_continuity.Tuner.test_auto_hls
 ```
 
-Close when this case runs without skipping, each track’s unwrapped DTS stays nondecreasing
-through automatic takeover and the same HTTP response carries decodable audio and video
-on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
+Check that this extended case runs without skipping. Each track’s unwrapped DTS must stay
+nondecreasing through automatic takeover. The same HTTP response must carry decodable audio
+and video on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
 
-#### Open follow-up 2. Prevent replay when switching between overlapping live windows
+#### Manual switches between overlapping live windows
 
-With both sources offering the full 30-second window, a manual switch replayed source time
+With both sources offering the full 30-second window, a manual switch previously replayed source time
 from frame 676 to 50 with HLS and from 399 to 350 with TS. Exact frames depend on switch timing.
 Run from the repository root as a non-root user.
 
 ```sh
 out=$(mktemp -d)
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
-  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_OVERLAP=1 --entrypoint python3 \
+  -e COAX_TEST_OUTPUT=/evidence --entrypoint python3 \
   ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
-  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_hls tests.test_playback_continuity.Tuner.test_switch_ts
+  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_full_window_hls tests.test_playback_continuity.Tuner.test_switch_full_window_ts
 ```
 
-Close when both cases run without skipping and decode both sources on one response per tune.
+Check that both cases run without skipping and decode both sources on one response per tune.
 With the full window still available, the decoded frame counter must never go backwards or
 lose runs outside the injected gap. The primary must never reappear after backup video begins.
 Check the same 2,944-sample pulse tolerance and confirm final disconnect releases the slot.
+
+The feeds share a program clock so the counter can detect replay. Independent providers can
+deliver the same program at different delays and use unrelated timestamps. These tests cannot
+guarantee a frame-accurate handoff between such feeds.
 
 ### Failure screen benchmark
 

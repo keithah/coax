@@ -301,7 +301,7 @@ class Tuner(unittest.TestCase):
         self.wait("stable", lambda: self.client.pictures >= n + 200)
         self.finish()
 
-    def takeover(self, fmt, preset):
+    def takeover(self, fmt, preset, *, full_window=False):
         self.tune(fmt, preset, True)
         s = self.session
         process = s.proc
@@ -316,7 +316,7 @@ class Tuner(unittest.TestCase):
         self.assertEqual(s.cur_key, ("p1", "a"))
         self.feed.down.add("a")
         fault = self.mark("offline")
-        if not os.environ.get("COAX_TEST_OVERLAP"):
+        if not full_window and not os.environ.get("COAX_TEST_OVERLAP"):
             self.feed.floor = fault["segment"]
             self.wait("backup published", lambda: int((monotonic() - self.feed.start) // 2) + 15 > self.feed.floor, 4)
         if preset == "off":
@@ -331,6 +331,14 @@ class Tuner(unittest.TestCase):
 
     def test_switch_ts(self):
         self.takeover("ts", "off")
+
+    @unittest.skipIf(os.getenv("COAX_TEST_OVERLAP"), "test_switch_hls already uses the full window")
+    def test_switch_full_window_hls(self):
+        self.takeover("hls", "off", full_window=True)
+
+    @unittest.skipIf(os.getenv("COAX_TEST_OVERLAP"), "test_switch_ts already uses the full window")
+    def test_switch_full_window_ts(self):
+        self.takeover("ts", "off", full_window=True)
 
     @extended
     def test_auto_hls(self):

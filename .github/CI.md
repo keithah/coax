@@ -9,7 +9,8 @@ edits; the published image name comes from the repository itself.
 ### `tests.yml`: unit tests on every push and pull request
 
 - Runs `python -m unittest discover tests -v` on Python 3.11 and 3.13.
-- The separate `continuity` job runs the default HLS and MPEG-TS manual switches with Jellyfin
+- The separate `continuity` job runs four manual switches. HLS and MPEG-TS each use a backup
+  starting at the fault and one offering the full 30-second window. The job uses Jellyfin
   FFmpeg 8.1.3 from a public coax image pinned by digest. Docker mounts the checkout read-only
   at `/src` and runs the checked-out tests and engines as the runner's non-root user.
   Keep the tuner step limit (10 minutes) below the job limit (15 minutes) so a stalled
@@ -27,8 +28,8 @@ edits; the published image name comes from the repository itself.
   stack description in `AGENTS.md`, in “Facts and numbers” in `CLAUDE.md` (current version only),
   and in the checks in `tests/test_playback_continuity.py`,
   `tests/test_quality_ffmpeg.py` and `scripts/benchmark-screens.py`.
-  Before publishing `latest`, verify in the `continuity` job log that both switch tests ran and passed.
-  The playback checks also describe the two open synthetic faults.
+  Before publishing `latest`, verify in the `continuity` job log that all four switch tests ran and passed.
+  The playback checks include a separate extended run for automatic HLS failover and audio timing.
 - One run per ref and event. A newer push to a branch cancels the older push run, and a
   newer pull request run cancels the older run for that pull request, so runs for commits
   already replaced stop instead of taking runners. A push and a pull request never cancel
