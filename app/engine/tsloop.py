@@ -744,6 +744,19 @@ def manual_depth(state, edge_time):
     elapsed = max(0.0, edge_time - state["t"])
     return queued + min(FAILT, max(0.0, age) + elapsed)
 
+def replay_start(state, now, wall):
+    # Until the new feed delivers, keep the previous stall across a hand
+    # switch. The retry timer (got) still starts fresh for each feed.
+    if state is None:
+        return now
+    return now - manual_depth(dict(state, res=0), wall)
+
+def replay_fields(start, now, primary, previous):
+    # A dead intermediate feed has no primary PID of its own. Keep the
+    # last output PID so the next engine can still reconstruct qend.
+    return {"input_age": None if start is None else now - start,
+            "oprim": primary if primary is not None else previous}
+
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
     # if it wrote last, else None. Only the output clock, audio format and player lead carry over, no stream state.
@@ -778,7 +791,7 @@ try:
         off = j.get("off", 0.0)
         rcur = j.get("cur") if j.get("src") == src else None
         prim = j.get("prim") if j.get("src") == src else None
-        oprim = j.get("prim")
+        oprim = j.get("oprim", j.get("prim"))
         xb = float(j.get("xb", 0.0)) if RST else 0.0   # a new DVR connection has no player lead yet
         vpk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
@@ -814,8 +827,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                accepted = INPUT.previous
-                json.dump({"input_age": None if accepted is None else mono() - accepted, "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
+                json.dump({**replay_fields(replay, mono(), prim, oprim), "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -874,6 +886,7 @@ def feeds(quiet=False):
 stalled = False
 pend = bool(os.environ.get("COAX_NEWSTREAM") or os.environ.get("COAX_OUT_END"))   # a hand switch, or the hub's message, joins like a failover
 got = mono() - rg
+replay = replay_start(switch_state, got, time.time())
 ost = got
 lv = got
 gap = None
@@ -926,7 +939,7 @@ def probe(u):
     return None
 
 def handoff(why, charge=True, code=0):
-    global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
+    global replay, stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
     fl = feeds()
     if len(fl) < 2:
         if not stalled:
@@ -981,6 +994,8 @@ def handoff(why, charge=True, code=0):
         stalled = True
         got = mono()
         return
+    if replay is None:
+        replay = mono()
     INPUT.switch()
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     gap = mono() - ost if stalled else (gap or 0.0) + mono() - got if gap is not None or dlv else None
@@ -1499,7 +1514,7 @@ def splice_key(keys, packets, target, forward):
     return next((i for i in reversed(keys) if dif(pests(packets[i])[1], target) <= 0), keys[0])
 
 def conn(r):
-    global last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
+    global replay, last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
     manual = switch_state if pend and cur == src and resumed and gap is None else None
     rem = b""
     pv = True
@@ -1531,7 +1546,7 @@ def conn(r):
     lmin = None
 
     def emit(pk):
-        global last, qend, got, prim, stalled, ph, gap, dlv, lv
+        global replay, last, qend, got, prim, stalled, ph, gap, dlv, lv
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0
@@ -1649,6 +1664,7 @@ def conn(r):
             hc["e"] = 0
         if adv > 0:
             got = mono()
+            replay = got
             INPUT.accepted(got, STALL, Qs[0])
             lv = got
             media += adv
@@ -1855,6 +1871,7 @@ def conn(r):
                 pre = []
             continue
         if Qs[0] > QMAX:
+            replay = None
             INPUT.pause()
             if QMAX not in warned:
                 warned.add(QMAX)
