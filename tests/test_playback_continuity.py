@@ -1,6 +1,7 @@
 """Continuity of one HTTP response, from a local provider to the tuner client."""
 
 import array
+import errno
 import http.client
 import http.server
 import itertools
@@ -163,13 +164,31 @@ class Capture:
             raise AssertionError(self.body.status)
         self.size = self.nulls = self.pictures = 0
         self.path = path
+        self.stopping = threading.Event()
+        self.error = None
         self.worker = threading.Thread(target=self.read, daemon=True)
         self.worker.start()
 
     def read(self):
+        try:
+            self.capture()
+        except Exception as exc:
+            self.error = exc
+
+    def capture(self):
         pending = b""
         with self.path.open("wb", buffering=0) as out, self.path.with_suffix(".csv").open("w") as times:
-            while data := self.body.read1(65536):
+            while not self.stopping.is_set():
+                try:
+                    data = self.body.read1(65536)
+                except ConnectionResetError:
+                    if self.stopping.is_set():
+                        return
+                    raise
+                if not data:
+                    if self.stopping.is_set():
+                        return
+                    raise EOFError(f"viewer disconnected at {self.size}")
                 out.write(data)
                 self.size += len(data)
                 pending += data
@@ -186,11 +205,25 @@ class Capture:
                 print(monotonic(), self.size, self.nulls, self.pictures, sep=",", file=times)
 
     def close(self):
-        if self.worker.is_alive():
-            self.socket.shutdown(socket.SHUT_RDWR)
-            self.worker.join(3)
-        self.body.close()
-        self.conn.close()
+        if self.stopping.is_set():
+            return
+        self.stopping.set()
+        try:
+            if self.worker.is_alive():
+                try:
+                    self.socket.shutdown(socket.SHUT_RDWR)
+                except OSError as exc:
+                    # HTTPResponse can close the last socket reference on EOF.
+                    if exc.errno not in (errno.ENOTCONN, errno.EBADF):
+                        raise
+        finally:
+            self.worker.join()
+            try:
+                self.body.close()
+            finally:
+                self.conn.close()
+        if self.error is not None:
+            raise self.error
 
 
 @unittest.skipUnless("version 8.1.3" in VERSION, "requires pinned FFmpeg")
@@ -529,6 +562,49 @@ class PacketLog:
 
 
 class Fast(unittest.TestCase):
+    def viewer(self, read):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with mock.patch.object(http.client, "HTTPConnection") as connection:
+            body = connection.return_value.getresponse.return_value
+            body.status = 200
+            body.read1.side_effect = read
+            viewer = Capture(1, 1, folder / "viewer.ts")
+        self.addCleanup(viewer.close)
+        return viewer
+
+    def test_capture_shutdown_reset(self):
+        reading = threading.Event()
+        shutdown = threading.Event()
+
+        def reset(size):
+            reading.set()
+            if not shutdown.wait(3):
+                raise TimeoutError
+            raise ConnectionResetError
+
+        viewer = self.viewer(reset)
+        viewer.socket.shutdown.side_effect = lambda how: shutdown.set()
+        self.assertTrue(reading.wait(3))
+        viewer.close()
+        viewer.close()
+        self.assertFalse(viewer.worker.is_alive())
+        viewer.socket.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        viewer.body.close.assert_called_once()
+        viewer.conn.close.assert_called_once()
+
+    def test_capture_reader_errors(self):
+        for read, error in (([b""], EOFError), (ConnectionResetError(), ConnectionResetError),
+                            ([bytes(188)], AssertionError)):
+            with self.subTest(error=error):
+                viewer = self.viewer(read)
+                viewer.worker.join(3)
+                self.assertFalse(viewer.worker.is_alive())
+                with self.assertRaises(error):
+                    viewer.close()
+                viewer.close()
+                viewer.body.close.assert_called_once()
+                viewer.conn.close.assert_called_once()
+
     def test_feed_shutdown(self):
         paused = threading.Event()
         readers = []
