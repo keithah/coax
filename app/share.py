@@ -26,6 +26,12 @@ FRESH = 3.0               # a stream nobody pulled from for this long (its one v
 VIDEO = (0x01, 0x02, 0x10, 0x1B, 0x24)
 
 
+def _splice(packet, pts, previous):
+    # B pictures can reorder timestamps. A splice or a gap cannot count as buffered video.
+    return (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
+            or previous is not None and abs(adbreaks.admarks.elapsed(pts, previous)) > 1)
+
+
 def _payload(pkt):
     """A packet's payload (b"" without one)."""
     if not pkt[3] & 0x10:
@@ -105,7 +111,7 @@ class Share:
         self.store_mono = None
         self._ad_lock = threading.Lock()
         self._ad_offset = self._ad_skip = 0
-        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered, arrival PTS)
+        self._handoffs = {}    # viewer identity -> (expiry, matched keyframe offset, PAT/PMT, feed, buffered, arrival PTS, scan)
         self._marked = False
         self._pictures = bridgeclock.Pictures()
         self._sync = None  # (monotonic seconds, target MPEG-TS seconds) for this feed
@@ -170,10 +176,9 @@ class Share:
         if arrival or marks.UUID[:8] in data or marks.UUID[8:] in data:
             whole = data[first:first + (len(data) - first) // 188 * 188]
             latest_pts = None
-            for i, packet, _, pts, head, cut in marks.Marks().pictures(whole, outgoing=True):
-                # B pictures can reorder timestamps. A splice or a gap cannot count as buffered video.
-                if (packet[3] & 0x20 and packet[4] and packet[5] & 0x80
-                        or latest_pts is not None and abs(marks.elapsed(pts, latest_pts)) > 1):
+            scanner = marks.Marks()
+            for i, packet, _, pts, head, cut in scanner.pictures(whole, outgoing=True):
+                if _splice(packet, pts, latest_pts):
                     candidates.clear()
                     timed = False
                     untimed.clear()
@@ -274,22 +279,43 @@ class Share:
             now = time.monotonic()
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
             start = matched_pts / marks.TICKS if arrival else None
-            self._handoffs[who] = (now + 5, at, tables, feed, buffered, start)
+            scan = (scanner, base + first + len(whole), latest_pts) if buffered else None
+            self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, scan)
         return True
 
     def align(self, viewer, who):
         """Reject expired or evicted matches instead of silently jumping to another picture."""
         with self.cond:
             plan = self._handoffs.pop(who, None)
-            if viewer.dropped or not plan or plan[0] <= time.monotonic() or not self.chunks or self.session.cur_key != plan[3]:
-                return False
-            if self.session.reserve_empty and not plan[4]:
-                return False
-            if plan[1] < self.chunks[0][0]:
-                return False
-            viewer.at, viewer.tables = plan[1:3]
-            self.start_join_clock(viewer, project=True, start=plan[5])
-            return True
+        if not plan:
+            return False
+        expires, at, tables, feed, buffered, start, scan = plan
+        if scan:
+            scanner, offset, previous = scan
+        # Resume at the first unseen packet, including data received during handoff().
+        # Check for another append before placing the viewer. Never parse under cond.
+        while True:
+            with self.cond:
+                if (viewer.dropped or expires <= time.monotonic() or not self.chunks
+                        or self.session.cur_key != feed or at < max(self._feed_start, self.chunks[0][0])
+                        or self.session.reserve_empty and not buffered):
+                    return False
+                if not scan or self.end - offset < 188:
+                    viewer.at, viewer.tables = at, tables
+                    self.start_join_clock(viewer, project=True, start=start)
+                    return True
+                tail = []
+                for base, _, chunk in reversed(self.chunks):
+                    tail.append(chunk)
+                    if base <= offset:
+                        break
+                end = self.end - self.end % 188
+            data = b"".join(reversed(tail))[offset - base:end - base]
+            for _, packet, _, pts, _, _ in scanner.pictures(data, outgoing=True):
+                if _splice(packet, pts, previous):
+                    return False
+                previous = pts
+            offset = end
 
     def start_join_clock(self, viewer, *, project=False, start=None):
         with self.cond:
@@ -420,7 +446,10 @@ class Share:
                             return target
                         # Both the peer and the fallback must be decodable from the pinned keyframe.
                         if viewer.join_clock and viewer.join_start is not None:
-                            max_depth = (edge - viewer.join_start) % quality.WR + .5 / adbreaks.admarks.TICKS
+                            depth = (edge - viewer.join_start) % quality.WR
+                            if depth > HISTORY:
+                                return None
+                            max_depth = depth + .5 / adbreaks.admarks.TICKS
                         # Until the first frame sample, a plain read can be a
                         # retry of a lost startup response.
                         if viewer.join_clock and position is None and now < self._pictures.joiners.get(viewer, 0):

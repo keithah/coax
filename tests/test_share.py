@@ -30,6 +30,40 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertFalse(stream.align(share.Viewer(stream.session, {}, "xr", "app"), ("xr",)))
             self.assertFalse(stream.handoff(("xr",), None, arrival=True))
 
+    def test_alignment_rechecks_appended_video_on_the_same_feed(self):
+        from tests.test_adbreaks import picture, tables
+
+        for start, next_pts, splice, accepted in ((50, 0, True, False), (50, 55, True, False),
+                                                  (50, 0, False, False), (50, 55, False, True),
+                                                  (int(share.quality.WR) - 4, int(share.quality.WR) + 1, False, True)):
+            with self.subTest(start=start, next_pts=next_pts, splice=splice):
+                stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+                xr = share.Viewer(stream.session, {}, "xr", "app")
+                packet = bytearray(picture(next_pts))
+                if splice:
+                    packet[5] |= 0x80
+                stream._keep(tables() + b"".join(picture(start + i) for i in range(5)) + bytes(packet[:30]))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                stream._keep(bytes(packet[30:]) + picture(next_pts + 1))
+                stream.add(xr)
+                self.assertEqual(stream.align(xr, ("xr",)), accepted)
+                if accepted:
+                    self.assertIsNotNone(stream.bridge_time(viewer=xr))
+
+    def test_arrival_clock_rejects_a_reset_or_expired_video_after_alignment(self):
+        from tests.test_adbreaks import picture, tables
+
+        for edge in (1, 63):
+            stream = share.Share(mock.Mock(cur_key=("fc", "8"), closed=False, reserve_empty=True))
+            xr = share.Viewer(stream.session, {}, "xr", "app")
+            stream._keep(tables() + b"".join(picture(i) for i in range(50, 55)))
+            self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+            stream.add(xr)
+            self.assertTrue(stream.align(xr, ("xr",)))
+            stream._keep(picture(edge))
+            self.assertIsNone(stream.bridge_time(viewer=xr))
+            self.assertIsNone(stream._sync)
+
     def test_arrival_starts_at_buffered_picture_before_fresh_peer(self):
         from tests.test_adbreaks import picture, tables
 
