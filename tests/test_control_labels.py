@@ -69,7 +69,7 @@ const card = {
     },
 };
 const sessions = {style: {}, querySelector: () => card, querySelectorAll: () => [card]};
-root = {isConnected: true, querySelector: sel => sel === "#sessions" ? sessions : {}};
+root = {isConnected: true, querySelector: sel => sel === "#sessions" ? sessions : {}, querySelectorAll: () => []};
 await poll();
 const originalSummary = document.activeElement = summary;
 await poll();
