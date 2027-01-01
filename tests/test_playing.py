@@ -237,6 +237,19 @@ class HistoryTests(unittest.TestCase):
             writes[0]()
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
+    def test_history_journal_inherits_private_permissions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report(), str))
+            db = sqlite3.connect(plays.history_path)
+            try:
+                db.execute("PRAGMA journal_mode=DELETE")
+                db.execute("UPDATE plays SET watched_s=30")
+                self.assertEqual(os.stat(plays.history_path + "-journal").st_mode & 0o077, 0)
+            finally:
+                db.close()
+
     def test_failed_retries_do_not_add_to_viewing_totals(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
@@ -324,6 +337,33 @@ class HistoryTests(unittest.TestCase):
                 send("e", 2070)
                 row, = plays.history(device, time.time(), 1)
                 self.assertEqual(row["watched_s"], 2010)
+
+    def test_pending_totals_match_replaying_each_report(self):
+        for retry in (True, False):
+            baseline = (1000, 540, 1600, retry, 60)
+            samples = [(1630, None, "paused"), (1660, 660, "playing"), (1690, None, "error"),
+                       (1720, 720, "playing"), (1750, 75, "playing"), (1780, None, "playing"),
+                       (1810, 110, "error"), (1840, 150, "playing"), (1870, 180, "ended")]
+            pending = playing._PendingTimes(samples[0])
+            expected = playing.Plays._advance(baseline, samples[0])
+            for sample in samples[1:]:
+                pending.add(sample)
+                expected = playing.Plays._advance(expected, sample)
+                self.assertEqual(pending.restore(baseline), expected)
+
+    def test_delayed_first_history_read_after_restart_keeps_baseline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "history.db")
+            device = {"id": "one", "name": "TV"}
+            args = ("Sam", device, "127.0.0.1", ("channel", "1"), "News")
+            with mock.patch.object(time, "time", return_value=5000), mock.patch.object(time, "monotonic", return_value=5000):
+                playing.Plays(path).note(*args, playing.read(report(elapsed=600), str))
+            plays = playing.Plays(path)
+            for now in range(5030, 6921, 30):
+                with mock.patch.object(time, "time", return_value=now), mock.patch.object(time, "monotonic", return_value=now):
+                    plays.note(*args, playing.read(report(), str), defer=[] if now < 6920 else None)
+            row, = plays.history(device, 7020, 1)
+            self.assertEqual((row["started"], row["watched_s"]), (4400, 2520))
 
     def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
         with tempfile.TemporaryDirectory() as folder:

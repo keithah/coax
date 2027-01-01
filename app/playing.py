@@ -4,6 +4,7 @@ never passes through coax, so only the player knows that it still plays, how far
 Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Diagnostics stay in memory. Registered devices keep session totals and titles on disk for up to a year.
 """
 from contextlib import closing
+from dataclasses import dataclass
 import ipaddress
 import json
 import logging
@@ -56,6 +57,52 @@ class HistoryUnavailable(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class _PendingSeconds:
+    """A counter relative to the watched or lost seconds we haven't read yet.
+
+    Only two operations occur: add a gap, or take the remaining part of an elapsed
+    time. Both keep a shifted, bounded value. Keeping the bounds handles a player
+    correcting its elapsed time backwards without retaining a list of reports.
+    """
+    source: int
+    sign: int = 1
+    offset: float = 0
+    low: float = 0
+    high: float = float("inf")
+
+    def plus(self, gap):
+        return _PendingSeconds(self.source, self.sign, self.offset + gap, self.low + gap, self.high + gap)
+
+    def remaining(self, elapsed):
+        return _PendingSeconds(self.source, -self.sign, elapsed - self.offset,
+                               max(0, elapsed - self.high), max(0, elapsed - self.low))
+
+    def resolve(self, baseline):
+        return min(self.high, max(self.low, self.sign * baseline[self.source] + self.offset))
+
+
+class _PendingTimes:
+    """The first gap needs the saved clock. Accumulate later reports for either retry state."""
+    def __init__(self, first):
+        self.first = first
+        self.paths = [(None, _PendingSeconds(1), first[0], retry, _PendingSeconds(4)) for retry in (False, True)]
+
+    def add(self, sample):
+        self.paths = [Plays._advance(path, sample) for path in self.paths]
+
+    def restore(self, saved):
+        baseline = Plays._advance(saved, self.first)
+        started, watched, at, retry, lost = self.paths[int(baseline[3])]
+        return (baseline[0] if started is None else started, watched.resolve(baseline), at, retry, lost.resolve(baseline))
+
+
+def _seconds(current, other, elapsed, step):
+    if isinstance(current, _PendingSeconds):
+        return current.plus(step) if elapsed is None else other.remaining(elapsed)
+    return current + step if elapsed is None else max(0, elapsed - other)
+
+
 class Plays:
     def __init__(self, history_path=None, registered=None):
         self.history_path = history_path
@@ -97,19 +144,15 @@ class Plays:
             if "msd" in same.get("quality", {}):
                 row["quality"] = dict({"msd": same["quality"]["msd"]}, **row["quality"])
             if device and self.history_path:
-                # Once initialized, keep a running total even when writes fail. Only queue
-                # samples while waiting for the first read of a possible pre-restart play.
+                # Inherit all timing observations, including deferred and failed writes.
                 sample = (row["wall_seen"], report.get("elapsed"), report["state"])
                 if "totals" in same:
-                    row["totals"] = self._totals(same["totals"], [sample])
+                    row["totals"] = self._advance(same["totals"], sample)
+                elif "pending" in same:
+                    row["pending"] = same["pending"]
+                    row["pending"].add(sample)
                 else:
-                    samples = same.get("samples", []) + [sample]
-                    if len(samples) >= 64:
-                        # No history available for an extended period. Preserve the whole
-                        # observed play rather than dropping early retries or viewing time.
-                        row["totals"] = self._totals(None, samples)
-                    else:
-                        row["samples"] = samples
+                    row["pending"] = _PendingTimes(sample)
             row["failed"] = same.get("failed", False) or report["state"] == "error"
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
@@ -138,23 +181,20 @@ class Plays:
         db.execute("PRAGMA user_version=2")
 
     @staticmethod
-    def _totals(saved, samples):
-        # Restore the last committed total on restart. Only explicit elapsed times can
-        # correct the start. A retry freezes the total through the first recovered picture.
-        started, watched, anchor, retry, lost = saved or (samples[0][0], 0, samples[0][0], False, 0)
-        for at, elapsed, state in samples:
-            step = min(PLAY_FOR, max(0, at - anchor))
-            if elapsed is not None:
-                started = at - elapsed
-            if retry or state == "error":
-                lost = max(0, elapsed - watched) if elapsed is not None else lost + step
-                retry = state != "playing"
-            elif elapsed is not None:
-                watched = max(0, elapsed - lost)
-            else:
-                watched += step
-            anchor = at
-        return started, watched, anchor, retry, lost
+    def _advance(saved, sample):
+        # Only an explicit elapsed time corrects the start. Freeze the total during
+        # a retry through the first recovered picture.
+        at, elapsed, state = sample
+        started, watched, anchor, retry, lost = saved or (at, 0, at, False, 0)
+        step = min(PLAY_FOR, max(0, at - anchor))
+        if elapsed is not None:
+            started = at - elapsed
+        if retry or state == "error":
+            lost = _seconds(lost, watched, elapsed, step)
+            retry = state != "playing"
+        else:
+            watched = _seconds(watched, lost, elapsed, step)
+        return started, watched, at, retry, lost
 
     def _remember(self, key, row, recording_title):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
@@ -183,7 +223,7 @@ class Plays:
                     if self._plays.get(key) is not row:
                         return
                     if "totals" not in row:
-                        row["totals"] = self._totals(saved, row.pop("samples"))
+                        row["totals"] = row.pop("pending").restore(saved)
                     started, watched, anchor, retry, lost = row["totals"]
                 db.execute("""INSERT INTO plays VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
@@ -277,7 +317,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("totals", "samples", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("totals", "pending", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}
