@@ -158,6 +158,22 @@ function countViewers(sessions, plays, dvr) {
     return a + new Set(at.flatMap((i) => viewerRows(sessions[i], joined).map(({ c, d }) => d || c.name || c))).size;
   }, left.length + plays.length);
 }
+// A direct viewer can watch the same channel without using the shared stream or its controls.
+function groupDirect(sessions, direct) {
+  const mine = sessions.map(() => []), groups = new Map();
+  for (const x of direct) {
+    const id = x.target?.[0] === "channel" ? x.target[1] : x.uid;
+    const live = x.kind !== "recording" && id != null;
+    const index = live ? sessions.findIndex((s) => s.kind !== "watch" && String(s.channel_id) === String(id)) : -1;
+    if (index >= 0) mine[index].push(x);
+    else {
+      const key = live ? `channel~${id}` : `play~${x.key}`;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(x);
+    }
+  }
+  return { mine, groups };
+}
 function drawSessions(sessions, direct = [], lines = []) {
   const el = $("#sessions", root);
   const { mine, left } = joinPlays(sessions, dvrPlays);
@@ -181,9 +197,10 @@ function drawSessions(sessions, direct = [], lines = []) {
   }
   el.style.gridTemplateColumns = "";
   if (!el.querySelector(".session-card")) el.innerHTML = "";
+  const grouped = groupDirect(sessions, direct);
   const cards = [
-    ...direct.map((x) => [`drm~${x.key}`, "play-card", drmCardInner(x)]),
-    ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i])]; }),
+    ...Array.from(grouped.groups, ([key, rows]) => [`drm~${key}`, "play-card", drmCardInner(rows[0], rows)]),
+    ...sessions.map((x, i) => { const key = skey(x); return [key, "", cardInner(x, key, mine[i], grouped.mine[i])]; }),
     ...groupPlays(left).map((g) => [`dvr~${tunerKey(g[0]) || g[0].key}`, "dvr-card", dvrInner(g)]),
   ];
   const keep = new Set();
@@ -266,20 +283,23 @@ function coaxDevice(x) {
   const link = x.coax_device ? `<a class="dvr-device-link" href="#/dvr?coax=${encodeURIComponent(x.coax_device)}">${name}</a>` : name;
   return [link, esc(x.platform || "")].filter(Boolean).join(" – ");
 }
-function drmCardInner(x) {
+function drmCardInner(x, rows = [x]) {
+  return `<div class="head"><span class="play-icon" aria-hidden="true">${icon("signal")}</span>
+    <div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div></div>
+    <div class="viewer-list">${rows.map(directViewer).join("")}</div>`;
+}
+function directViewer(x) {
   const drm = x.kind !== "recording" && DRM_NAMES[x.system || x.stream];   // a recording comes from coax
   const badge = drm ? `<span class="badge badge-copper" title="The player gets the video from the source itself, with its ${drm} key through coax. It uses no provider line. ${x.state ? "Its app reports the play every 30 seconds" : "It leaves this page 2 minutes after its last key"}">direct (DRM)</span>` : "";
-  return `<div class="head"><span class="play-icon" aria-hidden="true">${icon("signal")}</span><div style="min-width:0;flex:1"><div class="title ellip" data-pop="${esc(x.channel)}">${esc(x.channel)}</div>
-      <div class="faint small" style="overflow-wrap:anywhere">${[esc(x.home_user ? "home-user" : x.user), coaxDevice(x)].filter(Boolean).join(" · ")}</div></div>
-</div>
-    <div class="viewer-who">
+  return `<div class="viewer-row"><div class="viewer-who">
+      <span>${[esc(x.home_user ? "home-user" : x.user), coaxDevice(x)].filter(Boolean).join(" · ")}</span>
       <span class="row row-wrap viewer-address"><span class="num">${esc(x.client_ip)}</span>
         <span class="faint">${fmtDuration(x.seconds)}</span>
         ${badge}${x.kind === "recording" ? `<span class="badge">recording</span>` : ""}
         ${playBadges({ delivery: !drm && x.stream ? x.stream.toUpperCase() : "", resolution: x.height ? `${x.height}p` : "" })}</span>
       ${viewerAbout(x.client_host, x.client_location)}
-    </div>
-    ${appPlayHtml(x, false)}`;
+      ${appPlayHtml(x, false)}
+    </div></div>`;
 }
 const APP_STATES = { starting: "Starting", playing: "Playing", seeking: "Seeking", rebuffering: "Buffering", paused: "Paused", error: "Stopped with an error" };
 // What a coax app reports of its own play: how far it is, then how well (CMCD's figures: kbps and ms). A figure the
@@ -309,8 +329,8 @@ function viewerAbout(host, loc) {
     place ? `<span class="va-place">${loc.country ? `${flag(loc.country)} ` : ""}${esc(place)}</span>` : ""].filter(Boolean);
   return lines.length ? `<span class="faint viewer-about" data-private>${lines.join("")}</span>` : "";
 }
-function stopChannelButton(x, count) {
-  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${(count ?? (x.watchers || x.clients)?.length ?? 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
+function stopChannelButton(x, count, mixed) {
+  return `<button type="button" class="btn btn-sm btn-danger" data-stop="channel"${x.kind === "watch" ? ` data-watch="1"` : ""} data-ch="${esc(x.channel_id)}" data-inst="${esc(x.instance || 0)}" data-n="${esc(x.channel || `Channel ${x.channel_id}`)}">${mixed ? "Stop shared stream" : (count ?? (x.watchers || x.clients)?.length ?? 0) > 1 ? "Stop stream for all" : "Stop stream"}</button>`;
 }
 // The people on a channel: whoever coax sees (Channels DVR's names when it has them), each with what the DVR says
 // of their play. A play coax has no name for yet gets its own row.
@@ -352,7 +372,7 @@ function viewerHtml({ c, d }) {
     </div>
     ${stop}</div>`;
 }
-function cardInner(x, key, plays = []) {
+function cardInner(x, key, plays = [], direct = []) {
   {
     const h = history.get(key) || [];
     const viewers = viewerRows(x, plays);
@@ -369,11 +389,11 @@ function cardInner(x, key, plays = []) {
         ${state === "live" || state === "running" ? `<span class="live-pill">LIVE</span>` : `<span class="badge badge-warn">${esc(state)}</span>`}</div>
       ${d ? progressHtml(d) : ""}
       <div class="session-stats">
-        <div><div class="stat-label">Viewers</div><div class="stat-value">${viewers.length}</div></div>
+        <div><div class="stat-label">Viewers</div><div class="stat-value">${viewers.length + direct.length}</div></div>
         <div><div class="stat-label">Bitrate</div><div class="stat-value">${fmtRate(h[h.length - 1] || 0)}</div></div>
         <div><div class="stat-label">Uptime</div><div class="stat-value">${fmtDuration(x.uptime)}</div></div>
       </div>
-      ${viewers.length ? `<div class="viewer-list">${viewers.map(viewerHtml).join("")}</div>` : ""}
+      ${viewers.length || direct.length ? `<div class="viewer-list">${viewers.map(viewerHtml).join("")}${direct.length ? direct.map(directViewer).join("") : ""}</div>` : ""}
       <div class="row row-wrap" style="gap:6px">${signalBadge(signal)}${tcBadge(x)}${speedBadge(x)}${feedBadge(x)}${x.degraded ? `<span class="badge badge-warn" title="The last 10 minutes had repeated failovers or long gaps without video. coax is still recovering it on its own."><span class="dot"></span>Unsteady feed</span>` : ""}</div>
       ${gameHtml(x)}
       <details class="stream-details">
@@ -383,7 +403,7 @@ function cardInner(x, key, plays = []) {
         ${feedsHtml(x)}
       </details>
       ${eventsHtml(x)}
-      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x, viewers.length)}</span></div>`;
+      <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x, viewers.length, direct.length)}</span></div>`;
   }
 }
 function tcBadge(x) {

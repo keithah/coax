@@ -73,6 +73,8 @@ class Plays:
             same = old if old and old["target"] == target else {}
             row = dict(report, user=user, device=device["name"] if device else "", device_id=device["id"] if device else None, client_ip=ip,
                        target=target, channel=name, seen=now, started=same.get("started", now), program=same.get("program"))
+            # Anchor wall time once per continuous play. Clock changes must not add viewing time.
+            row["wall_seen"] = same["wall_seen"] + (now - same["seen"]) if same else time.time()
             if "elapsed" in report:   # the app's own count: it outlives a coax restart
                 row["started"] = now - report["elapsed"]
             # The start delay is sent once.
@@ -97,7 +99,7 @@ class Plays:
 
     def _remember(self, row):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
-        now = time.time() - (time.monotonic() - row["seen"])
+        now = row["wall_seen"]
         duration = max(0, row["seen"] - row["started"])
         # Only an explicit elapsed time may correct the start saved before a server restart.
         corrected = "elapsed" in row
@@ -149,7 +151,7 @@ class Plays:
             for key, p in self._plays.items():
                 if p["state"] == "ended":
                     continue
-                row = {k: v for k, v in p.items() if k not in ("seen", "started", "elapsed", "play", "program", "failed")}
+                row = {k: v for k, v in p.items() if k not in ("seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
                 row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}

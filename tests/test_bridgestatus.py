@@ -504,7 +504,7 @@ class BridgeStatus(unittest.TestCase):
         functions.append(js[js.index("export async function mount("):js.index("function onNet(")].replace("export ", ""))
         start = js.index("async function pollDvr(")
         functions.append(js[start:js.index("\n}", start) + 2])
-        for name in ("drawSessions", "bridgeActivity", "drawLines"):
+        for name in ("groupDirect", "drawSessions", "bridgeActivity", "drawLines"):
             start = js.index("function " + name + "(")
             functions.append(js[start:js.index("\n}", start) + 2])
         result = run_node("\n".join(functions) + r"""

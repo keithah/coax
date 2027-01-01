@@ -148,9 +148,19 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
 """)
         self.assertEqual(got, [1, False, 0])
 
+    def test_direct_viewers_join_only_their_live_channel_once(self):
+        fn = re.search(r"^function groupDirect\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(fn + """
+            const g = groupDirect([{channel_id:12,kind:"watch"}, {channel_id:12}, {channel_id:12}], [
+                {target:["channel","12"]}, {uid:12}, {uid:13}, {target:["channel","13"]},
+                {kind:"recording", target:["recording","12"], key:"a"}]);
+            console.log(JSON.stringify([g.mine.map(r => r.length), [...g.groups.values()].map(r => r.length)]));
+        """)
+        self.assertEqual(got, [[0, 2, 0], [2, 1]])
+
     def test_a_drm_play_card(self):
         js = source("status.js")
-        fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        fn = re.search(r"^const DRM_NAMES = .*?^function directViewer\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
                  "const fmtDuration = (s) => s + ' s'; const appPlayHtml = () => '';")
         fn += re.search(r"^const playBadges = .*?;\n", js, re.S | re.M).group(0)

@@ -166,6 +166,17 @@ class ReportTests(RelayCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_clock_adjustment_does_not_inflate_a_continuous_play(self):
+        device = {"id": "one", "name": "TV"}
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            for wall, mono, state in [(5000, 5, "p"), (5630, 35, "e")]:
+                with mock.patch.object(time, "time", return_value=wall), mock.patch.object(time, "monotonic", return_value=mono):
+                    plays.note("Sam", device, "127.0.0.1", ("channel", "3"), "News", playing.read(report(state), str))
+            saved = plays.history(device, 5630, 1)[0]
+            self.assertEqual((saved["started"], saved["watched_s"]), (5000, 30))
+
+
     def test_reports_after_restart_keep_or_correct_the_stored_start(self):
         device = {"id": "one", "name": "TV"}
         with tempfile.TemporaryDirectory() as folder:
