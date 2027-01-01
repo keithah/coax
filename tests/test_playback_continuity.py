@@ -410,6 +410,24 @@ def unwrapped(ticks):
         prev = tick
 
 
+def check_sequence(kind, run, last_dts):
+    for i, ((a, t), (b, u)) in enumerate(itertools.pairwise(run)):
+        # At disconnect a reference picture can precede its intervening B frames on the wire.
+        # Only the final decoded pairs beyond the last DTS are outside this response's decode window.
+        # Up to two references can arrive early. Bound the entire gap to four frame periods.
+        if kind == "b" and i >= len(run) - 3 and t >= last_dts and b - a > 1:
+            tail = run[i:]
+            if tail[-1][0] - a <= 4 and all(
+                y > x and end - start == (y - x) * 3600
+                for (x, start), (y, end) in itertools.pairwise(tail)
+            ):
+                return
+        if b - a not in (0, 1) or u - t > 7200:
+            raise AssertionError(("sequence or clock gap", kind, i, a, b, t, u))
+        if i >= 25 and b == run[i - 25][0]:
+            raise AssertionError(("frozen sequence", kind, b))
+
+
 def inspect_capture(folder):
     path = folder / "viewer.ts"
 
@@ -442,7 +460,7 @@ def inspect_capture(folder):
         if not track:
             raise AssertionError(f"missing {name} decode timestamps")
         try:
-            list(unwrapped(track))
+            track[:] = unwrapped(track)
         except AssertionError as exc:
             raise AssertionError(f"{name} DTS {exc}") from exc
     video, sound = [list(unwrapped(f["pts"] for f in track)) for track in frames]
@@ -510,15 +528,7 @@ def inspect_capture(folder):
             if previous > (fault["segment"] + 1) * 50 or first > (restore["segment"] + 1) * 50:
                 raise AssertionError(("gap outside outage", previous, first, fault, restore))
         previous = last
-        for i, ((a, t), (b, u)) in enumerate(itertools.pairwise(run)):
-            # At disconnect a reference picture can precede its intervening B frames on the wire.
-            # Only the final decoded pair beyond the last DTS is outside this response's decode window.
-            if kind == "b" and i == len(run) - 2 and t >= clocks[0][-1] and 1 < b - a <= 4 and u - t == (b - a) * 3600:
-                continue
-            if b - a not in (0, 1) or u - t > 7200:
-                raise AssertionError(("sequence or clock gap", kind, i, a, b, t, u))
-            if i >= 25 and b == run[i - 25][0]:
-                raise AssertionError(("frozen sequence", kind, b))
+        check_sequence(kind, run, clocks[0][-1])
         offsets = [
             round((min(pulses, key=lambda p: abs(p - tick)) - tick) * 48000 / 90000) for seq, tick in run[25:-25] if seq % 25 == 0
         ]
@@ -562,6 +572,22 @@ class PacketLog:
 
 
 class Fast(unittest.TestCase):
+    def test_truncated_backup(self):
+        check_sequence("b", [(10, 0), (12, 7200), (14, 14400)], 0)
+        check_sequence("b", [(10, 3600), (12, 10800)], 0)
+
+    def test_sequence_gaps(self):
+        for kind, run, dts in (
+            ("a", [(10, 0), (12, 7200)], 0),
+            ("b", [(10, 0), (12, 7200), (14, 14400)], 3600),
+            ("b", [(10, 0), (12, 7200), (13, 10800), (14, 14400)], 0),
+            ("b", [(10, 0), (12, 7200), (14, 14401)], 0),
+            ("b", [(10, 0), (12, 7200), (13, 14400)], 0),
+            ("b", [(10, 0), (12, 7200), (15, 18000)], 0),
+        ):
+            with self.subTest(kind=kind, run=run, dts=dts), self.assertRaisesRegex(AssertionError, "sequence or clock gap"):
+                check_sequence(kind, run, dts)
+
     def viewer(self, read):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with mock.patch.object(http.client, "HTTPConnection") as connection:

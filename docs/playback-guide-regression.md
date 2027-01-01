@@ -34,8 +34,10 @@ After settling, the pulse offset may differ from the control by one frame and on
 (1,920 + 1,024 samples at 48 kHz). Check decoded presentation times separately from packet decode times.
 At deliberate disconnect the encoder can have sent a reference picture ahead of intervening B frames.
 In one TS capture the final decode time was 3,729,600 ticks and the last two displayed frames had
-timestamps 3,733,200 and 3,740,400. The final backup pair alone may span up to four 25 fps frame
-periods when both are at or beyond the last decode time and the bars and timestamps agree exactly.
+timestamps 3,733,200 and 3,740,400. Another capture ended at decode time 4,442,400 with reference
+pictures at 4,449,600 and 4,456,800. Allow gaps only in the last one or two backup pairs, starting
+at or beyond the final decode time. The whole affected span must fit within four 25 fps frame
+periods and every counter increment must match the timestamp difference exactly.
 On failure, look under `$out` for the capture directory. Inspect the original HTTP body in `viewer.ts`, `viewer.csv` (monotonic arrival time,
 cumulative bytes, null packets and video starts), `manifest.jsonl` (stages, live segment number,
 reserve, process and session event kinds), `decoder.log` and any completed runs in `offsets.jsonl`.
