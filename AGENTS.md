@@ -30,12 +30,13 @@ app/
                      apps), static web UI
   discovery.py       opt-in remote TV pairing (access.remote_discovery, default false). Register access.remote_url
                      (Settings > Access > Public HTTPS address) or, when blank, the connected tunnel with
-                     pair.streams.media (pairing/ Worker). Six-digit codes need a signed-in account.
+                     pair.streams.media (pairing/ Worker). Remote codes use eight Crockford Base32 characters (v2).
                      link.html?away= pre-fills one. /api/discovery reports enabled, active and signed_role (browser
                      session role at home or away, otherwise null). Only a signed-in admin gets a remember link
                      while active. Links.remote reserves the proof for the current HTTPS address.
                      Only after /ready succeeds and the address and session still match does finish_remote
-                     allow auth.Links.poll to redeem remote:<secret>. Poll checks the active address under the link lock.
+                     allow auth.Links.poll to process remote:<secret>. Poll checks the active address under the link lock.
+                     The Worker must consume the ready proof at /redeem before coax issues a token.
                      A renewal lapse at the same address leaves a valid approval pending.
                      A changed or removed address cancels remote approvals. Failed removal retries at the next sync.
   auth.py            users (accounts, profiles, grants, the default user), sessions, device tokens, TV links,
@@ -196,7 +197,10 @@ app/
                      gridRowHtml; channels.js imports it, it is not a page), pages/watch.js (the browser player),
                      pages/watchpage.js (the Watch tab)
 pairing/             remote TV pairing service and phone page (worker.mjs), D1 schema.sql, wrangler.toml,
-                     test_worker.mjs and the manual end-to-end test_flow.py (see pairing/README.md)
+                     test_worker.mjs and the manual end-to-end test_flow.py (see pairing/README.md).
+                     For v2, disable remote discovery and stop all v1 routes. Apply the D1 schema before
+                     starting the Worker. Upgrade servers and clients before reopening remote pairing.
+                     Never serve both versions together. Local links keep working.
                      For nullable claim buckets run upgrade-claims.sql after deployment, once every old Worker has stopped.
 tests/               unittest suite (fake engine in tests/fixtures/hub/fake_engine.py)
 docs/client-api/     openapi.yaml, the contract of /client/v1; its recorded answers are tests/fixtures/clientapi
@@ -1272,8 +1276,8 @@ Stream ids, URLs and credentials never reach the browser.
   route. Only add fields. The Kodi add-on (repo coax-pvr) uses it too; `app/pvr.py` makes its lineups, channels and
   EPG. Every error below `/client/` is JSON, a 401 included;
   the DRM routes answer a redirect or raw bytes.
-- A device token comes from `login` (cap: the account's role, on the main profile), a link (cap: the role picked at the approval, up to the
-  approver's own) or, at home without a sign-in, `profiles/select` (cap: the default
+- A device token comes from `login` (cap: the account's role, on the main profile), a local link (cap: the role picked at the approval, up to the
+  approver's own), a remote link (Viewer only) or, at home without a sign-in, `profiles/select` (cap: the default
   user's role, `_home_cap`). New direct home tokens carry `home` and follow explicit admin role edits.
   Linked TVs and older unmarked devices keep their stored ceilings. devices.json and sessions.json hold user ids,
   and a device the id of its open profile (None: the owner one; a device whose profile was deleted is 401). A blocked user's token is 401, its cookie
@@ -1308,9 +1312,16 @@ Stream ids, URLs and credentials never reach the browser.
   same rule, and never at home without a sign-in (`_need_profile`); `/me` has `email` only where it may, which is how an app knows
   to offer both. A new password keeps the caller signed in and signs every other session and device out, before it is saved
   and again after. A wrong current one is 403 and counts with the failed sign-ins (`app.fails`).
-- Links (`auth.Links`) are in memory, 10 minutes, single use. Six-digit codes (`?away=`) require a signed-in
-  account, never the default user. The Worker limits starts. coax stores approvals under `remote:<digest>`
-  and cancels them when the address changes or discovery stops. Only local codes count toward the limits
+- Remote TV links require a named account via a browser session (even at home) or a signed-in device.
+  An eight-character code selects remote approval even without `away: true`. Reject legacy six-digit codes.
+  The phone shows the approving account and server and asks the user to check the code on their own TV
+  before granting Viewer access. The TV user checks the returned HTTPS address before choosing Connect.
+  The server rejects higher roles. A remote token keeps `viewer_only` in devices.json across profile
+  changes. A PIN cannot raise its role, `_full_account` stays false and it cannot approve another device.
+  The Worker limits starts. coax limits remote approval attempts by address and account (`remote_pair_fails`).
+  A claim gives `auth.Links` only the time left on the original ten-minute code. It keeps the single-use
+  approval in memory under `remote:<digest>` until redemption, expiry, an address change or discovery stops.
+- Local links (`auth.Links`) are in memory, 10 minutes, single use. Only local codes count toward the limits
   of 3 waiting per address and 200 in all. The local user code is typed at `/link.html`
   (or filled in from `?code=`, which the sign-in redirect keeps; its QR code holds that address only; unsigned at home it
   preselects no role and asks for the default user's PIN when its main profile has one; no page of coax can be framed, `_serve_static`), the
