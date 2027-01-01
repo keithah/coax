@@ -2153,13 +2153,14 @@ def writer():
                         cp_ = max(tpos(it[6], k_, it[2]) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * (k_ - it[5]) / max(len(d), 1), 0.0)
                         tout = o_ + av_ - 1.4 - cp_ * SPD
                         remux(w_, o_)
+                    elif takeover:
+                        # Anchor the earliest track here. Subtracting the new
+                        # feed's audio lead would overlap the previous feed.
+                        start = takeover_time(tout, AOUT[0][0])
+                        remux(w_, start + 1.4)
+                        tout = start + av_   # saved time follows the first picture
+                        takeover = False
                     else:
-                        if takeover:
-                            # Anchor the earliest track here. Subtracting the new
-                            # feed's audio lead would overlap the previous feed.
-                            tout = takeover_time(tout, AOUT[0][0])
-                            takeover = False
-                            av_ = 0.0
                         ADJ[0] = av_
                         remux(w_)
                     if VIEWER and FEED.bypass:
