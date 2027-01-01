@@ -504,11 +504,11 @@ class Monitor:
 
     def history(self, days=7, device="", q="", offset=0, limit=50, shown=str, aliases=None):
         """Finished sessions that started within `days` (1 to 365), newest first, filtered by device (client name)
-        and text (title, show, episode, channel or client, any case, as `shown` gives it to who asks):
+        and text (title, show, episode, channel or client including aliases, any case, as `shown` gives it to who asks):
 
         {"sessions": [record...] (RECORD fields; kind live|recording|video|web), "total": matching count,
          "devices": [{"name", "brand"}] (every device in the range, unfiltered),
-         "stats": {"sessions", "hours", "devices", "top_channel", "per_day": [{"day": "YYYY-MM-DD", "hours"}]
+         "stats": {"sessions", "hours", "average_seconds", "devices", "top_channel", "per_day": [{"day": "YYYY-MM-DD", "hours"}]
                    (local days, oldest first, every day of the range), "top_devices": [{"name", "brand", "hours",
                    "sessions"}], "top_channels": [{"name", "hours", "sessions"}], "top_titles": [same]}}
         """

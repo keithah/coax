@@ -4,6 +4,7 @@ Engines write small state files in /tmp (one per channel, per shared session) an
 <data>/cache. Without cleanup these pile up as channels, providers and lineups come and go. Once at start
 and then every CLEANUP_INTERVAL, remove:
 
+- <data>/device-history.db: sessions last reported over a year ago.
 - /tmp: engine state files (hlsloop-*, tsloop-*) not touched for a day. A running engine rewrites its
   own file every second, so live channels are never affected.
 - <data>/cache: half-written temp files older than a day, engine recording-job files older than a day,

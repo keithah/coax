@@ -391,7 +391,7 @@ def main(argv=None):
     try:
         importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
                                                     prune_recordings=app.recorders.prune,
-                                                    prune_history=lambda: app.playing.prune(app.devices))
+                                                    prune_history=app.playing.prune)
     except Exception:  # noqa: BLE001 - cleanup is optional
         log.exception("cleanup scheduler failed to start")
     resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same

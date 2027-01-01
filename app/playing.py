@@ -65,7 +65,7 @@ class Plays:
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
 
-    def note(self, user, device, ip, target, name, report):
+    def note(self, user, device, ip, target, name, report, recording_title=None):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
         that such a report does not bring it back."""
@@ -93,7 +93,7 @@ class Plays:
             for extra in mine[:-PER_VIEWER]:
                 del self._plays[extra]
         if device and self.history_path:
-            self._remember(key, row)
+            self._remember(key, row, recording_title)
         return row["failed"] and not same.get("failed")
 
     @staticmethod
@@ -104,7 +104,7 @@ class Plays:
             PRIMARY KEY(device, play))""")
         db.execute("CREATE INDEX IF NOT EXISTS plays_seen ON plays(seen)")
 
-    def _remember(self, key, row):
+    def _remember(self, key, row, recording_title):
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
         duration = max(0, row["seen"] - row["started"])
@@ -128,7 +128,7 @@ class Plays:
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
                     (row["device_id"], row["play"], row["wall_seen"] - duration, now, row["state"] == "ended",
-                     row["kind"], row["channel"], (row.get("program") or {}).get("title"), duration,
+                     row["kind"], row["channel"], recording_title or (row.get("program") or {}).get("title"), duration,
                      row["wall_seen"], corrected, corrected, PLAY_FOR))
         except sqlite3.Error as exc:
             with self._lock:
@@ -137,17 +137,17 @@ class Plays:
                 self._warn_after = time.monotonic() + 300
             logging.getLogger("coax.playing").warning("Cannot save device-history.db: %s", exc)
 
-    def prune(self, devices):
+    def prune(self, removed=()):
+        """Age out old sessions. Only an explicit registry removal can discard recent ones."""
         if not self.history_path or not os.path.exists(self.history_path):
             return
-        with closing(sqlite3.connect(self.history_path)) as db, db:
-            self._setup(db)
-            db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
-            active = devices.history_ids()
-            if active is None:
-                return
-            stale = [row for row in db.execute("SELECT DISTINCT device FROM plays") if row[0] not in active]
-            db.executemany("DELETE FROM plays WHERE device=?", stale)
+        try:
+            with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db, db:
+                self._setup(db)
+                db.execute("DELETE FROM plays WHERE seen < ?", (time.time() - 365 * 86400,))
+                db.executemany("DELETE FROM plays WHERE device=?", ((ident,) for ident in removed))
+        except sqlite3.Error as exc:
+            logging.getLogger("coax.playing").warning("Cannot prune device-history.db: %s", exc)
 
     def history(self, device, now, days):
         if not os.path.exists(self.history_path):

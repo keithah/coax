@@ -862,6 +862,10 @@ class Sessions:
 PLATFORMS = ("iOS", "iPadOS", "tvOS", "macOS", "Android", "Android TV", "Fire TV", "Windows", "Linux", "Web TV", "LG", "Samsung", "Kodi")
 
 
+def platform_label(device):
+    return device.get("platform") or {"tv": "TV", "home": "Home device"}.get(device["kind"], "App")
+
+
 def device_platform(agent, kind):
     """Display only. A name chosen by the user is never evidence of the platform."""
     ua = agent.lower()
@@ -895,6 +899,7 @@ class Devices:
     DEVICE_DAYS unused."""
 
     def __init__(self, data_dir):
+        self.on_removed = None
         self.path = os.path.join(data_dir, "devices.json")
         self.lock = threading.Lock()
         self.load()
@@ -978,15 +983,6 @@ class Devices:
                     for v in self.items.values()
                     if user is None or v["user"].casefold() == user.casefold()]
 
-    def history_ids(self):
-        """A missing or unreadable registry must never look like a successful revoke of every device."""
-        with self.lock:
-            saved = _load(self.path, None)
-            if not isinstance(saved, dict) or any(not isinstance(d, dict) or not isinstance(d.get("id"), str)
-                                                  or not d["id"] for d in saved.values()):
-                return None
-            return {d["id"] for d in saved.values()}
-
     def _set(self, device_id, **fields):
         """True when there is such a device."""
         with self.lock:
@@ -1017,7 +1013,10 @@ class Devices:
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""
         _save(self.path, kept)
+        removed = [v["id"] for k, v in self.items.items() if k not in kept]
         self.items = kept
+        if removed and self.on_removed:
+            self.on_removed(removed)
 
     def revoke(self, device_id):
         """True when there was such a device."""

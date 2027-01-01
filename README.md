@@ -3403,7 +3403,7 @@ data/
                          a copy of the account files, made before coax first rewrote them (mode 0600)
   users-migrating.json   which account became which user, kept so recordings found later get their owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
-  device-history.db      app session totals and titles by device ID (one year, removed devices pruned daily, excluded from backups like devices.json)
+  device-history.db      app session totals and titles by device ID (one year, removed devices pruned on revoke, excluded from backups like devices.json)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
   audit.jsonl            sign-ins, devices, changes and plays (audit.jsonl.1 is the one before; not in backups)

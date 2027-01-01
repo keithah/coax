@@ -1403,7 +1403,7 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Registered devices keep session totals and titles
-  in device-history.db for a year, outside backups like devices.json. Daily cleanup drops removed devices.
+  in device-history.db for a year, outside backups like devices.json. Revoking a device drops its history. Daily cleanup expires old sessions.
   GET /api/dvr/history?coax=<device ID> reads them. X-Coax-Platform is an optional display hint. Reports are no change in the audit and never move a stream.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing

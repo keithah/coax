@@ -344,6 +344,7 @@ class App:
         self.drm = drmrelay.Relay()
         self.ads = adbreaks.Ads()
         self.playing = playing.Plays(os.path.join(store.data_dir, "device-history.db"))
+        self.devices.on_removed = self.playing.prune
         self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
         self.recorders.ended = self._recording_ended
         if hub is not None:
@@ -3244,9 +3245,12 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("id must be the channel's uid or the recording's id")
         what, ended = str(what), report["state"] == "ended"
         target = (report["kind"], what)
+        recording_title = None
         if report["kind"] == "recording":
             try:
-                name = (self._any_recording(what).get("channel") or {}).get("name") or ""   # every user plays them
+                rec = self._any_recording(what)
+                name = (rec.get("channel") or {}).get("name") or ""
+                recording_title = (rec.get("program") or {}).get("title")   # every user plays them
             except ApiError:
                 if not ended:
                     raise
@@ -3266,7 +3270,7 @@ class Handler(BaseHTTPRequestHandler):
         report["home_user"] = self._home_user()
         if not self.device:
             report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
-        failed = self.app.playing.note(*me, target, name, report)
+        failed = self.app.playing.note(*me, target, name, report, recording_title)
         if failed is not None and report["kind"] == "channel" and report["stream"] in ("fairplay", "widevine"):
             self.app.drm.reported(*me, int(what), report["play"], ended)
         if failed:
@@ -6684,7 +6688,7 @@ class Handler(BaseHTTPRequestHandler):
                 "weights": egressmod.WEIGHTS, "kinds": list(egressmod.KINDS)}
 
     def h_status_stop(self):
-        """The Status page's Stop button: end a live channel's session now. The provider line is released."""
+        """Stop one viewer by connection ID, or end the whole channel session and release its provider line."""
         body = self._body_object()
         what = body.get("type")
         if what == "viewer":
@@ -6810,7 +6814,7 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(503, "Device history is unavailable. Check device-history.db in the data folder.") from exc
         page = lazy("app.dvrmon").history_page(rows, now, days, "", self.query.get("q") or "", offset, limit, shown)
         page["coax"] = dict(name=device["name"], user="home-user" if account.get("default") else account["name"],
-                            platform=device.get("platform") or device["kind"], used=device["used"],
+                            platform=authmod.platform_label(device), used=device["used"],
                             rename=self._full_account() and (self.is_admin or self.account["id"] == device["user"]))
         return self._named(page)
 
@@ -9493,7 +9497,7 @@ class Handler(BaseHTTPRequestHandler):
             device = devices.get(row.get("device_id") or row.get("coax_device"))
             if device:
                 row.update(coax_device=device["id"], device=device["name"],
-                           platform=device.get("platform") or {"tv": "TV", "home": "Home device"}.get(device["kind"], "App"))
+                           platform=authmod.platform_label(device))
 
         reports = self.app.playing.rows()
         for report in reports:

@@ -5,7 +5,7 @@ import { $, esc, icon, brandIcon, emptyState, fmtDuration, fmtInt, openModal } f
 
 let root, turn = 0, busy = false, searchTimer = null;
 const view = { days: 7, device: "", q: "", offset: 0 };
-let aliases = new Map(), liveTimer;
+let aliases = new Map(), liveTimer, filterSearch;
 const display = (device) => aliases.get(device) || device;
 const deviceLink = (device) => `<a class="ellip dvr-device-link" href="#/dvr?device=${encodeURIComponent(device)}">${esc(display(device))}</a>`;
 const LIMIT = 50;
@@ -17,7 +17,9 @@ export async function mount(el) {
   const params = new URLSearchParams(location.hash.split("?")[1]);
   view.coax = params.get("coax") || "";
   const device = view.coax || params.get("device") || "";
-  if (device || view.device) Object.assign(view, { device, offset: 0, q: "" });
+  const filtering = !view.coax && filterSearch?.device === device;
+  if (device || view.device || filtering) Object.assign(view, { device, offset: 0, q: filtering ? filterSearch.q : "" });
+  filterSearch = null;
   let cfg = null;
   try { if (!view.coax) cfg = await api.getConfig(); } catch { /* shown as the page's own error below */ }
   if (root !== el || !el.isConnected) return;   // a newer mount has taken over: never render or wire a second set of handlers
@@ -69,9 +71,14 @@ export async function mount(el) {
     searchTimer = setTimeout(() => { searchTimer = null; view.q = el2.value.trim(); view.offset = 0; load(); }, 250);
   });
   $("#dvrDev", root).addEventListener("change", (e) => {
+    filterSearch = { device: e.target.value, q: $("#dvrQ", root).value.trim() };
     location.hash = e.target.value ? "#/dvr?device=" + encodeURIComponent(e.target.value) : "#/dvr";
   });
   await load();
+  if (filtering) requestAnimationFrame(() => {
+    // The router focuses main after mount. Restore only a filter change, never a new selection.
+    if (root === el && el.isConnected && document.activeElement === el.parentElement) $("#dvrDev", el).focus({ preventScroll: true });
+  });
 }
 
 async function coaxPlaying(device) {

@@ -275,6 +275,12 @@ class DvrMonitorRoutes(ApiTestCase):
             page.locator("[name=alias]").fill("Room 1 & TV")
             page.locator("[name=alias]").press("Enter")
             page.wait_for_selector('#dvrTitle:has-text("Room 1 & TV")')
+            page.locator("#dvrQ").fill("Evening news")
+            page.locator("#dvrDev").select_option("")
+            page.wait_for_selector("#dvrDev:focus")
+            self.assertEqual(page.locator("#dvrQ").input_value(), "Evening news")
+            page.go_back()
+            page.wait_for_selector("#dvrLive h2")
             page.go_back()
             page.locator("a.dvr-device-link", has_text="Room 1 & TV").first.wait_for()
 

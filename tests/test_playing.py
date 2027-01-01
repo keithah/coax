@@ -138,13 +138,15 @@ class ReportTests(RelayCase):
         self.assertEqual(self.rows()[0]["state"], "error")
 
     def test_a_viewer_reports_a_recording_someone_else_made(self):
-        store, rec = self.app.recorders.store, {"id": "1" * 32, "owner": "someone", "channel": {"uid": 3, "name": "Cat Courtroom"}}
+        store, rec = self.app.recorders.store, {"id": "1" * 32, "owner": "someone", "program": {"title": "The Verdict"}, "channel": {"uid": 3, "name": "Cat Courtroom"}}
         with mock.patch.object(store, "usable", return_value=True), mock.patch.object(store, "get", side_effect=[None, rec, None]):
             self.assertEqual(self.send(dict(report(), kind="recording", id="0" * 32))[0], 404)
             self.assertEqual(self.send(dict(report(), kind="recording", id="1" * 32))[0], 204)   # Sam is a viewer
             self.assertEqual(self.app.playing.rows()[0]["channel"], "Cat Courtroom")
-            self.assertEqual(self.send(dict(report("e"), kind="recording", id="1" * 32))[0], 204)   # deleted meanwhile
+            self.assertEqual(self.send(dict(report("e", elapsed=60), kind="recording", id="1" * 32))[0], 204)   # deleted meanwhile
         self.assertEqual(self.app.playing.rows(), [])
+        device = self.app.devices.lookup(self.token)
+        self.assertEqual(self.app.playing.history(device, time.time(), 1)[0]["title"], "The Verdict")
 
     def test_the_program_is_read_once(self):
         now = int(time.time())
@@ -198,14 +200,27 @@ class HistoryTests(unittest.TestCase):
             devices = auth.Devices(folder)
             with open(devices.path, "w") as handle:
                 handle.write("broken")
-            plays.prune(devices)
+            devices.load()
+            devices.on_removed = plays.prune
+            ident, _ = devices.create("Sam", "TV", "tv", "viewer")
+            plays.prune()
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM plays").fetchone()[0], 2)
-            with open(devices.path, "w") as handle:
-                handle.write('{"token":{"id":"one"}}')
-            plays.prune(devices)
+                db.execute("UPDATE plays SET device=? WHERE device='gone'", (ident,))
+            devices.revoke(ident)
             with sqlite3.connect(plays.history_path) as db:
                 self.assertEqual(db.execute("SELECT device,play FROM plays").fetchall(), [("one", "new")])
+
+    def test_bad_history_never_blocks_reporting_and_limits_warnings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            with open(plays.history_path, "wb") as handle:
+                handle.write(b"damaged history database")
+            with self.assertLogs("coax.playing", "WARNING") as warnings:
+                for _ in range(2):
+                    plays.note("Sam", {"id":"one", "name":"TV"}, "127.0.0.1", ("channel","3"), "News", playing.read(report(), str))
+            self.assertEqual(len(warnings.output), 1)
+            self.assertEqual(plays.rows()[0]["channel"], "News")
 
     def test_short_tunes_and_multiple_titles(self):
         with tempfile.TemporaryDirectory() as folder:
