@@ -2018,7 +2018,7 @@ class StatusTests(RelayCase):
 
         def scan(key, left, arrival=False):
             if arrival:
-                self.assertTrue(hub.bridge_handoff(3, feed, "tv", 4))
+                self.assertTrue(hub.bridge_handoff(3, feed, "tv", 4, check=hub.begin_bridge_check("tv")))
             pins[key] = left
             return True
 
@@ -2026,16 +2026,18 @@ class StatusTests(RelayCase):
         session = types.SimpleNamespace(cur_key=feed, closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
-            self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv"), "warming")
+            self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv",
+                                               check=hub.begin_bridge_check("tv")), "warming")
             self.assertIs(hub.bridge_view("u3", "tv", "ip", "app"), join.return_value)
             self.assertEqual(pins[join.call_args.args[-1]], 4)
 
             def direct(key, left):
-                self.assertEqual(hub.bridge_choice(channel, provider, {"stream_id": "10"}, {}, "tv"), "direct")
+                self.assertEqual(hub.bridge_choice(channel, provider, {"stream_id": "10"}, {}, "tv",
+                                                   check=hub.begin_bridge_check("tv")), "direct")
                 return True
 
             stream.handoff = direct
-            self.assertFalse(hub.bridge_handoff(3, feed, "tv", 4))
+            self.assertFalse(hub.bridge_handoff(3, feed, "tv", 4, check=hub.begin_bridge_check("tv")))
             self.assertNotIn("tv", hub._bridge_plans)
 
     def test_simultaneous_arrivals_choose_one_bridge_starter(self):

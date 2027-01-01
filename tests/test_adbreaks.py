@@ -634,6 +634,28 @@ class AdsTests(RelayCase):
         self.app.hub._sessions.append(session)
         return stream
 
+    def join_bridge(self):
+        who = self.app.drm.held()[0][0]
+        viewer = self.app.hub.bridge_view("u3", who, "ip", "app", self.app.drm.current(who))
+        self.assertIsNotNone(viewer)
+        return viewer
+
+    def test_newer_denial_supersedes_a_poll_still_checking_the_break(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
+        handoff = self.app.ads.handoff
+
+        def delayed(viewer, channel, date):
+            answer = handoff(viewer, channel, date)
+            if date == NOON + 30:
+                self.assertTrue(answer[0])
+                self.assertEqual(self.bridge(NOON + 15), "direct")
+            return answer
+
+        with mock.patch.object(self.app.ads, "handoff", side_effect=delayed):
+            self.assertEqual(self.bridge(NOON + 30), "direct")
+        self.assertFalse(self.app.hub._bridge_plans)
+
     def test_handoff_matches_the_displayed_break_on_an_unrelated_video_clock(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         before = tables() + picture(701) + picture(703, more=adbreaks.admarks._sei("one", 22))
@@ -646,7 +668,8 @@ class AdsTests(RelayCase):
         viewer = mock.Mock(at=0, dropped=False)
         stream.align(viewer, ("another",))
         self.assertEqual(viewer.at, 0)
-        stream.align(viewer, who)
+        self.assertFalse(stream.align(viewer, who))
+        viewer = self.join_bridge()
         self.assertEqual(viewer.at, len(before))
         self.assertEqual(viewer.tables, tables())
         self.assertEqual(self.bridge(NOON + 48), "direct")
@@ -685,9 +708,9 @@ class AdsTests(RelayCase):
         stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
         session = stream.session
         self.assertEqual(self.bridge(NOON + 30), "ready")
-        who = self.app.drm.held()[0][0]
+        pin = self.app.hub._bridge_plans[self.app.drm.held()[0][0]][4]
         session.reserve_empty = True
-        self.assertFalse(stream.align(mock.Mock(dropped=False), who))
+        self.assertFalse(stream.align(mock.Mock(dropped=False), pin))
         self.assertEqual(self.bridge(NOON + 30), "direct")  # nothing after the match yet
         stream._keep(picture(702) + picture(703) + picture(704))
         self.assertFalse(self.app.hub._takes(session))  # ordinary tunes still wait
@@ -696,8 +719,7 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(NOON + 30), "direct")
         session.no_video = 0
         self.assertEqual(self.bridge(NOON + 30), "ready")
-        viewer = self.app.hub._join((session, session.cur_key), {"id": 3, "name": "TV"}, "ip", "app", who)
-        self.assertIsNotNone(viewer)
+        viewer = self.join_bridge()
         self.assertEqual(viewer.at, len(tables()))
 
     def test_only_continuous_buffered_video_covers_an_empty_reserve(self):
@@ -744,8 +766,7 @@ class AdsTests(RelayCase):
         self.assertEqual(self.bridge(), "direct")
         self.assertEqual(self.bridge(NOON + 15), "direct")
         self.assertEqual(self.bridge(NOON + 30), "ready")
-        viewer = mock.Mock(dropped=False)
-        self.assertTrue(stream.align(viewer, self.app.drm.held()[0][0]))
+        viewer = self.join_bridge()
         self.assertEqual(viewer.at, len(tables() + picture(0, more=mark)))
         stream._keep(picture(6))  # program resumed on the bridge
         self.assertEqual(self.bridge(NOON + 30), "direct")

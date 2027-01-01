@@ -257,16 +257,18 @@ class JoinTests(SharedCase):
         tv = share.Viewer(session, ch, "tv", "app")
         stream.add(tv)
 
-        def choose(who, playing=False):
-            return h.bridge_choice(ch, p, ch["streams"][0], {("direct",)}, who, playing=playing)
+        def choose(who, check=None):
+            return h.bridge_choice(ch, p, ch["streams"][0], {("direct",)}, who,
+                                   playing=check is not None, check=check or h.begin_bridge_check(who))
 
         with mock.patch.object(h, "_sessions", [session]), mock.patch.object(share, "START", 4), \
                 mock.patch.object(share.time, "monotonic", return_value=10) as now:
             stream._keep(tables() + picture(0) + picture(1))
             self.assertEqual(choose(("xr",)), "warming")
             stream._keep(b"".join(picture(i) for i in range(2, 11)))
-            self.assertEqual(choose(("direct",), True), "ready")
-            self.assertFalse(h.bridge_handoff(1, session.cur_key, ("direct",), None))
+            check = h.begin_bridge_check(("direct",))
+            self.assertEqual(choose(("direct",), check), "ready")
+            self.assertFalse(h.bridge_handoff(1, session.cur_key, ("direct",), None, check=check))
             self.assertIsNone(h.bridge_view(ch["uuid"], ("direct",), "ip", "app"))
             stream.bridge_time(viewer=tv, pictures=True, frames=(6.5, dict.fromkeys(range(5), 0)))
             for empty, who in ((True, ("xr",)), (False, ("mac",))):
@@ -300,15 +302,16 @@ class JoinTests(SharedCase):
             self.assertTrue(wait_for(lambda: reader.bytes > 188 * 200))
             return v.session
 
-        self.assertEqual(h.bridge_choice(ch, p, ref, audience, ("three",)), "start")
+        self.assertEqual(h.bridge_choice(ch, p, ref, audience, ("three",), check=h.begin_bridge_check(("three",))), "start")
         session = play(("three",))
         self.assertEqual(h._open(ch, [(ref, p)], "ip", "app", bridge_only=True), (None, False))
         for who in audience:
-            self.assertEqual(h.bridge_choice(ch, p, ref, audience, who, playing=True), "ready")
-            self.assertTrue(h.bridge_handoff(1, ("fc", "9"), who, None))
+            check = h.begin_bridge_check(who)
+            self.assertEqual(h.bridge_choice(ch, p, ref, audience, who, playing=True, check=check), "ready")
+            self.assertTrue(h.bridge_handoff(1, ("fc", "9"), who, None, check=check))
             self.assertIs(session, play(who))
             self.assertIsNone(h.bridge_view(ch["uuid"], who, "ip", "app"))
-        self.assertTrue(h.bridge_handoff(1, ("fc", "9"), ("expired",), None))
+        self.assertTrue(h.bridge_handoff(1, ("fc", "9"), ("expired",), None, check=h.begin_bridge_check(("expired",))))
         with mock.patch.object(session.share, "align", return_value=False):
             self.assertIsNone(h.bridge_view(ch["uuid"], ("expired",), "ip", "app"))
         self.assertEqual((self.eng.count(), len(session.share.live)), (1, 3))

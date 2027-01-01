@@ -3212,12 +3212,13 @@ class Handler(BaseHTTPRequestHandler):
             if start_in is not None:
                 reply["start_in"] = start_in
             return reply
+        check = self.app.hub.begin_bridge_check(viewer)
         play = relay.current(viewer)
         audience = relay.audience(int(uid), source)
         playing_now = self.query.get("playing") == "1"
         if playing_now and viewer not in audience:
             return {"bridge": "direct"}
-        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play)
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play, check=check)
         if playing_now:
             try:
                 date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
@@ -3226,7 +3227,7 @@ class Handler(BaseHTTPRequestHandler):
             allowed, left = self.app.ads.handoff(viewer, int(uid), date)
             if not allowed or choice == "direct":
                 choice = "direct"
-            elif choice != "ready" or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play):
+            elif choice != "ready" or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play, check=check):
                 retry = (left is not None and left >= self.BREAK_RETRY_MIN and self.query.get("watch_break") == "1"
                          and self.app.hub.bridge_retry(source, viewer))
                 choice = "warming" if retry else "direct"

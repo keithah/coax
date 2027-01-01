@@ -1683,23 +1683,22 @@ class Hub:
             self._break_retries[viewer] = (feed, now, count)
             return count <= self.BREAK_RETRIES
 
-    def _bridge_check_locked(self, viewer):
+    def begin_bridge_check(self, viewer):
         """Invalidate earlier decisions before leaving the lock to inspect the route or picture."""
-        now = time.monotonic()
-        self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
-        self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
-        check = (now + self.BRIDGE_PLAN, object())
-        self._bridge_checks[viewer] = check
-        return check
+        with self._lock:
+            now = time.monotonic()
+            self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
+            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
+            check = (now + self.BRIDGE_PLAN, object())
+            self._bridge_checks[viewer] = check
+            return check
 
     def _current_check_locked(self, viewer, check):
         return self._bridge_checks.get(viewer) is check and time.monotonic() < check[0]
 
-    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None):
+    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None, *, check):
         """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
         from app.providers import fastchannels, fcsources
-        with self._lock:
-            check = self._bridge_check_locked(viewer)
         sid = str(ref["stream_id"])
         provider = fastchannels.TuneSnapshot(provider)
         if sid not in fastchannels.bridged(provider) or self._blocked(channel["id"], (ref, provider)) \
@@ -1764,10 +1763,11 @@ class Hub:
         stream, device = matches[0]
         return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset)
 
-    def bridge_handoff(self, channel_id, feed, viewer, left, play=None):
+    def bridge_handoff(self, channel_id, feed, viewer, left, play=None, *, check):
         """Check the picture without holding the tuner lock while reading video."""
         with self._lock:
-            check = self._bridge_check_locked(viewer)
+            if not self._current_check_locked(viewer, check):
+                return False
             session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
         if not session or not session.share.handoff(check, left):
             log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
