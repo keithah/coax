@@ -978,6 +978,32 @@ class AdsTests(RelayCase):
         ads.sent("tv", 4, {}, MPD)
         self.assertEqual(ads.handoff("tv", 4, NOON), (True, None))
 
+    def test_cue_evidence_follows_the_feed_across_warp_restarts(self):
+        ads = self.app.ads
+        self.bridge_fc()
+        with mock.patch("app.server.Handler._warp", return_value={}):
+            self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 302)
+        who = self.app.drm.held()[0][0]
+        play = self.app.drm.current(who)
+        self.assertTrue(play["warp_token"])
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
+        allowed, left, consume = ads.prepare_handoff(who, 3, NOON + 30, play)
+        self.assertTrue(allowed)
+        self.assertEqual(left, 20)
+        restart = dict(play, warp_token="new")
+        self.assertFalse(ads.prepare_handoff(who, 3, NOON + 30, restart)[0])
+        ads.sent(who, 3, {}, MPD, play=restart)
+        self.assertFalse(ads.handoff(who, 3, NOON)[0])
+        # The relay can update its row after a delayed license response.
+        restart["source"] = ("fc1", "10")
+        backup = dict(restart, warp_token="backup")
+        ads.sent(who, 3, {}, MPD, play=backup)
+        ads.dash_update(who, 3, b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>', restart)
+        self.assertEqual(ads.handoff(who, 3, NOON), (True, None))
+        switch = mock.Mock(return_value=True)
+        self.assertFalse(consume(switch))
+        switch.assert_not_called()
+
     def test_zero_duration_cue_does_not_mark_a_channel(self):
         for value in ("0", "0.0", 'DURATION="00:00:00"'):
             self.assertFalse(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:" + value]))

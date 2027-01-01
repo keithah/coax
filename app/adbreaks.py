@@ -515,10 +515,14 @@ class Ads:
         a time."""
         now = time.monotonic()
         with self._lock:
+            # A delayed license can mutate the relay row. Keep the feed as it
+            # was when the manifest was sent, including for WARP plays.
+            feed = play.get("source") if isinstance(play, dict) else play
             if refresh:
                 # A redirected MPD belongs only to the play that requested it.
                 previous = self._sources.get(viewer)
-                if not previous or previous["uid"] != uid or previous["play"] is not play:
+                if (not previous or previous["uid"] != uid or previous["play"] is not play
+                        or previous["feed"] != feed):
                     return
                 if previous.get("url") == url:
                     previous["at"] = now
@@ -528,13 +532,14 @@ class Ads:
                 previous = self._sources.pop(viewer, None)
             # A refreshed manifest may have slid past the only cue we saw. Carry
             # that evidence, never the previous manifest's spans or clock.
-            marked = bool(previous and previous["uid"] == uid and previous["marked"])
+            marked = bool(previous and previous["uid"] == uid and previous["feed"] == feed and previous["marked"])
+            current = {"at": now, "uid": uid, "play": play, "feed": feed}
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    self._sources[viewer] = {"at": now, "uid": uid, "play": play, "dash": True, "marked": marked or _dash_cues(url)}
+                    self._sources[viewer] = {**current, "dash": True, "marked": marked or _dash_cues(url)}
                 return
-            self._sources[viewer] = {"at": now, "uid": uid, "play": play, "provider": provider, "url": url,
+            self._sources[viewer] = {**current, "provider": provider, "url": url,
                                      "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "programs": {}, "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": marked}
@@ -611,10 +616,13 @@ class Ads:
                     return True, end - now
         return False, None
 
-    def prepare_handoff(self, viewer, uid, date):
+    def prepare_handoff(self, viewer, uid, date, play=None):
         """Keep the direct playlist decision valid through the final relay switch."""
         with self._lock:
             source = self._sources.get(viewer)
+        # A new play can have claimed its place before its manifest arrives.
+        if play is not None and (not source or source["play"] is not play or source["feed"] != play.get("source")):
+            return False, None, None
         asked = time.monotonic()
         allowed, left = self.handoff(viewer, uid, date)
         if not allowed or not source:
