@@ -112,6 +112,17 @@ class RelayCase(ClientApiCase, PvrChannelsCase):
     def assertStep(self, answer, status, text):
         self.assertEqual((answer[0], json.loads(answer[1]), answer[2]), (status, {"error": text}, None))
 
+    def limit_one(self):
+        """Channel 3's source takes one stream at once."""
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
+        for patch in (mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": self.groups[sid]}),
+                      mock.patch.object(self.app, "hub", hubmod.Hub(self.store.get))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.groups = {"9": "Sling Freestream", "10": "Fubo TV"}
+        self.app.hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
+        self.other = self.login(device_name="Phone")[1]["token"]
+
     def rows(self):
         return self.request("GET", "/api/status")[1]["drm_plays"]
 
@@ -1014,6 +1025,36 @@ class WarpTests(RelayCase):
             self.open()
         self.assertEqual([call.args[2] for call in source.call_args_list], [True])
 
+    def test_failed_restart_cannot_reclaim_a_full_source_by_playlist_or_license(self):
+        self.limit_one()
+        location = self.open()
+        self.fake.set(FP + ".m3u8", (503, {}, b""))
+        self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 424)
+        self.assertEqual(self.app.drm.held(), [])
+        self.fake.set(FP + ".m3u8", (302, {"Location": CDN}, b""))
+        self.assertEqual(self.drm("/3/fairplay/warp/manifest", token=self.other)[0], 302)
+        phone, = self.app.drm.held()
+        with mock.patch.object(self.app.hub, "make_room") as evict:
+            self.assertEqual(self.get(location)[0], 409)
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 409)
+            evict.assert_not_called()
+        self.assertEqual(self.app.drm.held(), [phone])
+
+    def test_expired_dash_play_needs_a_free_place_to_resume(self):
+        self.limit_one()
+        location = self.dash(DASH_MPD)
+        relay = self.app.drm
+        tv, = relay.held()
+        relay.current(tv[0])["seen"] -= drmrelay.HELD_FOR
+        self.manifest(location)
+        self.assertEqual(relay.held(), [tv])
+        relay.current(tv[0])["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(self.drm("/3/widevine/warp/manifest", token=self.other)[0], 302)
+        phone, = relay.held()
+        self.source[DASH.replace("token=abc", "token=next")] = DASH_MPD
+        self.assertEqual(self.get(location, "widevine")[0], 409)
+        self.assertEqual(relay.held(), [phone])
+
     def test_delayed_hls_playlist_cannot_move_a_new_play_back_to_the_fallback(self):
         self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
             {"provider": "fc1", "stream_id": "10"}))
@@ -1797,17 +1838,6 @@ class StatusTests(RelayCase):
         next(iter(drm._plays.values()))["seen"] -= drmrelay.HELD_FOR
         drm.note("Sam", None, "10.0.0.6", 3, "One", "fairplay")
         self.assertEqual(list(drm._plays), [("Sam", "10.0.0.6")])
-
-    def limit_one(self):
-        """Channel 3's source takes one stream at once."""
-        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
-        for patch in (mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": self.groups[sid]}),
-                      mock.patch.object(self.app, "hub", hubmod.Hub(self.store.get))):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.groups = {"9": "Sling Freestream", "10": "Fubo TV"}
-        self.app.hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
-        self.other = self.login(device_name="Phone")[1]["token"]
 
     def playing(self, name="sling"):
         return self.app.hub.on_source(next(p for p in self.store.get()["providers"] if p["id"] == "fc1"), name)

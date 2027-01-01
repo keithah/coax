@@ -3373,7 +3373,7 @@ class Handler(BaseHTTPRequestHandler):
                         if not (system == "fairplay" and key == "req_data")]
 
             def take(row):
-                self._drm_stream = row[1]
+                self._drm_row = row
 
                 def start():
                     self._drm_play(uid, found[1], system, warp_token=warp_token, start_at=self._drm_asked)
@@ -3394,8 +3394,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise ApiError(409, "the device started another play")
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
-        self._drm_stream = source   # what _drm_play counts
-        provider, entry = next(row[3:] for row in sources if row[1] == source)
+        self._drm_row = next(row for row in sources if row[1] == source)
+        provider, entry = self._drm_row[3:]
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
     def _drm_addresses(self, name, provider, entry, system, step):
@@ -3406,9 +3406,17 @@ class Handler(BaseHTTPRequestHandler):
         return addresses
 
     def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=..., start_at=0):
-        self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked, warp_token=warp_token, restore=restore,
-                                            expected=expected, start_at=start_at)
+        def note():
+            self._drm_noted = self.app.drm.note(
+                self.user, self.device, self.client_address[0], int(uid), channel, system, self._drm_row[1], asked,
+                warp_token=warp_token, restore=restore, expected=expected, start_at=start_at)
+
+        if expected is None:
+            # A playlist or key after expiry needs a new place on its pinned source. Never evict for a refresh.
+            if not self._claim(self._drm_row, note):
+                raise ApiError(409, recorder.SOURCE_FULL)
+        else:
+            note()   # already inside the initial claim, or renewing that exact play
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -3524,10 +3532,10 @@ class Handler(BaseHTTPRequestHandler):
 
     def _dash_refresh(self, viewer, play, uid, channel, system, provider, body, warp_token=None):
         if play is None:
-            self._drm_play(uid, channel, system, self._drm_asked, restore=True, warp_token=warp_token)
+            self._drm_play(uid, channel, system, self._drm_asked, expected=None, restore=True, warp_token=warp_token)
             if self._drm_noted is not None:
                 self._ads_in(uid, provider, body, self._drm_noted, self._warp() if warp_token else None)
-        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_stream):
+        elif self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_row[1]):
             if isinstance(body, bytes):
                 self.app.ads.dash_update(viewer, int(uid), body, play)
             else:

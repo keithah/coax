@@ -633,6 +633,7 @@ class Relay:
     def current(self, viewer):
         """Identity for a pending request. A restart replaces the row even on the same channel."""
         with self._lock:
+            self._drop_ended(time.monotonic())
             return self._plays.get(viewer)
 
     def refresh(self, viewer, play, uid, system, warp_token=None, source=None):
