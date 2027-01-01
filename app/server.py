@@ -4360,11 +4360,11 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("bridge") == "1":
             who = self.app.drm.viewer(self.user, self.device, self.client_address[0])
             play = self.app.drm.current(who)
-            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""), play)
+            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""),
+                                      play, switched=self.app.drm.switched)
             if session is None:
                 raise ApiError(409, "The shared stream is no longer available.")
             session.bridge_viewer = who
-            self.app.drm.switched(who, play)
             full = False
         else:
             self._drm_ended()   # the device's protected play is over: its place can be this tune's

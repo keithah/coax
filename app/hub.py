@@ -1783,7 +1783,7 @@ class Hub:
             self._bridge_plans[viewer] = (time.monotonic() + self.BRIDGE_PLAN, channel_id, feed, id(session), check, play, False)
             return True
 
-    def bridge_view(self, uuid, viewer, ip, agent, play=None):
+    def bridge_view(self, uuid, viewer, ip, agent, play=None, *, switched=None):
         """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
         from app.providers import fastchannels
         from app import pvr
@@ -1796,6 +1796,7 @@ class Hub:
         channel = channel_of(cfg, uuid=uuid)
         with self._lock:
             plan = self._bridge_plans.pop(viewer, None)
+            check = self._bridge_checks.get(viewer)
         if not plan or not channel or not channel.get("enabled", True):
             return refused("missing plan or disabled channel")
         until, cid, feed, expected, align, original, arrival = plan
@@ -1808,21 +1809,34 @@ class Hub:
         if provider.get("type") != "fastchannels" or \
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
             return refused("route unavailable")
+        arrival_uid = None
         if arrival and play is not None:
             # A license or heartbeat can revive the same row during the picture scan.
             # Only an explicit handoff has checked the direct player's ad break.
             from app import drmrelay
             from app.guide import output
-            if (play["uid"] == pvr.channel_uid(channel, output) and play["source"] == feed
-                    and play["seen"] + drmrelay.PLAY_FOR > time.monotonic()):
+            arrival_uid = pvr.channel_uid(channel, output)
+            if play["uid"] == arrival_uid and play["seen"] + drmrelay.PLAY_FOR > time.monotonic():
                 return refused("direct play needs a handoff")
+
+        def accept(joined):
+            if not joined:
+                return refused("session or picture changed")
+            # The scan runs unlocked. A newer decision must win even if it chose direct.
+            with self._lock:
+                if (check and self._current_check_locked(viewer, check) and (align is None or align is check)
+                        and (switched is None or switched(viewer, play, arrival_uid=arrival_uid, until=min(until, check[0])))):
+                    return joined
+            joined.close()
+            return refused("decision expired or play changed")
+
         if expected is not None:
             with self._lock:
                 session = next((s for s in self._sessions if id(s) == expected), None)
             joined = session and self._join((session, feed), channel, ip, agent, align, arrival=arrival)
             if joined and not joined.join_clock:
                 session.share.start_join_clock(joined)
-            return joined or refused("session or picture changed")
+            return accept(joined)
 
         def start():
             return self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
@@ -1845,7 +1859,7 @@ class Hub:
                     self._done_evicting(pids, owner)
         if session is None:
             return refused("feed busy or unavailable")
-        return self._first_viewer(session, channel, ip, agent)
+        return accept(self._first_viewer(session, channel, ip, agent))
 
     def _source_full_locked(self, provider, stream, but=None):
         """The limit of this stream's source (Providers > Limits) when that many streams play from it, without the

@@ -2033,6 +2033,42 @@ class StatusTests(RelayCase):
             session.reserve_empty = False
             self.assertEqual(self.bridge_choice(self.token), "direct")
 
+    def test_ready_join_rechecks_direct_play_and_decision_before_retiring(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic())
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        headers = {"Authorization": "Bearer " + self.token}
+        with mock.patch.object(hub, "_sessions", [session]):
+            for race in ("refresh", "new check", "active backup"):
+                with self.subTest(race=race):
+                    joined = mock.Mock()
+
+                    def join(*args, **kwargs):
+                        if race == "refresh":
+                            self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+                        else:
+                            hub.begin_bridge_check(who)
+                        return joined
+
+                    if race == "active backup":
+                        play.update(source=("fc1", "10"), seen=time.monotonic())
+                    else:
+                        play["seen"] -= drmrelay.PLAY_FOR
+                    self.assertEqual(self.bridge_choice(self.token), "ready")
+                    with mock.patch.object(hub, "_join", side_effect=join) as attempt:
+                        self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+                    if race == "active backup":
+                        attempt.assert_not_called()
+                    else:
+                        joined.close.assert_called_once_with()
+                    self.assertIs(relay.current(who), play)
+
     def test_delayed_bridge_arrival_cannot_replace_a_matched_ad_picture(self):
         self.limit_one()
         self.bridge_fc()

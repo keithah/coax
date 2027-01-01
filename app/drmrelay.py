@@ -636,12 +636,18 @@ class Relay:
             play["seen"] = time.monotonic()
             return True
 
-    def switched(self, viewer, play):
+    def switched(self, viewer, play, *, arrival_uid=None, until=None):
         """A successful bridge tune supersedes pending answers, even if there was no direct play."""
         with self._lock:
-            if self._plays.get(viewer) is play:
-                self._left[viewer] = time.monotonic()
-                self._plays.pop(viewer, None)
+            now = time.monotonic()
+            if self._plays.get(viewer) is not play or (until is not None and now >= until):
+                return False
+            # A heartbeat during the join can revive even a backup on the same channel.
+            if play is not None and play["uid"] == arrival_uid and play["seen"] + PLAY_FOR > now:
+                return False
+            self._left[viewer] = now
+            self._plays.pop(viewer, None)
+            return True
 
     def ended(self, user, device, ip, play=None):
         """The device plays something else now, or this play (from note) did not start: a later one stays."""
