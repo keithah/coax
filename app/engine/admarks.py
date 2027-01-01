@@ -212,6 +212,9 @@ class Marks:
         """lines: the playlist. segs: its segments (dicts with n and d), in its order."""
         if self.last is not None and segs and segs[-1]["n"] < self.last - 50:
             self.anew()
+        if self.last is not None and segs and segs[0]["n"] > self.last + 1:
+            # A return or a new break may have fallen in the gap.
+            self.open, self.program, self.lost = None, False, False
         tags, date, ranges, at = [], None, self.ranges, iter(segs)
         rows, over = [], []         # over: ranges that a tag ended here without saying when
         for x in lines:
@@ -283,6 +286,8 @@ class Marks:
             if name in ("#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
                 if name[-4:] == "CONT":
                     elapsed, whole = cue_progress(value)
+                    if self.open and not whole:
+                        continue    # a packager can report zero for an unknown total
                     if whole is not None and not 0 < whole <= LONGEST:
                         self.program, self.open = True, None
                     elif whole is not None and whole > (elapsed or 0):

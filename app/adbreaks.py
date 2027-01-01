@@ -96,8 +96,14 @@ def _playlist_cues(lines, skip_return=False, programs=None):
             if "SCTE35-IN" in attrs:
                 returns.add(ident)
         elif (cue := admarks.binary_cue(tag, value)) and cue[4] != "cancel":
-            if not cue[0] or cue[2] is None or 0 < cue[2] <= admarks.LONGEST:
+            out, _, length, ident, kind = cue
+            # Splice inserts and segmentation descriptors have separate ID spaces.
+            if not out:
+                returns.add((kind, ident))
+            elif length is None or 0 < length <= admarks.LONGEST:
                 return True
+            elif ident is not None:
+                non_ads.add((kind, ident))
     if programs is not None:
         # The OUT can scroll away before the IN appears. Remember only recent
         # program IDs for this playlist, even when it has no segment dates.
@@ -132,8 +138,6 @@ def of_hls(marks, text, before=()):
             segs.append({"n": first + len(segs), "d": length})
             dates.append(date)
             date = None if date is None else date + length
-    if marks.last is not None and first > marks.last + 1:
-        marks.open = None       # its end may have been in what was not read
     marks.playlist(lines, segs)
     since = next((date for date in dates[:1] if date is not None), None)
     spans = [] if since is None else [[start, since if end is None else min(end, since)] for start, end in before

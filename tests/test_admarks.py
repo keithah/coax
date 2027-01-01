@@ -397,6 +397,11 @@ class PlaylistTests(unittest.TestCase):
         _, got = self.read("#EXT-X-CUE-OUT-CONT\nb\n#EXT-X-CUE-OUT-CONT:5/30\nc\n#EXT-X-CUE-IN\nd", m, 1)
         self.assertEqual(got, {1: [], 2: [25.0], 3: []})
 
+    def test_unknown_total_keeps_an_open_break(self):
+        for progress in ("10/0", "ElapsedTime=10,Duration=0", "ElapsedTime=10"):
+            text = "#EXT-X-CUE-OUT\na\n#EXT-X-CUE-OUT-CONT:%s\nb\n#EXT-X-CUE-OUT-CONT\nc\n#EXT-X-CUE-IN\nd"
+            self.assertEqual(self.read(text % progress)[1], {0: [None], 1: [None], 2: [None], 3: []})
+
     def test_cue_tags(self):
         for tag, left in (("#EXT-X-CUE-OUT:12.0", 12.0), ("#EXT-X-CUE-OUT:DURATION=12", 12.0), ("#EXT-X-CUE-OUT", None)):
             _, got = self.read("a\n%s\nb\nc\n#EXT-X-CUE-IN\nd" % tag)

@@ -55,6 +55,14 @@ class PlaylistTests(unittest.TestCase):
             self.of(playlist(1, {0: tag}), marks)
             self.assertEqual(self.of(playlist(6, {first: cont}, first), marks), [[first * 5, first * 5 + 25]])
 
+    def test_playlist_gap_forgets_the_previous_program(self):
+        for tag, spans in (("#EXT-X-CUE-OUT-CONT", [[60, None]]), ("#EXT-X-CUE-IN", [])):
+            marks = adbreaks.admarks.Marks()
+            self.of(playlist(1, {0: "#EXT-X-CUE-OUT:3600"}), marks)
+            text = playlist(2, {12: tag}, 12)
+            self.assertEqual(self.of(text, marks), spans)
+            self.assertTrue(adbreaks._playlist_cues(text.splitlines(), marks.starts_in_program))
+
     def test_program_continuations_do_not_open_breaks(self):
         for out in ("#EXT-X-CUE-OUT:3600", "#EXT-X-CUE-OUT-CONT:12/3600"):
             tags = {1: out, 2: "#EXT-X-CUE-OUT-CONT", 6: "#EXT-X-CUE-OUT-CONT", 10: "#EXT-X-CUE-IN"}
@@ -953,6 +961,15 @@ class AdsTests(RelayCase):
         self.playing_bridge(tables() + picture(50))
         with mock.patch.object(adbreaks.admarks, "_is_ad", return_value=False):
             self.assertEqual(self.bridge(), "ready")
+
+    def test_binary_program_return_matches_only_its_own_splice(self):
+        out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
+        back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
+        other = SPLICE % base64.b64encode(splice_insert(None, None, False, ident=8)).decode()
+        programs = {}
+        self.assertFalse(adbreaks._playlist_cues([out, back], programs=programs))
+        self.assertFalse(adbreaks._playlist_cues([back], programs=programs))
+        self.assertTrue(adbreaks._playlist_cues([back, other], programs=programs))
 
     def test_a_binary_return_is_evidence_even_after_the_start_scrolled_out(self):
         back = base64.b64encode(splice_insert(None, None, False)).decode()
