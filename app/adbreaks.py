@@ -529,7 +529,7 @@ class Ads:
             feed = play.get("source") if isinstance(play, dict) else play
             # A continuing play can refresh its own evidence while other devices expire.
             self._sources = {k: s for k, s in self._sources.items()
-                             if (refresh and k == viewer) or s["at"] + SOURCE_FOR > now}
+                             if s["at"] + SOURCE_FOR > now or (refresh and k == viewer and s["play"] is play)}
             if refresh:
                 previous = self._sources.get(viewer)
                 if previous and previous["play"] is play:

@@ -41,12 +41,14 @@ class BridgeScenarios(relay.RelayCase):
                         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
                         (who, *_), = drm.held()
                         source = ads._sources[who]
-                        source.update(marked=True, spans=[(100, 120)])
+                        source["evidence"]["marked"] = True
+                        source["spans"] = [(100, 120)]
                     finally:
                         release.set()
                     self.assertEqual(first.result()[0], 302)
                 self.assertIs(drm.current(who), source["play"])
                 self.assertIs(ads._sources[who], source)
+                self.assertTrue(source["evidence"]["marked"])
                 self.assertEqual(source["spans"], [(100, 120)])
 
     def test_delayed_initial_claim_cannot_take_a_newer_play(self):

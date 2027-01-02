@@ -295,7 +295,7 @@ their last-seen time on the next start).
    stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
    A shareable direct tune checks `/client/v1/channels/{uid}/bridge` on arrival and during playback. The third
-   device (second for a two-stream source) starts the bridge if free. A five-second, single-use `bridge=1`
+   device starts the bridge if free. A two-stream source starts on the second device, a one-stream source on the first. A five-second, single-use `bridge=1`
    tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
    With `watch_break=1`, a dated break with at least seven seconds left can prompt up to 60
    one-second retries while the matching bridge starts, recovers or waits for matching video.
@@ -304,7 +304,8 @@ their last-seen time on the next start).
    while the picture date advances on the same direct play and feed.
    Warming grants no tune. Only the tune may displace a browser watch or line hold.
    `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds
-   of marked video ahead of the join point. A stale tune returns 409 and the app resumes direct playback.
+   of marked video ahead of the join point. A timed break can start on an earlier keyframe near a
+   playing peer if the same continuous ad includes the direct countdown match. A stale tune returns 409 and the app resumes direct playback.
    On a shared tune, `clock=1` reads `Hub.bridge_time` for that device only. `Share.bridge_time` runs at
    normal speed from five seconds behind the newest transport timestamp, yielding to slower active
    players within the live window. Players buffer once and slow down when ahead. It resets after a large drift

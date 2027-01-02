@@ -1093,6 +1093,15 @@ class AdsTests(RelayCase):
         ads.sent("tv", 3, {}, MPD, refresh=True)
         self.assertEqual(set(ads._sources), {"tv"})
 
+    def test_refresh_for_new_play_does_not_inherit_expired_markers(self):
+        ads = adbreaks.Ads()
+        ads.sent("tv", 3, {}, MPD, play={"source": "same"})
+        ads._sources["tv"]["evidence"]["marked"] = True
+        ads._sources["tv"]["at"] -= adbreaks.SOURCE_FOR
+        restart = {"source": "same"}
+        ads.sent("tv", 3, {}, MPD, play=restart, current=lambda _: restart, refresh=True)
+        self.assertFalse(ads._sources["tv"]["evidence"]["marked"])
+
     def test_dash_cues_have_no_shared_clock(self):
         ads = adbreaks.Ads()
         ads.sent("tv", 3, {}, MPD)
