@@ -545,7 +545,7 @@ class Share:
                     viewer.at, viewer.tables = at, tables
                     viewer.aligned_end = self.end
                     viewer.aligned_buffered = depth >= 2
-                    self.start_join_clock(viewer, project=True, start=start, lead=lead)
+                    self.start_join_clock(viewer, project=True, start=start, lead=lead, ad_peer=needs_peer)
                     return True
                 tail = []
                 for base, _, chunk in reversed(self.chunks):
@@ -575,12 +575,13 @@ class Share:
                 return False
             offset = end
 
-    def start_join_clock(self, viewer, *, project=False, start=None, lead=0):
+    def start_join_clock(self, viewer, *, project=False, start=None, lead=0, ad_peer=False):
         with self.cond:
             # Ordinary wall-clock placement gives no proof the peer picture is available.
             viewer.join_clock = project
             viewer.join_start = start
             viewer.join_lead = lead
+            viewer.join_horizon = AD_PROJECTION if ad_peer else HISTORY
             self._pictures.joiners[viewer] = time.monotonic() + 10
 
     def remove(self, viewer):
@@ -740,8 +741,7 @@ class Share:
                         # retry of a lost startup response.
                         if viewer.join_clock and position is None:
                             peers = [v for v in self.live if v is not viewer]
-                            horizon = AD_PROJECTION if viewer.join_start is None else HISTORY
-                            playing = self._pictures.playing(peers, now, edge, quality.WR, horizon)
+                            playing = self._pictures.playing(peers, now, edge, quality.WR, viewer.join_horizon)
                             if playing is not None and (edge - playing) % quality.WR <= max_depth + viewer.join_lead:
                                 return playing
                     # Follow the slowest playing viewer within the live window. A
@@ -824,6 +824,7 @@ class Viewer:
         self.join_clock = False
         self.join_start = None
         self.join_lead = 0
+        self.join_horizon = HISTORY
         self.aligned_buffered = False  # at least two seconds after the matched picture
         self.aligned_end = None     # last byte boundary checked by align()
         self.channel_id = channel_cfg.get("id")

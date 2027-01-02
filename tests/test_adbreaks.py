@@ -992,6 +992,9 @@ class AdsTests(RelayCase):
                 self.assertEqual(stream.align(join, ("mac",)), case == "same")
                 if case == "same":
                     self.assertAlmostEqual(stream.bridge_time(viewer=join), 703.56)
+                    # An unmarked join has no ad peer projection.
+                    stream.start_join_clock(join, project=True)
+                    self.assertNotAlmostEqual(stream.bridge_time(viewer=join), 703.56)
                     self.assertEqual(join.at, len(tables() + b"".join(frames[:2])))
 
     def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):
