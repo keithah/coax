@@ -134,6 +134,7 @@ function cardHtml(p) {
         ${r.state === "error" && r.error ? `<div class="small" style="color:var(--bad);margin-top:6px">${esc(r.error)}</div>` : ""}
         ${fc ? bridges.map((bridge, index) => `<div class="faint small mono ellip" style="margin-top:4px">DRM bridge ${index + 1}, ${fmtInt(Number(bridge.max_streams) || 1)} tune${Number(bridge.max_streams) === 1 ? "" : "s"}: ${esc(bridgeLabel(bridge.url))}</div>`).join("") : ""}
         ${fcLine}${sourceErrors}
+        ${r.skipped_invalid ? `<div class="small" style="color:var(--warn);margin-top:6px">${skippedAddresses(r.skipped_invalid)}</div>` : ""}
         ${r.vanished_count ? `<div class="small" style="color:var(--warn);margin-top:6px">${fmtInt(r.vanished_count)} streams vanished in the last refresh. Affected channels are flagged on the Channels page.</div>` : ""}
       </div>
       <div class="row" style="flex:none">
@@ -204,7 +205,7 @@ async function onClick(e) {
           if (r?.state === "superseded") toast("Settings changed", "Discarded the previous catalog request.", "info");
           else if (r?.state === "running") toast("Refresh in progress", p.name, "info");
           else if (r && (r.ok === false || r.state === "error")) toast(`Refresh failed: ${p.name}`, r.error || "The old catalog is kept.", "bad");
-          else toast(`Refreshed ${p.name}`, r ? `${fmtInt(r.streams)} streams, ${fmtInt(r.added || 0)} new, ${fmtInt(r.vanished_count || 0)} vanished` : "", "ok");
+          else toast(`Refreshed ${p.name}`, r ? `${fmtInt(r.streams)} streams, ${fmtInt(r.added || 0)} new, ${fmtInt(r.vanished_count || 0)} vanished${r.skipped_invalid ? " · " + skippedAddresses(r.skipped_invalid) : ""}` : "", "ok");
           invalidate("providers");
           await load();
         } catch (err) { toastError(`Refresh failed: ${p.name}`, err); }
@@ -249,6 +250,10 @@ async function onPower(e) {
   await load();
 }
 
+function skippedAddresses(count) {
+  return `Skipped ${fmtInt(count)} invalid stream address${count === 1 ? "" : "es"}`;
+}
+
 function showTest(r) {
   if (!r || r.ok === false) { toast("Connection failed", r?.error || r?.message || "No details", "bad"); return; }
   const bits = [];
@@ -256,6 +261,7 @@ function showTest(r) {
   if (r.max_connections != null) bits.push(`${r.active_connections ?? r.active_cons ?? 0}/${r.max_connections} connections`);
   if (Number(r.expires) > 0) bits.push(`expires ${new Date(Number(r.expires) * 1000).toLocaleDateString()}`);
   if (r.streams != null) bits.push(`${fmtInt(r.streams)} streams`);
+  if (r.skipped_invalid) bits.push(skippedAddresses(r.skipped_invalid));
   if (r.bridged != null) bits.push(`${fmtInt(r.bridged)} via DRM`);
   toast("Connection OK", bits.join(" · ") || r.message || "connected", "ok", 6000);
 }

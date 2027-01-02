@@ -28,7 +28,8 @@ gives up while the DVR is connected:
 Owning the whole pipeline also lets the hub share what one engine learned: streams that
 failed recently are tried last (tune order and backup order), a failover onto another
 provider's line holds that line's slot, a just-released line is used last, and each
-channel's 10-minute engine status lines are kept in cache/history/<channel id>.jsonl.
+channel's periodic engine status lines are kept in cache/history/<channel id>.jsonl.
+Periodic and final recovery totals stay with the channel that started the session.
 """
 
 import collections
@@ -44,6 +45,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 
 log = logging.getLogger("coax.hub")
 
@@ -62,6 +64,7 @@ LOCKED_AFTER = 30.0        # s of video after a failover: a stream never describ
 SIGNAL_RETRY = 60.0        # s before signal errors are acted on again after no backup sent video
 DEAD_TIMEOUT = 90.0        # bytes but no real video for this long: retune
 LOST_VIDEO = 10.0          # a session that ends after this long without video from its stuck engine lost the stream
+RETURN_SECONDS = 3.0      # sustained program output after an interruption
 SCREEN_AFTER = 5.0         # s without video from an engine stuck on its stream before the message is shown
 SCREEN_TUNE = 7.0          # the same at a tune with no other stream to wait for: Channels DVR gives up at about 10 s
 SCREEN_WHY = 15.0          # a failure counts this long at the tune (a retry can wait 10 s)
@@ -74,6 +77,8 @@ MUX_DELAY = 1.4            # s ffmpeg's MPEG-TS muxer adds to the clock the engi
 FC_REASON_EVERY = 60.0     # FastChannels' log is asked about one stream at most this often
 LINE_COOLDOWN = 5.0        # a line released this recently is used last
 HOLD_STOP_WAIT = 8.0       # a tune waits this long for a stopped hold's provider connection to be gone (slow panels)
+HISTORY_FLUSH_SECONDS = 2.0
+HISTORY_WRITERS = 8  # bound retained sessions if storage stalls
 HISTORY_MAX = 1024 * 1024  # per-channel history file is trimmed past this size
 WATCH_NO_VIDEO = 20.0      # a browser watch ends after this long without new video (no retunes)
 
@@ -378,6 +383,213 @@ def _enabled(ch):
     return {(str(r.get("provider")), str(r.get("stream_id"))) for r in ch.get("streams") or [] if not r.get("disabled")}
 
 
+class Recovery:
+    """Session observations. Only the shared buffer can confirm program output."""
+
+    fields = ("covered_stalls", "covered_seconds", "reserve_exhaustions", "failovers",
+              "minimum_reserve_seconds", "recoveries")
+
+    def __init__(self, session):
+        self.session = session
+        self.owner, self.name = session.channel_id, session.name
+        self.id = os.urandom(16).hex()
+        self.lock = threading.Lock()
+        self.waiting = None
+        self.clock = self.pending = self.interval = None
+        self.sequence = self.seconds = 0
+        self.depleted_at = self.primed = None
+        self.totals = dict.fromkeys(self.fields)
+        self.sampled_reserve = False
+        self.confirmed = session.cur_key
+        self.producer = self.playing = self.first_video = None
+        self.last = self.since = self.gap = None
+        self.empty = self.interrupted = False
+
+    def snapshot(self):
+        with self.lock:
+            return self.totals.copy()
+
+    def manual(self, key):
+        with self.lock:
+            self.confirmed = key
+            self.pending = self.clock = None
+            self.producer = self.playing = self.last = self.gap = None
+
+    def current(self, proc, key, *, filler=False):
+        s = self.session
+        return ((proc is not None or filler) and proc is s.proc and key == s.cur_key
+                and not (s.closed or s.switch_msg))
+
+    def output(self, proc, key, now, video):
+        with self.lock:
+            if not self.current(proc, key, filler=not video):
+                return
+            if video and self.waiting and self.waiting[0] is proc:
+                return
+            if self.producer != (proc, key):
+                self.producer = (proc, key)
+                self.pending = self.interval = self.depleted_at = None
+                # Video must stabilize on one producer. Filler can continue through restart waits.
+                self.playing = self.since = None
+            if not video:
+                self.pending = None
+                # Require repeated observations of filler. A slow viewer can stop
+                # pulling entirely, so a gap between two reads proves nothing.
+                if self.gap is None or self.last is None or now - self.last > share.FRESH:
+                    self.gap = now
+                elif now - self.gap >= SCREEN_AFTER and self.totals["recoveries"] is not None:
+                    self.interrupted = True
+                self.last = now
+                self.since = None
+                return
+            if self.since is None or self.last is None or now - self.last > share.FRESH:
+                self.since = now
+                self.pending = None
+            if self.playing is None:
+                self.first_video = now
+            self.playing = (proc, key)
+            self.last, self.gap = now, None
+            if self.totals["recoveries"] is None:
+                self.totals.update(recoveries=0, failovers=0, reserve_exhaustions=0)
+            if now - self.since >= RETURN_SECONDS:
+                if self.clock and self.clock[:2] == self.producer:
+                    if self.totals["covered_stalls"] is None:
+                        self.totals.update(covered_stalls=0, covered_seconds=0.0)
+                    if self.pending and now >= self.pending[1]:
+                        self._cover(*self.pending)
+                        self.pending = None
+                if key != self.confirmed:
+                    self.totals["failovers"] += 1
+                    self.confirmed = key
+                if self.interrupted:
+                    self.totals["recoveries"] += 1
+                    self.interrupted = False
+
+    def _cover(self, start, end):
+        # Completed intervals arrive in end-time order on one stderr pipe.
+        if self.totals["covered_stalls"] is None:
+            self.totals.update(covered_stalls=0, covered_seconds=0.0)
+        if self.interval and start < self.interval[1]:
+            start = min(start, self.interval[0])
+            end = max(end, self.interval[1])
+            self.seconds -= self.interval[1] - self.interval[0]
+        else:
+            self.totals["covered_stalls"] += 1
+        self.interval = start, end
+        self.seconds += end - start
+        self.totals["covered_seconds"] = round(self.seconds, 1)
+
+    def _minimum(self, value):
+        low = self.totals["minimum_reserve_seconds"]
+        if low is None or value < low:
+            self.totals["minimum_reserve_seconds"] = value
+
+    def input_event(self, proc, key, line):
+        if line.startswith("@reserve "):
+            sample = re.fullmatch(r"@reserve (\d{1,10}) (\d{1,12}\.\d{6}) (\d{1,8}\.\d{3})", line)
+            if not sample:
+                return
+            revision, measured, value = int(sample[1]), float(sample[2]), float(sample[3])
+            with self.lock:
+                # A beat may carry the preceding second's low. Exclude startup,
+                # but keep measuring while the reserve drains during filler.
+                if (self.current(proc, key) and self.clock == (proc, key, revision)
+                        and self.playing == (proc, key)
+                        and self.first_video <= measured <= self.last + share.FRESH):
+                    self.sampled_reserve = True
+                    self._minimum(value)
+            return
+        boundary = re.fullmatch(r"@(handoff|output) (\d{1,10})", line)
+        if boundary:
+            with self.lock:
+                if not self.current(proc, key):
+                    return
+                source = proc, int(boundary[2])
+                if boundary[1] == "handoff":
+                    # The fetcher changes cur_key before the writer drains
+                    # the old queue. Wait for this revision at the output.
+                    self.waiting = source
+                    self.producer = self.playing = self.pending = self.clock = None
+                    # Keep any ongoing filler interval across source attempts.
+                    self.since = None
+                elif self.waiting == source:
+                    self.waiting = None
+            return
+        if line == "@refilled":
+            with self.lock:
+                if self.current(proc, key):
+                    self.empty = False
+            return
+        if line == "@primed":
+            with self.lock:
+                if self.current(proc, key) and self.primed is not proc:
+                    self.primed = proc
+                    self.empty = False
+            return
+        m = re.fullmatch(r"@input (\d{1,10}) (\d{1,10}) (\d{1,12}\.\d{6}) (\d{1,12}\.\d{6}) (\d{1,8}\.\d{3})", line)
+        if not m:
+            return
+        revision, seq = int(m[1]), int(m[2])
+        start, end, queued = map(float, m.groups()[2:])
+        with self.lock:
+            if not self.current(proc, key):
+                return
+            clock = proc, key, revision
+            if seq == 1 and start == end:
+                if self.clock and self.clock[0] is proc and revision <= self.clock[2]:
+                    return
+                self.clock, self.sequence = clock, seq
+                self.pending = self.interval = None
+                return
+            if self.clock != clock or seq <= self.sequence:
+                return
+            self.sequence = seq
+            if (self.playing != (proc, key) or self.since is None or self.since > start
+                    or end <= start or queued <= 0 or self.empty
+                    or (self.depleted_at is not None and self.depleted_at >= start)):
+                return
+            if not self.sampled_reserve:
+                self._minimum(queued)
+            # Require a video sample on both sides. A delayed stderr reader
+            # may already have the second sample available.
+            if self.last >= end and self.last - self.since >= RETURN_SECONDS:
+                self._cover(start, end)
+            else:
+                if self.pending and start < self.pending[1]:
+                    start = min(start, self.pending[0])
+                self.pending = start, end
+
+    def reserve(self, proc, key, line):
+        line = line.removeprefix("[tsloop stream] ")
+        if line.startswith("[hlsloop stream] "):
+            line = line.removeprefix("[hlsloop stream] ")
+            if line.startswith("reserve: empty"):  # low warning, writer confirms depletion
+                return
+        # Viewer buffer messages project a target after changing the lead.
+        if not line.startswith(("status:", "playlist stale ", "reserve empty", "reserve: empty",
+                                "reserve back to ", "reserve: refilled to ", "reserve refilled to ")):
+            return
+        match = re.search(r"\breserve:? (empty\b|(refilled to |back to |down to )?(\d{1,6})s\b)", line)
+        if not match:
+            return
+        with self.lock:
+            if not self.current(proc, key) or self.playing != (proc, key):
+                return
+            value = int(match[3] or 0)
+            if match[1] == "empty":
+                if not self.empty:
+                    self.totals["reserve_exhaustions"] += 1
+                self.empty = True
+                self.depleted_at = time.monotonic()
+                self.pending = None
+            elif value and (match[2] in ("refilled to ", "back to ") or "status:" in line):
+                self.empty = False
+            # Older reports round seconds or omit client lead. Only a confirmed
+            # exhaustion can override the writer's more precise observations.
+            if not self.sampled_reserve or match[1] == "empty":
+                self._minimum(value)
+
+
 class Session:
     """One playing stream: one engine process holding one line slot, for its viewers (app/share.py)."""
 
@@ -440,6 +652,8 @@ class Session:
         self.spawned_at = self.tuned_at = time.monotonic()
         self.instance = 0           # 0 for the first session of this channel, 1 for a second one, ...
         self.engine_was = None      # (channel id, instance) its engine keeps, once another channel took the session over
+        self.history_lock = threading.Lock()  # order periodic and final rows across handoffs
+        self.recovery = Recovery(self) if type(self) is Session else None
         self.share = share.Share(self)
         self.hls_snapshot = None  # cached while spawn time, engine file identity and shared ad timeline match
         self.proc = None
@@ -572,7 +786,17 @@ class Session:
                     # stream") must not hide the failover from _watch. Masking applies only to logged/shown text.
                     # A superseded engine's buffered lines must not drive the successor session: only
                     # the still-current process's lines run control actions (the line is still logged).
+                    if decoded.startswith(("[hlsloop stream] @", "[tsloop stream] @")):
+                        if self.recovery and proc is self.proc:
+                            event = decoded.split("] ", 1)[1]
+                            if event == "@depleted":
+                                self.recovery.reserve(proc, self.cur_key, "reserve empty")
+                            else:
+                                self.recovery.input_event(proc, self.cur_key, event)
+                        continue
                     if proc is self.proc:
+                        if self.recovery and "reserve" in decoded:
+                            self.recovery.reserve(proc, self.cur_key, decoded)
                         self._watch(decoded)
                     line = _redact(decoded)
                     log.info("[%s] %s", self.name, self.hub._label(decoded, line))
@@ -1068,6 +1292,8 @@ class Session:
             if self.closed:
                 return
             self.closed = True
+            if self.recovery and (self.spawns or self.recovery.last is not None):
+                self.hub._final_history(self)
             self.on_air = False        # no longer on a route, so downloads stop following it
             proc, self.proc = self.proc, None
             shown, self.screen = self.screen, None
@@ -1283,6 +1509,10 @@ class Hub:
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
         self.outside = lambda: []
         self.port = None                # the port coax listens on; main may set it (else config)
+        self._history_guard = threading.Lock()
+        self._history_locks = weakref.WeakValueDictionary()
+        self._writers_lock = threading.Lock()
+        self._writers = set()
         self.history_dir = None         # default: <data dir>/cache/history
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
@@ -1541,6 +1771,9 @@ class Hub:
                 session.fresh = died[2] != session.cur_key   # another stream: only the window goes on, not the place in it
             # Before the spawn: it is what puts the engine in store mode. After the restart state above: from here on
             # another request finds this session and may start its engine first.
+            # Direct HLS serves stored segments. No shared TS output clock can
+            # tell us when the player runs out of video or recovers.
+            session.recovery = None
             session.hls_last_seen = time.time()
             self._ensure_started(session)
             self._prune_segstore(uuid, getattr(session, "instance", 0))
@@ -2120,7 +2353,7 @@ class Hub:
                 if key != was:
                     was, since = key, now       # a Switch or a failover: the new stream gets its time
                     session.back_at = session.back_since = 0.0      # the old one's video
-                back = now - session.back_at < 10 and session.back_at - session.back_since >= 3     # not one burst
+                back = now - session.back_at < 10 and session.back_at - session.back_since >= RETURN_SECONDS     # not one burst
                 if back:
                     with self._lock:
                         self._bad.pop(self._path(key), None)
@@ -2436,26 +2669,91 @@ class Hub:
             self._back_home_locked(session)
         return True
 
-    def _history(self, session, line):
-        """Keep the engine's 10-minute status lines per channel (survives restarts)."""
+    def _history_path(self, channel_id):
+        folder = self.history_dir
+        if folder is None:
+            from app import config as configmod
+            folder = os.path.join(configmod.DATA_DIR, "cache", "history")
+        return os.path.join(folder, "%s.jsonl" % re.sub(r"[^0-9A-Za-z_-]", "_", str(channel_id)))
+
+    def _history_lock(self, channel_id):
+        # Only active readers, writers and waiters keep a file lock alive.
+        with self._history_guard:
+            return self._history_locks.setdefault(self._history_path(channel_id), threading.Lock())
+
+    def recovery_history(self, channel_id):
+        latest = {}
         try:
-            folder = self.history_dir
-            if folder is None:
-                from app import config as configmod
-                folder = os.path.join(configmod.DATA_DIR, "cache", "history")
-            os.makedirs(folder, exist_ok=True)
-            path = os.path.join(folder, "%s.jsonl" % re.sub(r"[^0-9A-Za-z_-]", "_", str(session.channel_id)))
-            with open(path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"t": round(time.time()), "channel": session.name,
-                                         "line": session.line_name, "status": line}) + "\n")
-            if os.path.getsize(path) > HISTORY_MAX:
-                with open(path, encoding="utf-8") as handle:
-                    rows = handle.readlines()
-                with open(path + ".tmp", "w", encoding="utf-8") as handle:
-                    handle.writelines(rows[len(rows) // 2:])
-                os.replace(path + ".tmp", path)
+            with self._history_lock(channel_id), open(self._history_path(channel_id), "rb") as handle:
+                lines = handle.readlines()
+        except FileNotFoundError:
+            return []
+        for line in lines:
+            try:
+                row = json.loads(line)
+                sid, stamp, complete = row["session_id"], row["t"], row["complete"]
+                totals = {k: row["recovery"][k] for k in Recovery.fields}
+                if not isinstance(sid, str) or not sid or type(stamp) is not int or type(complete) is not bool:
+                    continue
+                if any(v is not None and (type(v) not in (int, float) or not 0 <= v < 1e12)
+                       for v in totals.values()):
+                    continue
+                # Writers serialize each session even if the wall clock moves back.
+                latest[sid] = dict(t=stamp, complete=complete, recovery=totals)
+            except (ValueError, TypeError, KeyError, RecursionError):
+                continue
+        return sorted(reversed(list(latest.values())), key=lambda row: row["t"], reverse=True)[:20]
+
+    def _final_history(self, session):
+        # A close may race shutdown or finish before shutdown lists sessions.
+        # Never hold the file lock on the closing thread.
+        with self._writers_lock:
+            self._writers = {t for t in self._writers if t.is_alive()}
+            if len(self._writers) >= HISTORY_WRITERS:
+                log.warning("Final stream history for channel %s not saved: all writers busy", session.channel_id)
+                return
+            worker = threading.Thread(target=self._history, args=(session, None),
+                                      name="coax-history", daemon=True)
+            try:
+                worker.start()
+                self._writers.add(worker)
+            except RuntimeError:
+                log.warning("Could not schedule final stream history")
+
+    def _history(self, session, line):
+        """Order periodic and final rows for one session. Log and final history workers write."""
+        with session.history_lock:
+            if line is None or not session.closed:
+                self._append_history(session, line)
+
+    def _append_history(self, session, line):
+        try:
+            r = session.recovery
+            channel_id, name = session.channel_id, session.name
+            row = dict(t=round(time.time()), channel=name, line=session.line_name, status=line or "")
+            if r:
+                if line is not None and channel_id != r.owner:
+                    self._write_history(channel_id, row)
+                    row["status"] = ""
+                channel_id = r.owner
+                row.update(channel=r.name, session_id=r.id, complete=line is None, recovery=r.snapshot())
+            self._write_history(channel_id, row)
         except Exception as exc:  # noqa: BLE001 - history is best effort
             log.warning("stream history for channel %s not saved: %s", session.channel_id, exc)
+
+    def _write_history(self, channel_id, row):
+        """Serialize rotation with appends across sessions sharing a channel file."""
+        with self._history_lock(channel_id):
+            path = self._history_path(channel_id)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row) + "\n")
+            if os.path.getsize(path) > HISTORY_MAX:
+                with open(path, "rb") as handle:
+                    rows = handle.readlines()
+                with open(path + ".tmp", "wb") as handle:
+                    handle.writelines(rows[len(rows) // 2:])
+                os.replace(path + ".tmp", path)
 
     # -- tune (ah4c tune()) ---------------------------------------------------------
 
@@ -3731,6 +4029,8 @@ class Hub:
             s.fresh = True
             s.hand_picked = why is None     # only the Switch button gives no reason
             s.switch_msg = msg
+            if (s.hand_picked or expect_disabled is not None) and s.recovery:
+                s.recovery.manual(s.cur_key)
             proc = s.proc
         self._remember(url, provider_id, line.get("id"), stream_id)
         if self.signals is not None and cur:
@@ -3863,6 +4163,8 @@ class Hub:
                              **({"quality": v.engine.quality} if getattr(v, "limit", None) not in (None, quality.OPEN) and v.engine.quality else {})}
                             for v in s.share.live or [s]],
             })
+            if s.recovery and s.recovery.owner == out[-1]["channel_id"]:
+                out[-1]["recovery"] = s.recovery.snapshot()
             if getattr(s, "game", None):
                 out[-1]["game"] = s.game
             if isinstance(s, WatchSession):
@@ -3894,3 +4196,15 @@ class Hub:
             sessions = list(self._sessions)
         for s in [v.engine for v in list(self._limited.values()) if v.engine] + sessions:
             s.close()
+        with self._writers_lock:
+            writers = list(self._writers)
+        # Give all final rows one grace period, even if the volume has stalled.
+        deadline = time.monotonic() + HISTORY_FLUSH_SECONDS
+        for worker in writers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            worker.join(remaining)
+        pending = sum(worker.is_alive() for worker in writers)
+        if pending:
+            log.warning("Shutdown timed out waiting for final stream history. Pending writes: %d", pending)
