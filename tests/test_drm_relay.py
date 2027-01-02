@@ -5,6 +5,7 @@ import http.client
 import json
 import socket
 import tempfile
+import threading
 import time
 import types
 import unittest
@@ -17,7 +18,7 @@ from app import auth
 from app import drmrelay, rewind
 from app import egress
 from app import hub as hubmod
-from app import renditions
+from app import renditions, share
 from app import report
 from app import viewers
 from app.providers import catalog
@@ -111,6 +112,17 @@ class RelayCase(ClientApiCase, PvrChannelsCase):
     def assertStep(self, answer, status, text):
         self.assertEqual((answer[0], json.loads(answer[1]), answer[2]), (status, {"error": text}, None))
 
+    def limit_one(self):
+        """Channel 3's source takes one stream at once."""
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
+        for patch in (mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": self.groups[sid]}),
+                      mock.patch.object(self.app, "hub", hubmod.Hub(self.store.get))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.groups = {"9": "Sling Freestream", "10": "Fubo TV"}
+        self.app.hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
+        self.other = self.login(device_name="Phone")[1]["token"]
+
     def rows(self):
         return self.request("GET", "/api/status")[1]["drm_plays"]
 
@@ -184,6 +196,29 @@ class RelayTests(RelayCase):
         self.assertNotIn("X-Source-Secret", json.dumps(self.ask("GET", "/lineups/main/channels", self.token)[1]))
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 404)
         self.assertEqual(self.drm("/3/fairplay/certificate")[0], 404)
+
+    def test_fairplay_key_uri_is_scoped_to_one_license_request(self):
+        header = {"X-FC-Key-URI": "skd://example/key%202?part=5"}
+        with remote():
+            self.assertEqual(self.drm("/3/fairplay/manifest", **header)[0], 302)
+            self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST, **header)[0], 200)
+            sent = self.fake.requests[-1]
+            self.assertEqual(sent["body"], KEY_REQUEST)
+            self.assertEqual(sent["headers"]["X-FC-Key-URI"], header["X-FC-Key-URI"])
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 200)
+            self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        self.resolve(WIDEVINE)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST, **header)[0], 200)
+        self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+
+    def test_unusable_key_uri_is_not_forwarded(self):
+        found = {"license": self.fake.url + FP + "/license", "headers": {}}
+        for uri in ("skd://", "skd://bad name", "skd://a\rb", "skd://é", "https://example", "skd://" + "a" * 4091):
+            self.assertIs(drmrelay.with_key_uri(found, uri), found)
+        other = dict(found, license=self.fake.url + "/play/src/license/9")
+        self.assertIs(drmrelay.with_key_uri(other, "skd://item"), other)
 
     def test_the_stored_license_headers(self):
         """They never change how the request is framed or where it goes, and another server never gets them."""
@@ -320,6 +355,98 @@ class RelayTests(RelayCase):
         self.assertEqual((status, body["location"].partition("?")[0]),
                          (200, "http://coax:7780/client/v1/drm/3/widevine/manifest.mpd"))
 
+    def test_mpd_restores_a_lost_play_but_not_one_the_viewer_left(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        relay = self.app.drm
+        (viewer, *fields), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(relay.held(), [])
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(relay.held(), [(viewer, *fields)])
+        relay.switched(viewer, relay.current(viewer))
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(relay.held(), [])
+
+    def test_mpd_redirect_renews_the_play_without_replacing_cues(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        relay = self.app.drm
+        viewer, = self.app.ads._sources
+        play = relay.current(viewer)
+        play["seen"] -= drmrelay.PLAY_FOR
+        self.assertFalse(relay.audience(3, play["source"]))
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        self.app.ads._sources[viewer]["evidence"]["marked"] = True
+        self.assertEqual(self.get(location)[0], 302)
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
+        self.assertEqual(relay.audience(3, play["source"]), {viewer})
+
+    def test_mpd_redirect_checks_each_new_address_and_keeps_cues(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        viewer, = self.app.ads._sources
+        play = self.app.drm.current(viewer)
+        marked = MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>')
+        for suffix, body, allowed in (("1", MPD, True), ("2", marked, False), ("3", MPD, False)):
+            target = DASH + suffix
+            self.fake.set("/play/src/9.mpd", (302, {"Location": target}, b""))
+            self.assertEqual(self.get(location)[0], 302)
+            self.assertIs(self.app.ads._sources[viewer]["play"], play)
+            with mock.patch.object(renditions, "read", return_value=(200, body, target, None)) as read:
+                self.assertEqual(self.app.ads.handoff(viewer, 3, None), (allowed, None))
+                self.assertEqual(read.call_args.args[1], target)
+
+    def test_delayed_mpd_redirect_cannot_replace_a_new_play_after_refresh(self):
+        self.self_served(MPD)
+        location = self.drm("/3/widevine/manifest")[2]
+        viewer, = self.app.ads._sources
+        refresh = self.app.drm.refresh
+
+        def delayed(*args):
+            self.assertTrue(refresh(*args))
+            self.self_served(MPD)
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+            return True
+
+        self.fake.set("/play/src/9.mpd", (302, {"Location": DASH}, b""))
+        with mock.patch.object(self.app.drm, "refresh", delayed):
+            self.assertEqual(self.get(location)[0], 302)
+        source = self.app.ads._sources[viewer]
+        self.assertIs(source["play"], self.app.drm.current(viewer))
+        self.assertNotIn("url", source)
+
+    def test_delayed_license_cannot_renew_a_replacement_mpd(self):
+        self.self_served(MPD)
+        self.drm("/3/widevine/manifest")
+        viewer, = self.app.ads._sources
+
+        def delayed(*args):
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+            self.app.drm.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+            return b"KEYS"
+
+        with mock.patch.object(self.app.drm, "license", delayed):
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+        self.assertEqual(self.rows(), [])
+
+    def test_delayed_mpd_leaves_replacement_hls_play_alone(self):
+        self.resolve(FAIRPLAY, widevine=dict({k: v for k, v in WIDEVINE.items() if k != "xmltv_id"}, manifest_own=True))
+        self.fake.set("/play/src/9.mpd", (200, {"Content-Type": "application/dash+xml"}, MPD))
+        location = self.drm("/3/widevine/manifest")[2]
+        manifest = self.app.drm.manifest
+
+        def delayed(*args, **kwargs):
+            with mock.patch.object(self.app.drm, "manifest", manifest), remote():
+                self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+            return b'<MPD><EventStream schemeIdUri="urn:scte:scte35:2014:xml"/></MPD>'
+
+        with mock.patch.object(self.app.drm, "manifest", delayed):
+            self.assertEqual(self.get(location)[0], 200)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer].get("dash"))
+        self.assertEqual(self.app.drm.current(viewer)["system"], "fairplay")
+
     def self_served(self, mpd):
         """A channel whose DASH manifest FastChannels serves itself, as the pairing probe stores it."""
         self.resolve(WIDEVINE, manifest_own=True)
@@ -333,6 +460,19 @@ class RelayTests(RelayCase):
         conn.request("GET", location[location.index("/client/"):], headers=headers)
         response = conn.getresponse()
         return response.status, response.getheader("Content-Type"), response.read()
+
+    def test_later_mpd_cues_block_handoff_after_license_resume(self):
+        self.self_served(MPD)
+        _, _, location = self.drm("/3/widevine/manifest")
+        self.assertEqual(self.get(location)[0], 200)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer]["evidence"]["marked"])
+        self.app.drm.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+        self.self_served(MPD.replace(b"<Period>", b'<Period><EventStream schemeIdUri="urn:scte:35"/>'))
+        self.assertEqual(self.get(location)[0], 200)
+        self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
 
     def test_a_self_contained_dash_manifest_is_served_by_coax(self):
         self.self_served(MPD)
@@ -904,11 +1044,65 @@ class WarpTests(RelayCase):
 
     def test_the_warp_manifest_counts_as_the_start_of_a_play(self):
         # A play that asked for keys first, or before the channel's order changed, is not held to that stream.
-        started, real = [], self.app.drm.source
-        with mock.patch.object(self.app.drm, "source", lambda play, sources, starts: started.append(starts)
-                               or real(play, sources, starts)):
+        with mock.patch.object(self.app.drm, "source", wraps=self.app.drm.source) as source:
             self.open()
-        self.assertEqual(started, [True])
+        self.assertEqual([call.args[2] for call in source.call_args_list], [True])
+
+    def test_failed_restart_cannot_reclaim_a_full_source_by_playlist_or_license(self):
+        self.limit_one()
+        location = self.open()
+        self.fake.set(FP + ".m3u8", (503, {}, b""))
+        self.assertEqual(self.drm("/3/fairplay/warp/manifest")[0], 424)
+        self.assertEqual(self.app.drm.held(), [])
+        self.fake.set(FP + ".m3u8", (302, {"Location": CDN}, b""))
+        self.assertEqual(self.drm("/3/fairplay/warp/manifest", token=self.other)[0], 302)
+        phone, = self.app.drm.held()
+        with mock.patch.object(self.app.hub, "make_room") as evict:
+            self.assertEqual(self.get(location)[0], 409)
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 409)
+            evict.assert_not_called()
+        self.assertEqual(self.app.drm.held(), [phone])
+
+    def test_expired_dash_play_needs_a_free_place_to_resume(self):
+        self.limit_one()
+        location = self.dash(DASH_MPD)
+        relay = self.app.drm
+        tv, = relay.held()
+        relay.current(tv[0])["seen"] -= drmrelay.HELD_FOR
+        self.manifest(location)
+        self.assertEqual(relay.held(), [tv])
+        relay.current(tv[0])["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(self.drm("/3/widevine/warp/manifest", token=self.other)[0], 302)
+        phone, = relay.held()
+        self.source[DASH.replace("token=abc", "token=next")] = DASH_MPD
+        self.assertEqual(self.get(location, "widevine")[0], 409)
+        self.assertEqual(relay.held(), [phone])
+
+    def test_delayed_hls_playlist_cannot_move_a_new_play_back_to_the_fallback(self):
+        self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].append(
+            {"provider": "fc1", "stream_id": "10"}))
+        state = fastchannels.load_state("fc1")
+        entry = state["resolved"]["9"]
+        fastchannels.save_state("fc1", dict(state, resolved={"10": entry}))
+        location = self.open()
+        viewer, = self.app.drm._plays
+        self.assertEqual(self.app.drm.current(viewer)["source"], ("fc1", "10"))
+        fastchannels.save_state("fc1", dict(state, resolved={"9": entry, "10": entry}))
+        read = renditions.read
+        restarted = []
+
+        def delayed(*args):
+            self.open()
+            play = self.app.drm.current(viewer)
+            restarted.append((play, play["seen"]))
+            return read(*args)
+
+        with mock.patch.object(renditions, "read", delayed):
+            self.assertEqual(self.get(location)[0], 200)
+        (play, seen), = restarted
+        self.assertIs(self.app.drm.current(viewer), play)
+        self.assertEqual(play["source"], ("fc1", "9"))
+        self.assertEqual(play["seen"], seen)
 
     def test_warp_remembers_an_early_start_only_in_the_master(self):
         self.source[CDN] = MASTER.replace(b"#EXTM3U", b"#EXTM3U\n" + START)
@@ -1024,6 +1218,37 @@ class WarpTests(RelayCase):
                 found.setdefault(period.get("id"), {}).setdefault((item.tag.rpartition("}")[2], item.get("id")), item)
         return body, found
 
+    def test_warp_manifest_matches_a_copy_of_its_token(self):
+        location = self.dash(DASH_MPD)
+        lookup = self.app.renditions.url
+
+        def copied(*args):
+            url, (provider, source, token) = lookup(*args)
+            return url, (provider, source, token.encode().decode())
+
+        self.source[DASH] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        with mock.patch.object(self.app.renditions, "url", copied):
+            self.manifest(location)
+        viewer, = self.app.ads._sources
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
+
+    def test_previous_warp_manifest_cannot_mark_a_restarted_dash_play(self):
+        old = self.dash(DASH_MPD)
+        self.dash(DASH_MPD)
+        self.source[DASH] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        self.manifest(old)
+        viewer, = self.app.ads._sources
+        self.assertFalse(self.app.ads._sources[viewer]["evidence"]["marked"])
+
+    def test_later_mpd_cues_block_handoff_after_license_resume(self):
+        location = self.dash(DASH_MPD)
+        self.manifest(location)
+        viewer, = self.app.ads._sources
+        self.source[DASH.replace("token=abc", "token=next")] = DASH_MPD.replace(b"</Period>", b'<EventStream schemeIdUri="urn:scte:35"/></Period>')
+        self.manifest(location)
+        self.assertEqual(self.app.ads.handoff(viewer, 3, None), (False, None))
+        self.assertTrue(self.app.ads._sources[viewer]["evidence"]["marked"])
+
     def test_a_widevine_dash_stream_goes_through_warp_too(self):
         location = self.dash(DASH_MPD)
         self.assertEqual(self.streams(), ["3/widevine/manifest", "3/widevine/warp/manifest"])
@@ -1081,6 +1306,51 @@ class WarpTests(RelayCase):
             "https://8.8.4.4/a/p1/audio.mp4", "https://8.8.4.4/t/4000.m4s", "https://8.8.4.4/i/init.mp4"])
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
+
+    def test_invalid_warp_mpd_keeps_an_existing_hold_but_cannot_restore_one(self):
+        location = self.dash(b"<MPD>")
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        play = relay.current(viewer)
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertIs(relay.current(viewer), play)
+        play["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertEqual(relay.held(), [])
+        self.source[DASH] = DASH_MPD
+        with mock.patch.object(self.app.ads, "sent") as sent:
+            self.manifest(location)
+        self.assertEqual(sent.call_args.args[3], DASH_MPD)
+        self.assertEqual(len(relay.held()), 1)
+
+    def test_failed_warp_mpd_does_not_remove_a_concurrent_license_hold(self):
+        location = self.dash(b"<MPD>")
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.HELD_FOR
+        validate = drmrelay.warp_mpd
+        restored = []
+
+        def delayed(*args, **kwargs):
+            self.assertEqual(relay.held(), [])
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+            restored.append(relay.current(viewer))
+            return validate(*args, **kwargs)
+
+        with mock.patch.object(drmrelay, "warp_mpd", delayed):
+            self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertIsNotNone(restored[0])
+        self.assertIs(relay.current(viewer), restored[0])
+
+    def test_warp_mpd_after_license_resume_renews_the_play(self):
+        location = self.dash(DASH_MPD)
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+        relay.current(viewer)["seen"] -= drmrelay.PLAY_FOR
+        self.manifest(location)
+        self.assertEqual(len(relay.plays()), 1)
 
     def test_a_dash_manifest_that_is_read_again_keeps_its_names(self):
         location = self.dash(DASH_MPD)
@@ -1627,19 +1897,537 @@ class StatusTests(RelayCase):
         drm.note("Sam", None, "10.0.0.6", 3, "One", "fairplay")
         self.assertEqual(list(drm._plays), [("Sam", "10.0.0.6")])
 
-    def limit_one(self):
-        """Channel 3's source takes one stream at once."""
-        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1").update(sources={"sling": {"limit": 1}}))
-        for patch in (mock.patch.object(catalog, "find_stream", side_effect=lambda pid, sid: {"stream_id": sid, "group": self.groups[sid]}),
-                      mock.patch.object(self.app, "hub", hubmod.Hub(self.store.get))):
-            patch.start()
-            self.addCleanup(patch.stop)
-        self.groups = {"9": "Sling Freestream", "10": "Fubo TV"}
-        self.app.hub.outside = lambda: self.app.drm.held() + self.app.recorders.active()
-        self.other = self.login(device_name="Phone")[1]["token"]
-
     def playing(self, name="sling"):
         return self.app.hub.on_source(next(p for p in self.store.get()["providers"] if p["id"] == "fc1"), name)
+
+    def bridge_choice(self, token):
+        status, body, _ = self.request("GET", "/client/v1/channels/3/bridge", headers={"Authorization": "Bearer " + token})
+        self.assertEqual(status, 200)
+        return body["bridge"]
+
+    def test_bridge_needs_a_free_tuner_and_source_slot(self):
+        self.limit_one()
+        self.bridge_fc()
+        with mock.patch.object(self.app.hub, "_free_locked", return_value=False):
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.bridge_choice(self.other), "direct")
+        self.assertEqual(len(self.playing()), 1)
+
+    def test_bridge_tune_consumes_its_decision_once_and_uses_only_the_chosen_feed(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        hub = self.app.hub
+        who, = hub._bridge_plans
+        with mock.patch.object(hub, "_open", return_value=(None, False)) as opening:
+            for _ in range(2):
+                status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+                self.assertEqual(status, 409)
+        self.assertEqual(opening.call_args.kwargs["replacing"], who)
+        opening.assert_called_once()
+        self.assertTrue(opening.call_args.kwargs["bridge_only"])
+        [(ref, provider)] = opening.call_args.args[1]
+        self.assertEqual((provider["id"], ref["stream_id"]), ("fc1", "9"))
+
+    def test_non_fastchannels_check_cancels_previous_arrival_but_clock_does_not(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        for query in ("?clock=1", ""):
+            status, body, _ = self.request("GET", "/client/v1/channels/1/bridge" + query,
+                                           headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 200)
+            self.assertEqual(body["bridge"], "direct")
+            self.assertEqual(bool(self.app.hub._bridge_plans), bool(query))
+
+    def test_bridge_plan_rejects_another_channel_or_a_changed_primary_feed(self):
+        self.limit_one()
+        self.groups["10"] = self.groups["9"]  # same priority, so the new first ref wins
+        self.bridge_fc()
+        hub = self.app.hub
+        with mock.patch.object(hub, "_open") as opening:
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            who, = hub._bridge_plans
+            self.assertIsNone(hub.bridge_view("u1", who, "ip", "app"))
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            self.mutate(lambda cfg: next(c for c in cfg["channels"] if c["id"] == 3)["streams"].insert(
+                0, {"provider": "fc1", "stream_id": "10"}))
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+            opening.assert_not_called()
+
+    def test_only_the_bridge_tune_can_displace_a_watch_or_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        watch = hubmod.WatchSession(hub, "w1", "tv", provider, line, {"stream_id": "9"}, "", "ip", "app")
+        watch.stop = mock.Mock(side_effect=lambda reason: hub.line_release(watch))
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock(side_effect=lambda: hub.line_release(hold)))
+        for holder in (hold, watch):
+            hub._hold_locked(holder, ("fc1", "bridge"))
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            holder.stop.assert_not_called()
+            who, = hub._bridge_plans
+            with mock.patch.object(hub, "_stream_url", return_value=None) as build:
+                self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+                build.assert_called_once()
+            holder.stop.assert_called_once()
+
+    def test_stale_bridge_start_cannot_displace_a_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        for change in ("superseded", "expired"):
+            self.assertEqual(self.bridge_choice(self.token), "start")
+            who, = hub._bridge_plans
+            deadline = hub._bridge_plans[who].until
+
+            def busy(*args, **kwargs):
+                self.assertNotIn(who, hub._bridge_plans)
+                if change == "superseded":
+                    hub.begin_bridge_check(who)
+                else:
+                    clock.monotonic.return_value = deadline
+                return None, True
+
+            with mock.patch.object(hubmod, "time", wraps=hubmod.time) as clock, \
+                    mock.patch.object(hub, "_open", side_effect=busy) as attempt:
+                self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+                attempt.assert_called_once()
+                hold.stop.assert_not_called()
+
+    def test_bridge_check_expires_during_final_capacity_scan(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock(side_effect=lambda: hub.line_release(hold)))
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        who, = hub._bridge_plans
+        deadline = hub._bridge_checks[who][0]
+        room = hub._bridge_room_locked
+
+        def scan(*args):
+            result = room(*args)
+            if capacity.call_count == 2:
+                clock.monotonic.return_value = deadline
+            return result
+
+        relay = mock.Mock()
+        with mock.patch.object(hubmod, "time", wraps=hubmod.time) as clock, \
+                mock.patch.object(hub, "_bridge_room_locked", side_effect=scan) as capacity:
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app", relay=relay))
+            self.assertEqual(capacity.call_count, 2)
+            hold.stop.assert_not_called()
+            self.assertEqual(relay.eligible.call_args.kwargs["until"], deadline)
+
+    def test_changed_direct_play_cannot_displace_a_hold(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        play["source"] = ("fc1", "10")
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        hold = hubmod.LineHold(provider, line, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "bridge"))
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertNotIn(who, hub._bridge_plans)
+        for change in ("revived", "replaced"):
+            play["seen"] -= drmrelay.PLAY_FOR
+            self.assertEqual(self.bridge_choice(self.token), "start")
+
+            def busy(*args, **kwargs):
+                if change == "revived":
+                    self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+                else:
+                    relay.note("Sam", {"id": who[0], "name": "TV"}, "ip", 4, "Two", "fairplay", ("fc1", "10"))
+                    self.assertIsNot(relay.current(who), play)
+                return None, True
+
+            with mock.patch.object(hub, "_open", side_effect=busy) as attempt:
+                headers = {"Authorization": "Bearer " + self.token}
+                self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+                attempt.assert_called_once()
+                hold.stop.assert_not_called()
+
+    def cross_line_watch(self):
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        line = {"id": "other"}
+        watch = hubmod.WatchSession(hub, "w1", "tv", provider, line, {"stream_id": "10"}, "", "ip", "app")
+        watch.stop = mock.Mock(side_effect=lambda reason: hub._release(watch))
+        hub._sessions.append(watch)
+        hub._hold_locked(watch, ("fc1", "other"))
+        return provider, watch
+
+    def test_bridge_can_free_source_on_another_line(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.groups["10"] = self.groups["9"]
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub = self.app.hub
+        _, watch = self.cross_line_watch()
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        watch.stop.assert_not_called()
+        who, = hub._bridge_plans
+        with mock.patch.object(hub, "_stream_url", return_value=None) as build:
+            self.assertIsNone(hub.bridge_view("u3", who, "ip", "app"))
+            build.assert_called_once()
+        watch.stop.assert_called_once_with("taken")
+
+    def test_bridge_can_reclaim_provider_capacity_from_a_probe_on_another_line(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        provider["max_streams"] = 1
+        hold = hubmod.LineHold(provider, {"id": "other"}, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "other"))
+        ref = {"stream_id": "9"}
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (True, hold))
+        hold.stop.assert_not_called()
+        # Freeing provider capacity alone cannot clear a full destination line.
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        line["max_streams"] = 1
+        hub._hold_locked(object(), ("fc1", "bridge"))
+        provider["max_streams"] = 2
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (False, None))
+
+    def test_bridge_rechecks_target_before_taking_provider_slot(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider, watch = self.cross_line_watch()
+        provider["max_streams"] = 1
+        ref = {"stream_id": "9"}
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (True, watch))
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        line["max_streams"] = 1
+        hub._hold_locked(object(), ("fc1", "bridge"))
+        provider["max_streams"] = 2
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (False, None))
+        watch.stop.assert_not_called()
+
+    def test_bridge_decision_expires_when_device_starts_a_new_play(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        with remote():
+            self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        with mock.patch.object(self.app.hub, "_open", return_value=(None, False)) as opening:
+            status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 409)
+            opening.assert_not_called()
+        self.assertEqual(len(self.app.drm.held()), 1)
+
+    def test_bridge_checks_channel_grants(self):
+        self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["3"]})
+        self.assertEqual(self.ask("GET", "/channels/3/bridge", self.token)[0], 403)
+
+    def test_bridge_rechecks_capacity_when_the_media_request_arrives(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "start")
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+        status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+        self.assertEqual(status, 409)
+        self.assertEqual(len(self.playing()), 1)
+
+    def test_direct_play_survives_a_stale_tune_and_joins_a_ready_bridge(self):
+        from tests.fixtures.hub.support import EngineCommand, fake_stream_url, wait_for
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        engine = EngineCommand()
+        hub = hubmod.Hub(self.store.get, stream_url=fake_stream_url, engine_command=engine)
+        hub.outside = self.app.hub.outside
+        self.app.hub = hub
+        self.addCleanup(hub.shutdown)
+
+        def tune(token, code=200):
+            media = self.ask("GET", "/channels/3/media-token", token)[1]["t"]
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=8)
+            self.addCleanup(conn.close)
+            conn.request("GET", "/stream/u3.ts?bridge=1&t=" + media)
+            response = conn.getresponse()
+            self.addCleanup(response.close)
+            self.assertEqual(response.status, code)
+            if code == 200:
+                self.assertEqual(len(response.read(188 * 220)), 188 * 220)
+
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        tune(self.token, 409)
+        self.assertEqual(len(self.app.drm.held()), 1)
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        clock = "/channels/3/bridge?clock=1&playing=1"
+        self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])  # no tune, leaves plan intact
+        tune(self.other)
+        self.assertTrue(wait_for(lambda: hub._takes(hub._sessions[0])))
+        for bad in ("nan", "inf", "bad"):
+            self.assertEqual(self.ask("GET", clock + "&position=" + bad, self.other)[0], 400)
+        with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
+            self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
+            sample.assert_called_once_with(12.5, viewer=hub._sessions[0].share.live[0], pictures=False,
+                                           frames=None, catch_up=False, minimum=0, now=mock.ANY, reply=mock.ANY)
+            self.assertEqual(self.ask("GET", clock, self.other, **{"X-Coax-Frames": "bad"})[0], 400)
+            header = {"X-Coax-Frames": "12.5,a.120,b.96,c.72,d.48,e.24"}
+            self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
+            self.assertEqual(self.ask("GET", clock, self.other, **header)[1]["pts"], 123.25)
+            self.assertEqual(sample.call_args.kwargs["frames"][1][10], 0.120)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .165)
+            stream = hub._sessions[0].share
+            with stream.cond:
+                stream._pictures.starts[stream.live[0]] = time.monotonic() + 5
+                stream._pictures.targets[stream.live[0]] = (0, stream._pictures.starts[stream.live[0]] + 10)
+            reply = self.ask("GET", clock, self.other, **header)[1]
+            self.assertNotIn("step_aware", reply)
+            self.assertTrue(0 < reply["start_in"] <= 5)
+            self.assertEqual(reply["pts"], 123.25)
+            self.assertNotIn("start_in", self.ask("GET", clock, self.other)[1])
+            self.assertNotIn("start_in", self.ask("GET", clock + "&reset=1", self.other, **header)[1])
+            self.assertFalse(stream._pictures.targets)
+            self.assertNotIn("start_in", self.ask("GET", clock, self.other, **header)[1])
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=165", self.other, **header)[0], 200)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .145)
+            declared = clock + "&min_step_ms=40"
+            self.assertNotIn("step_aware", self.ask("GET", declared, self.other)[1])
+            wait = {"X-Coax-Frames": "wait"}
+            self.assertNotIn("step_aware", self.ask("GET", declared, self.other, **wait)[1])
+            self.assertIs(self.ask("GET", declared, self.other, **header)[1]["step_aware"], True)
+            self.assertEqual(sample.call_args.kwargs["minimum"], .040)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **header)[0], 400)
+            self.assertEqual(self.ask("GET", clock + "&min_step_ms=bad", self.other, **{"X-Coax-Frames": "wait"})[0], 200)
+            self.assertEqual(sample.call_args.kwargs["minimum"], 0)
+            reply = self.ask("GET", clock + "&catch_up=1", self.other, **header)[1]
+            self.assertTrue(sample.call_args.kwargs["catch_up"])
+            self.assertFalse(reply["advance"])
+            self.assertIs(sample.call_args.kwargs["viewer"], hub._sessions[0].share.live[0])
+            self.assertEqual(self.ask("GET", clock, self.other)[1]["pts"], 123.25)
+            self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
+
+        def behind(*args, reply, **kwargs):
+            reply["rejoin"] = True
+
+        with mock.patch.object(hub._sessions[0].share, "bridge_time", side_effect=behind):
+            self.assertIs(self.ask("GET", clock, self.other, **header)[1]["rejoin"], True)
+            self.assertNotIn("rejoin", self.ask("GET", clock, self.token, **header)[1])
+        with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
+            self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
+        (who, *_), = self.app.drm.held()
+        play = self.app.drm.current(who)
+        session, join = hub._sessions[0], hub._join
+
+        def change_feed(*args, **kwargs):
+            joined = join(*args, **kwargs)
+            with hub._lock:
+                session.cur_key = ("fc1", "10")
+            return joined
+
+        with mock.patch.object(session, "cur_key", session.cur_key), mock.patch.object(hub, "_join", change_feed):
+            tune(self.token, 409)
+            self.assertEqual(session.cur_key, ("fc1", "10"))
+            self.assertIs(self.app.drm.current(who), play)
+            self.assertEqual(len(session.share.live), 1)
+        with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
+            self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
+        asked = time.monotonic()
+        tune(self.token)
+        self.app.drm.note("Sam", {"id": who[0], "name": "TV"}, "ip", 3, "One", "fairplay", ("fc1", "9"), asked)
+        self.assertEqual(self.app.drm.held(), [])
+        self.assertEqual((engine.count(), len(hub._sessions[0].share.live)), (1, 2))
+        share = hub._sessions[0].share
+        with mock.patch.object(share, "bridge_time", return_value=10), mock.patch.object(share.live[0], "engine"):
+            self.assertIsNone(self.ask("GET", clock, self.other)[1]["pts"])
+            reply = self.ask("GET", clock, self.token)[1]
+            self.assertEqual(reply["pts"], 10)
+            self.assertTrue(reply["joining"])
+            self.assertFalse(self.ask("GET", clock, self.other)[1]["joining"])
+
+    def test_direct_play_revived_during_arrival_scan_needs_handoff(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        play["seen"] -= drmrelay.PLAY_FOR
+
+        def scan(key, left, arrival=False):
+            self.assertTrue(arrival)
+            self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+            return True
+
+        stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
+        with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", return_value=None) as join:
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+            self.assertNotIn(who, hub._bridge_plans)
+            self.assertIs(relay.current(who), play)
+            status, _, _ = self.request("GET", "/stream/u3.ts?bridge=1", headers={"Authorization": "Bearer " + self.token})
+            self.assertEqual(status, 409)
+            join.assert_not_called()
+            self.assertIs(relay.current(who), play)
+            session.reserve_empty = False
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+
+    def test_ready_join_rechecks_direct_play_and_decision_before_retiring(self):
+        self.limit_one()
+        self.bridge_fc()
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        hub, relay = self.app.hub, self.app.drm
+        (who, *_), = relay.held()
+        play = relay.current(who)
+        stream = types.SimpleNamespace(cond=threading.Condition(), _marked=False, live=[1], ended=False, pulled=time.monotonic())
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        headers = {"Authorization": "Bearer " + self.token}
+        with mock.patch.object(hub, "_sessions", [session]):
+            for race in ("refresh", "new check", "active backup"):
+                with self.subTest(race=race):
+                    joined = mock.Mock(session=session, dropped=False)
+                    stream.live = [1, joined]
+
+                    def join(*args, **kwargs):
+                        if race == "refresh":
+                            self.assertTrue(relay.refresh(who, play, 3, "fairplay"))
+                        else:
+                            hub.begin_bridge_check(who)
+                        return joined
+
+                    if race == "active backup":
+                        play.update(source=("fc1", "10"), seen=time.monotonic())
+                        self.assertEqual(self.bridge_choice(self.token), "direct")
+                        self.assertNotIn(who, hub._bridge_plans)
+                        continue
+                    play["seen"] -= drmrelay.PLAY_FOR
+                    self.assertEqual(self.bridge_choice(self.token), "ready")
+                    with mock.patch.object(hub, "_join", side_effect=join) as attempt:
+                        self.assertEqual(self.request("GET", "/stream/u3.ts?bridge=1", headers=headers)[0], 409)
+                    attempt.assert_called_once()
+                    joined.close.assert_called_once_with()
+                    self.assertIs(relay.current(who), play)
+
+    def test_delayed_bridge_arrival_cannot_replace_a_matched_ad_picture(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        cfg = self.store.get()
+        channel = next(c for c in cfg["channels"] if c["id"] == 3)
+        provider = next(p for p in cfg["providers"] if p["id"] == "fc1")
+        feed = ("fc1", "9")
+        pins = {}
+
+        def scan(key, left, arrival=False):
+            if arrival:
+                self.assertTrue(hub.bridge_handoff(3, feed, "tv", 4, check=hub.begin_bridge_check("tv")))
+            pins[key] = left
+            return True
+
+        stream = types.SimpleNamespace(cond=threading.Condition(), end=188, live=[1], ended=False, pulled=time.monotonic(),
+                                       _pictures=types.SimpleNamespace(next_check=0), handoff=scan)
+        session = types.SimpleNamespace(cur_key=feed, line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
+                                        no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
+        with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
+            self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv",
+                                               check=hub.begin_bridge_check("tv")), "warming")
+            join.return_value.session = session
+            join.return_value.aligned_end = stream.end
+            join.return_value.aligned_buffered = True
+            join.return_value.dropped = False
+            stream.live.append(join.return_value)
+            self.assertIs(hub.bridge_view("u3", "tv", "ip", "app"), join.return_value)
+            self.assertEqual(pins[join.call_args.args[-1]], 4)
+
+            def direct(key, left):
+                self.assertEqual(hub.bridge_choice(channel, provider, {"stream_id": "10"}, {}, "tv",
+                                                   check=hub.begin_bridge_check("tv")), "direct")
+                return True
+
+            stream.handoff = direct
+            self.assertFalse(hub.bridge_handoff(3, feed, "tv", 4, check=hub.begin_bridge_check("tv")))
+            self.assertNotIn("tv", hub._bridge_plans)
+
+    def test_direct_check_cancels_previous_bridge_arrival(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        hub = self.app.hub
+        cfg = self.store.get()
+        channel = next(c for c in cfg["channels"] if c["id"] == 3)
+        provider = next(p for p in cfg["providers"] if p["id"] == "fc1")
+
+        def choose(viewer, sid):
+            return hub.bridge_choice(channel, provider, {"stream_id": sid}, {}, viewer,
+                                     check=hub.begin_bridge_check(viewer))
+
+        self.assertEqual(choose("tv", "9"), "direct")
+        self.assertEqual(choose("phone", "9"), "start")
+        self.assertEqual(choose("phone", "10"), "direct")
+        self.assertEqual(choose("tablet", "9"), "start")
+        self.assertEqual(choose("tablet", "10"), "direct")
+        self.assertEqual(choose("tv", "10"), "direct")
+        self.assertEqual(choose("phone", "9"), "direct")
+
+    def test_simultaneous_arrivals_choose_one_bridge_starter(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        self.assertEqual(self.bridge_choice(self.login(device_name="Tablet")[1]["token"]), "warming")
+        self.assertEqual(self.playing(), [])
+
+    def test_bridge_on_second_viewer_of_two_stream_source(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=2))
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        self.assertEqual(self.bridge_choice(self.other), "start")
+        self.assertEqual(len(self.playing()), 1)
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=False,
+                                        share=types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic()),
+                                        no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
+        with mock.patch.object(self.app.hub, "_sessions", [session]):
+            self.assertEqual(self.bridge_choice(self.token), "direct")
+            self.assertEqual(self.bridge_choice(self.other), "warming")
+            session.had_video = True
+            self.assertEqual(self.bridge_choice(self.token), "direct")  # active player needs playing=1
+            self.app.drm._plays.clear()
+            session.reserve_empty = True
+            session.share = share.Share(session)
+            session.share.add(share.Viewer(session, {}, "ip", "app"))
+            session.share.pulled = time.monotonic()
+            self.assertEqual(self.bridge_choice(self.other), "warming")
+            session.reserve_empty = False
+            self.assertEqual(self.bridge_choice(self.other), "ready")
+
+    def test_bridge_on_third_viewer_and_only_with_a_route(self):
+        self.limit_one()
+        self.mutate(lambda cfg: next(p for p in cfg["providers"] if p["id"] == "fc1")["sources"]["sling"].update(limit=4))
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.drm("/3/fairplay/manifest", token=self.other)[0], 302)
+        third = self.login(device_name="Tablet")[1]["token"]
+        self.assertEqual(self.bridge_choice(third), "direct")
+        self.bridge_fc()
+        self.assertEqual(self.bridge_choice(third), "start")
 
     def test_a_play_counts_until_its_device_plays_something_else(self):
         self.limit_one()
@@ -1670,6 +2458,18 @@ class StatusTests(RelayCase):
         self.ask("GET", "/channels/1/media-token", self.token)
         self.request("GET", "/stream/unknown.ts", headers={"Authorization": "Bearer " + self.token})
         self.assertEqual(self.playing(), [])
+
+    def test_bridge_without_a_direct_play_discards_pending_answers_and_leaves_new_plays(self):
+        relay, tv = self.app.drm, {"id": "tv", "name": "TV"}
+        args = ("Sam", tv, "ip", 3, "One", "widevine", ("fc1", "9"))
+        asked = time.monotonic()
+        relay.switched(("tv",), None)
+        self.assertIsNone(relay.note(*args, asked))
+        first = relay.note(*args)
+        second = relay.note(*args)
+        relay.switched(("tv",), None)
+        relay.switched(("tv",), first)
+        self.assertIs(relay.current(("tv",)), second)
 
     def test_a_play_that_fails_late_leaves_the_next_one(self):
         relay, tv = self.app.drm, {"id": "tv", "name": "TV"}

@@ -1042,7 +1042,9 @@ class PvrStreamsTests(PvrChannelsCase):
         self.resolve_fc()
         self.add_fc_channel_ref()
         self.assertEqual(self.kinds(), [("hls", "widevine")])
+        self.assertNotIn("shareable", self.fc()["streams"][0]["drm"])
         self.bridge_fc()   # encrypted at its source, clear over the bridge
+        self.assertTrue(self.fc()["streams"][0]["drm"]["shareable"])
         self.assertEqual(self.kinds(), [("hls", "widevine"), ("ts", None)])
         self.assertEqual(self.fc()["streams"][1], self.CLEAR)
         self.resolve_fc(license_type="")

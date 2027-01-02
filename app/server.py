@@ -1723,6 +1723,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/lineups", "h_client_lineups", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/channels", "h_client_channels", "viewer"),
         ("GET", r"/client/v1/lineups/([A-Za-z0-9_-]+)/epg", "h_client_epg", "viewer"),
+        ("GET", r"/client/v1/channels/([0-9]{1,10})/bridge", "h_client_bridge", "viewer"),
         ("GET", r"/client/v1/channels/([0-9]{1,10})/media-token", "h_client_media_token", "viewer"),
         ("POST", r"/client/v1/report/preview", "h_client_report_preview", "viewer"),
         ("POST", r"/client/v1/report", "h_client_report", "viewer"),
@@ -3359,6 +3360,73 @@ class Handler(BaseHTTPRequestHandler):
                                    output=lazy("app.guide.output"), start=start, end=end)
         return [row for row in rows if keep(row["channel_uid"])]
 
+    BREAK_RETRY_MIN = 7  # one second to retry, then six seconds for Ads.handoff
+
+    def h_client_bridge(self, uid):
+        """Advice only. The normal stream request checks access and takes the slot."""
+        cfg, output = self.app.store.get(), lazy("app.guide.output")
+        found = lazy("app.pvr").listed_channel(cfg, int(uid), output)
+        if found is None:
+            raise not_found("unknown channel %s" % uid)
+        self._need_channel(uid)
+        if not self.app.hub:
+            return {"bridge": "direct"}
+        relay = self.app.drm
+        viewer = relay.viewer(self.user, self.device, self.client_address[0])
+        clock_only = self.query.get("clock") == "1"
+        check = None if clock_only else self.app.hub.begin_bridge_check(viewer)
+        ref, provider = lazy("app.pvr").primary_feed(cfg, found[0])
+        if not provider or provider.get("type") != "fastchannels":
+            return {"bridge": "direct"}
+        source = (provider["id"], str(ref["stream_id"]))
+        if clock_only:
+            try:
+                position = float(self.query["position"]) if "position" in self.query else None
+            except ValueError:
+                raise bad_request("position must be a transport timestamp")
+            if position is not None and not math.isfinite(position):
+                raise bad_request("position must be finite")
+            header = self.headers.get("X-Coax-Frames")
+            try:
+                clock = lazy("app.bridgeclock")
+                frames = clock.report(header) if header is not None else None
+                minimum = clock.minimum_step(self.query.get("min_step_ms")) if frames is not None else 0
+            except ValueError:
+                raise bad_request("invalid frame timing")
+            reply = {"bridge": "direct"}
+            pts, joining, advance, start_in = self.app.hub.bridge_time(
+                found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1",
+                minimum, self.query.get("reset") == "1", reply=reply)
+            reply.update(pts=pts, joining=joining, advance=advance)
+            if frames is not None and "min_step_ms" in self.query:
+                reply["step_aware"] = True
+            if start_in is not None:
+                reply["start_in"] = start_in
+            return reply
+        play = relay.current(viewer)
+        audience = relay.audience(int(uid), source)
+        playing_now = self.query.get("playing") == "1"
+        if playing_now and viewer not in audience:
+            return {"bridge": "direct"}
+        choice = self.app.hub.bridge_choice(found[0], provider, ref, audience, viewer, playing_now, play,
+                                            check=check, can_arrive=lambda: relay.eligible(viewer, play, arrival_uid=int(uid)))
+        if playing_now:
+            try:
+                date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
+            except ValueError:
+                raise bad_request("date must be seconds since the epoch")
+            if choice == "direct":
+                return {"bridge": "direct"}
+            allowed, left, guard = self.app.ads.prepare_handoff(viewer, int(uid), date, play)
+            if not allowed or choice != "ready" or not self.app.hub.bridge_handoff(
+                    found[0]["id"], source, viewer, left, play, check=check, guard=guard, provider=provider):
+                retry = (self.query.get("watch_break") == "1" and play is not None
+                         and relay.current(viewer) is play and play["source"] == source
+                         and self.app.ads.retry_left(viewer, int(uid), play, date, left) >= self.BREAK_RETRY_MIN
+                         and self.app.hub.bridge_retry(source, viewer, play, date, check))
+                choice = "warming" if retry else "direct"
+        return {"bridge": choice}
+
     def h_client_media_token(self, uid):
         """A t= for the channel's own addresses, HLS or MPEG-TS. No line is tuned."""
         if not self.device:
@@ -3500,7 +3568,7 @@ class Handler(BaseHTTPRequestHandler):
             log.warning("the program on channel %s was not read", uid, exc_info=True)
         return None
 
-    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None):
+    def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None, warp_token=None):
         """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
@@ -3512,27 +3580,38 @@ class Handler(BaseHTTPRequestHandler):
         self._need_channel(uid)
         sources = [row for row in pvr.drm_sources(cfg, found[0], fc_states) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
+        me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
         if starts and sources:
             def fields(row):
                 # Not req_data: a FairPlay player sends its raw key request to coax's own address (54 of 54 channels on
                 # several services differ in it, and in nothing else).
                 return [pvr.relay_drm(*row[3:])[system][1].get(key) for key in pvr._RELAY_KEYS
                         if not (system == "fairplay" and key == "req_data")]
-            me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
 
             def take(row):
-                self._drm_stream = row[1]
-                return self._claim(row, lambda: self._drm_play(uid, found[1], system), me) and [row]
+                self._drm_row = row
+
+                def start():
+                    self._drm_play(uid, found[1], system, warp_token=warp_token, start_at=self._drm_asked)
+
+                if not self._claim(row, start, me):
+                    return None
+                if self._drm_noted is None:
+                    raise ApiError(409, "the device started another play")
+                return [row]
             sources = self._first_free([row for row in sources if fields(row) == fields(sources[0])], take, found[1], me)
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
                 raise ApiError(409, recorder.SOURCE_FULL)
-        source = self.app.drm.source(play, [row[1] for row in sources], starts)
+        source = self.app.drm.source(play, [row[1] for row in sources], starts, viewer=me,
+                                     expected=self._drm_noted if starts and sources else None)
         if source is None:
+            if starts and sources:
+                raise ApiError(409, "the device started another play")
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
-        self._drm_stream = source   # what _drm_play counts
-        provider, entry = next(row[3:] for row in sources if row[1] == source)
+        self._drm_row = next(row for row in sources if row[1] == source)
+        provider, entry = self._drm_row[3:]
         return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
 
     def _drm_addresses(self, name, provider, entry, system, step):
@@ -3542,9 +3621,21 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("this channel is not available with %s" % system)
         return addresses
 
-    def _drm_play(self, uid, channel, system, asked=0):
-        self._drm_noted = self.app.drm.note(self.user, self.device, self.client_address[0], int(uid), channel, system,
-                                            self._drm_stream, asked, home_user=self._home_user())
+    def _drm_play(self, uid, channel, system, asked=0, *, warp_token=None, restore=False, expected=..., start_at=0, mpd=False):
+        def note():
+            self._drm_noted = self.app.drm.note(
+                self.user, self.device, self.client_address[0], int(uid), channel, system, self._drm_row[1], asked,
+                home_user=self._home_user(), warp_token=warp_token, restore=restore,
+                expected=expected, start_at=start_at, mpd=mpd)
+
+        if expected is None:
+            # A playlist or key after expiry needs a new place on its pinned source. Never evict for a refresh.
+            # A concurrent claim may already hold this viewer's slot. note checks whether the MPD belongs to it.
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            if not self._claim(self._drm_row, note, viewer):
+                raise ApiError(409, recorder.SOURCE_FULL)
+        else:
+            note()   # already inside the initial claim, or renewing that exact play
 
     @contextlib.contextmanager
     def _drm_starting(self):
@@ -3628,6 +3719,9 @@ class Handler(BaseHTTPRequestHandler):
         at coax's own .mpd address: a player asks for that without the device's token, so the address carries a t=."""
         if not own and self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
+        if own:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(viewer)
         step = "manifest update" if own else "manifest"
         states, kept = {}, []
         channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own,
@@ -3638,9 +3732,11 @@ class Handler(BaseHTTPRequestHandler):
             early = relay = False
             if system == "fairplay" and isinstance(url, str):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
-        self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
-            self._ads_in(uid, provider, url)
+            self._drm_play(uid, channel, system, self._drm_asked, expected=self._drm_noted)
+            self._ads_in(uid, provider, url, self._drm_noted)
+        else:
+            self._dash_refresh(viewer, play, uid, channel, system, provider, url)
         self._remember_rewind(provider, entry, system, states, kept, early)
         if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
@@ -3653,9 +3749,20 @@ class Handler(BaseHTTPRequestHandler):
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
-    def _ads_in(self, uid, provider, url, proxies=None):
+    def _dash_refresh(self, viewer, play, uid, channel, system, provider, body, warp_token=None):
+        if play is None:
+            self._drm_play(uid, channel, system, self._drm_asked, expected=None, restore=True,
+                           warp_token=warp_token, mpd=True)
+            play = self._drm_noted
+        if self.app.drm.refresh(viewer, play, int(uid), system, warp_token, self._drm_row[1]):
+            self.app.ads.sent(viewer, int(uid), provider, body, play=play, refresh=True,
+                              current=self.app.drm.current)
+
+    def _ads_in(self, uid, provider, url, play, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
-        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
+        if play is not None:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            self.app.ads.sent(viewer, int(uid), provider, url, proxies, play, current=self.app.drm.current)
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)
@@ -3681,8 +3788,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.query.get("as", "json") != "json":
             raise bad_request("as can only be json")
         step = "manifest through WARP"
+        warp_token = os.urandom(16).hex()
         states, kept = {}, []
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states)
+        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states,
+                                                          warp_token=warp_token)
         with self._drm_starting():
             if self._warp() is None:
                 self._drm_failed(channel, system, step, "no WARP endpoint can be used")
@@ -3690,20 +3799,24 @@ class Handler(BaseHTTPRequestHandler):
             with self._drm_step(channel, system, step):
                 url = self.app.drm.manifest(provider, found, history=kept)
         self._remember_rewind(provider, entry, system, states, kept)
-        self._ads_in(uid, provider, url, self._warp())
         dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
+        if not dash:
+            warp_token = None
+        self._drm_play(uid, channel, system, self._drm_asked, expected=self._drm_noted)
+        self._ads_in(uid, provider, url, self._drm_noted, self._warp())
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
             url = drmrelay.at_fastchannels(provider, found["manifest"])
-        url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
+        url = self._drm_playlist(uid, system, provider, url, "warp", warp_token)
         if "as" in self.query:
             return {"location": url}
         self._send_bytes(302, b"", "text/plain", {"Location": url, "Cache-Control": "no-store"})
 
-    def _drm_playlist(self, uid, system, provider, url, way, ending="m3u8"):
+    def _drm_playlist(self, uid, system, provider, url, way, warp_token=None):
         """coax's own address of the playlist or DASH manifest at url, of the channel's way "warp" or "live"."""
         token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
         # A DASH Location can change on every refresh and belongs to just this play.
-        origin = (provider["id"], url, os.urandom(16).hex()) if ending == "mpd" else (provider["id"], url)
+        origin = (provider["id"], url, warp_token) if warp_token else (provider["id"], url)
+        ending = "mpd" if warp_token else "m3u8"
         name = self.app.renditions.name("drm/" + uid, url, origin, ending)
         return "%s/client/v1/drm/%s/%s/%s/%s%s" % (self._xc_base(), uid, system, way, name, "?t=" + token if token else "")
 
@@ -3715,17 +3828,21 @@ class Handler(BaseHTTPRequestHandler):
         live = way == "live"   # from the path's own part: a file under a template or a query can hold the word
         if live and system != "fairplay":
             raise not_found("no such file")
+        is_list, is_mpd = name.endswith(".m3u8"), name.endswith(".mpd")
+        if is_list or is_mpd:
+            viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(viewer)
         states, kept = {}, []
         channel, provider, entry, addresses = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
         found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
-        if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")) \
+        if found is None or found[1][0] != provider["id"] or (live and not is_list) \
                 or (under is None) == name.endswith(".dir"):
             self._drm_failed(channel, system, "stream", "coax no longer knows this address; the play has to start again", True)
             raise not_found("no such file")
         if proxies is None and not live:   # never by another way: the source would see the address change
             self._drm_failed(channel, system, "stream", "no WARP endpoint can be used", True)
             raise not_found("no WARP endpoint can be used")
-        (url, origin), is_list, is_mpd = found, name.endswith(".m3u8"), name.endswith(".mpd")
+        url, origin = found
         jar = lambda: self.app.drm.cookies((origin[0], origin[-1]))   # noqa: E731 - one per manifest, never per provider
         asked = self.headers.get("Range") or ""
         asked = asked if not (is_list or is_mpd) and re.fullmatch(r"bytes=\d+-\d*", asked) else None
@@ -3750,6 +3867,10 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
+                # An active play needs source cues before a potentially slow clock lookup.
+                # A missing play can reclaim its slot only after the manifest passes validation.
+                if play is not None:
+                    self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -3760,8 +3881,12 @@ class Handler(BaseHTTPRequestHandler):
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
-                body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
-                                                lambda address: self.app.drm.ahead(address, clock), history=kept)
+                rewritten, moved = drmrelay.warp_mpd(
+                    provider, body, at, own, self.app.limit_of(*self._viewer()),
+                    lambda address: self.app.drm.ahead(address, clock), history=kept)
+                if play is None:
+                    self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
+                body = rewritten
                 self._remember_rewind(provider, entry, system, states, kept)
                 self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
@@ -3797,7 +3922,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404 if getattr(exc, "status", 0) == 404 else 424, str(exc))
         headers = {"X-Content-Type-Options": "nosniff", **({"Content-Range": part} if part else {})}
         if is_list or is_mpd:
-            self._drm_play(uid, channel, system, self._drm_asked)
+            if is_list:
+                self._drm_play(uid, channel, system, self._drm_asked, expected=play, restore=play is None)
             headers["Vary"] = "Accept-Encoding"
             # Some list hours of video, a t= on every line, and a player reads them again every few seconds.
             if re.search(r"(?i)\bgzip\b(?!\s*;\s*q=0(\.0*)?\s*(,|$))", self.headers.get("Accept-Encoding") or ""):
@@ -3827,6 +3953,8 @@ class Handler(BaseHTTPRequestHandler):
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
+        if system == "fairplay":
+            found = drmrelay.with_key_uri(found, self.headers.get("X-FC-Key-URI"))
         with self._drm_step(name, system, "license"):
             try:
                 return self.app.drm.license(provider, found, key_request)
@@ -3836,10 +3964,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise
 
     def h_client_drm_license(self, uid, system):
-        key_request = self._key_request()
+        viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+        play = self.app.drm.current(viewer)
+        key_request = self._key_request()   # a bridge switch can finish while the body arrives
         channel, provider, entry, _found = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
-        self._drm_play(uid, channel, system, self._drm_asked)
+        self._drm_play(uid, channel, system, self._drm_asked, expected=play, restore=play is None)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 
     def _recordings_call(self, what, fn, *args):
@@ -4488,10 +4618,20 @@ class Handler(BaseHTTPRequestHandler):
         # An unsigned tune may be the DVR even at another address (Docker or a second interface).
         cfg = self.app.store.get()
         individual = self.device or self.account or not (cfg.get("channels_dvr") or {}).get("url")
-        self._drm_ended()   # the device's protected play is over: its place can be this tune's
-        # One attempt says both: the session, or why there is none (every line taken is the stream limit).
-        session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
-                                 as_sent=self.query.get("as_sent") == "1", who=self._who())
+        if self.query.get("bridge") == "1":
+            who = self.app.drm.viewer(self.user, self.device, self.client_address[0])
+            play = self.app.drm.current(who)
+            session = hub.bridge_view(uuid, who, self.client_address[0], self.headers.get("User-Agent", ""),
+                                      play, relay=self.app.drm)
+            if session is None:
+                raise ApiError(409, "The shared stream is no longer available.")
+            session.bridge_viewer = who
+            full = False
+        else:
+            self._drm_ended()   # the device's protected play is over: its place can be this tune's
+            # One attempt says both: the session, or why there is none (every line taken is the stream limit).
+            session, full = hub.view(uuid, self.client_address[0], self.headers.get("User-Agent", ""),
+                                     as_sent=self.query.get("as_sent") == "1", who=self._who())
         if session is None:
             if full:
                 return self._stream_limit()

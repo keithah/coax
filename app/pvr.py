@@ -116,6 +116,12 @@ def relay_drm(provider, entry):
     return out
 
 
+def primary_feed(cfg, ch):
+    """The channel's first playable ref and provider, without reading the full FastChannels state on each poll."""
+    refs, providers = _refs(cfg, ch)
+    return (refs[0], providers[refs[0]["provider"]]) if refs else (None, None)
+
+
 def drm_sources(cfg, ch, fc_states=None):
     """[(place, source, system, provider, "resolved" entry)]: every way the relay can play one of the channel's streams,
     in their order. place: the stream's place among them. source: names the stream. fc_states: see stream_descs."""
@@ -178,7 +184,7 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     fc_states = {} if fc_states is None else fc_states   # drm_sources fills it
     out = []
     named = set()
-    for place, _source, system, provider, entry in drm_sources(cfg, ch, fc_states):
+    for place, source, system, provider, entry in drm_sources(cfg, ch, fc_states):
         if system in named:   # its address can name one stream only
             continue
         named.add(system)
@@ -188,6 +194,8 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
         if system == "fairplay":
             drm["certificate_url"] = relay + "certificate"
         drm["license_url"] = relay + "license"
+        if place == 0 and source[1] in importlib.import_module("app.providers.fastchannels").bridged(provider):
+            drm["shareable"] = True
         drm.update((key, wire[key]) for key in _RELAY_KEYS if key in wire)
         fastchannels = importlib.import_module("app.providers.fastchannels")
         state = fc_states[provider["id"]]

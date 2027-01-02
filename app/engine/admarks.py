@@ -106,6 +106,44 @@ def _number(text):
         return None
 
 
+def binary_cue(name, value):
+    """A binary SCTE-35 playlist tag, including a return without a matching start."""
+    if name not in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
+        return None
+    cue = re.search(r'CUE="([^"]+)"', value)
+    try:
+        return splice(base64.b64decode(cue[1] if cue else value.split(",")[0]))
+    except ValueError:
+        return None
+
+
+def program_out(program, kind):
+    """Either kind of return closes a single OUT. Two OUT formats have separate returns."""
+    if program == "awaiting_plain_in":
+        program = "plain"
+    return "both" if program and program != kind else kind
+
+
+def after_binary_in(program):
+    """Once the binary OUT has returned, only a plain IN can close its companion."""
+    return "awaiting_plain_in" if program in ("both", "awaiting_plain_in") else False
+
+
+def cue_progress(value):
+    """Elapsed and total seconds for either form of CUE-OUT-CONT."""
+    so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
+    short = re.match(r"([\d.]+)/([\d.]+)", value)
+    so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
+    # Zero on a continuation means the total is still unknown.
+    return _number(so_far), _number(whole) or None
+
+
+def cue_duration(value):
+    """Seconds, None for an open cue, zero for an explicit non-break."""
+    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
+    return (_number(found[1]) or 0.0) if found else None
+
+
 def _is_ad(text):
     """Whether the SCTE35-OUT of a date range can be an ad's: not when it is a whole message that says something else."""
     try:
@@ -133,11 +171,16 @@ class Marks:
         self.of = {}            # segment number: its ads as (seconds after its start, seconds to the ad's end or None, id)
         self.last = None        # the newest segment number read
         self.open = None        # the ad cue tags opened: [id, seconds left or None, seconds so far]
+        self.program = False    # outstanding non-ad announcements and returns
+        self.starts_in_program = False
+        self.in_program = {}  # segments entered in that state, for overlapping playlist reads
         self.lost = False       # that ad went on for MOST: its end was missed
         self.ads = []           # of the SCTE 35 track: [start, end or None, id, kind], clock readings
         self.pmt = self.video = self.cues = None      # PIDs
+        self.video_run = 0  # outgoing scan, including breaks after the last picture
         self.parts = {}
         self.now = None
+        self.has_ad_range = False
         self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it,
                                 # seconds after its start at which the program goes on, or None]
         self.waiting = None     # a cue for now, before any video said when that is
@@ -146,7 +189,8 @@ class Marks:
         self.quiet, self.read = captions.Quiet(), None      # ads by the silence of the captions; the clock at the last picture read
         if kept:
             try:
-                of, last, cue, ranges, ads, pids, self.lost, quiet, self.read = kept
+                of, last, cue, ranges, ads, pids, self.lost, quiet, self.read, *extra = kept
+                self.program = extra[0] if extra else False
                 self.quiet, self.again = captions.Quiet(quiet), True
                 of = {int(n): [(*a,) for a in all_] for n, all_ in of.items()}
                 (self.pmt, self.video, self.cues), self.of, self.last, self.open, self.ranges, self.ads = pids, of, last, cue, {i: [*r, None][:7] for i, r in ranges.items()}, list(ads)
@@ -155,7 +199,7 @@ class Marks:
 
     def keep(self):
         """What a restarted engine goes on with: what opened a break may have left the playlist by then."""
-        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost, self.quiet.keep(), self.read]
+        return [dict(self.of), self.last, self.open, dict(self.ranges), list(self.ads), [self.pmt, self.video, self.cues], self.lost, self.quiet.keep(), self.read, self.program]
 
     def plain(self, n, at):
         """The place in segment n as it came, of a place in it with its marks. Inside a mark: where the mark begins."""
@@ -182,6 +226,9 @@ class Marks:
         """lines: the playlist. segs: its segments (dicts with n and d), in its order."""
         if self.last is not None and segs and segs[-1]["n"] < self.last - 50:
             self.anew()
+        if self.last is not None and segs and segs[0]["n"] > self.last + 1:
+            # A return or a new break may have fallen in the gap.
+            self.open, self.program, self.lost = None, False, False
         tags, date, ranges, at = [], None, self.ranges, iter(segs)
         rows, over = [], []         # over: ranges that a tag ended here without saying when
         for x in lines:
@@ -220,6 +267,8 @@ class Marks:
         for q in ranges.values():
             if q[4]:
                 q[1] = min((x[0] - q[0] for x in ranges.values() if x[3] == q[3] and x[0] > q[0]), default=q[1])
+        # An expired range still identifies a marked feed, but cannot time a switch.
+        self.has_ad_range = any(r[2] and r[1] != 0 and (r[1] or 0) <= LONGEST for r in ranges.values())
         dates = [date for _, _, date in rows if date is not None]
         if dates:       # the tag of a break can leave the playlist before its last segments
             self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}
@@ -231,6 +280,8 @@ class Marks:
         for q, tags, date in rows:
             n = q["n"]
             if self.last is None or n > self.last:
+                if self.program:
+                    self.in_program[n] = self.program
                 self.of[n] = self._cues(tags, q["d"])
                 self.last = n
             # Read each time: the end of an ad can come after its first segments.
@@ -240,6 +291,8 @@ class Marks:
                     if start < date + q["d"] and date < start + (length or MOST)]
         first = segs[0]["n"] if segs else 0
         self.of = {n: a for n, a in self.of.items() if n >= first}
+        self.in_program = {n: owner for n, owner in self.in_program.items() if n in self.of}
+        self.starts_in_program = self.in_program.get(first, False)
         self.cuts = {n: a for n, a in self.cuts.items() if n >= first - 50}      # the engine may still be sending an older one
 
     def _cues(self, tags, length):
@@ -248,33 +301,41 @@ class Marks:
             name, _, value = x.partition(":")
             if name in ("#EXT-X-CUE-OUT", "#EXT-X-CUE-OUT-CONT"):
                 if name[-4:] == "CONT":
-                    if self.open:
+                    elapsed, whole = cue_progress(value)
+                    if self.program and (whole is None or whole <= (elapsed or 0)):
                         continue
-                    so_far, whole = re.search(r"(?i)elapsedtime=([\d.]+)", value), re.search(r"(?i)(?<!\w)duration=([\d.]+)", value)
-                    short = re.match(r"([\d.]+)/([\d.]+)", value)
-                    so_far, whole = (short[1], short[2]) if short else (so_far and so_far[1], whole and whole[1])
-                    whole = _number(whole)
-                    left = whole and whole - (_number(so_far) or 0.0)
+                    if whole is not None and not 0 < whole <= LONGEST:
+                        self.program, self.open = self.program or "plain", None
+                    elif whole is not None and whole > (elapsed or 0):
+                        self.program = False
+                    if self.program or self.open:
+                        continue
+                    left = whole and whole - (elapsed or 0.0)
+                    if left is not None and left <= 0:
+                        continue
                     if self.lost and not left:
                         continue
                 else:
-                    found = re.match(r"(?i)\s*(?:.*?duration=)?\"?([\d.:]+)", value)
-                    left = _number(found[1]) if found else None
-                    if found and not left:        # it says there is none
-                        continue
+                    left = cue_duration(value)
                 self._start(left)
             elif name == "#EXT-X-CUE-IN":
-                self.open, self.lost = None, False
-            elif name in ("#EXT-OATCLS-SCTE35", "#EXT-X-SCTE35", "#EXT-X-SPLICEPOINT-SCTE35"):
-                cue = re.search(r'CUE="([^"]+)"', value)
-                try:
-                    said = splice(base64.b64decode(cue[1] if cue else value.split(",")[0]))
-                except ValueError:
-                    continue
-                if said and said[0]:
-                    self._start(said[2])
-                elif said and said[4] != "cancel":
-                    self.open = None
+                self.open, self.lost, self.program = None, False, False
+            elif (said := binary_cue(name, value)):
+                if said[0]:
+                    left = said[2]
+                    # Classify the full splice first. A program near its end is still a program.
+                    if name == "#EXT-X-SCTE35" and left is not None and 0 < left <= LONGEST:
+                        progress = re.search(r'(?:^|,)\s*ELAPSED\s*=\s*"?([^",]*)', value)
+                        if progress:
+                            spent = _number(progress[1]) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", progress[1].strip()) else None
+                            if spent is None or not 0 <= spent < left:
+                                self.open, self.program, self.lost = None, False, False
+                                continue
+                            left -= spent
+                    self._start(left, binary=True)
+                elif said[4] != "cancel":
+                    self.open, self.lost = None, False
+                    self.program = after_binary_in(self.program)
         if not self.open:
             return []
         ident, left, so_far = self.open
@@ -283,9 +344,12 @@ class Marks:
             self.open, self.lost = None, left is None
         return [(0.0, left, ident, "cue")]
 
-    def _start(self, left):
+    def _start(self, left, binary=False):
         if left is not None and not 0 < left <= LONGEST:
+            self.program = program_out(self.program, "binary" if binary else "plain")
+            self.open = None
             return
+        self.program = False
         if self.open and left is None:        # a second tag for the same break, which says less
             return
         self.lost = False
@@ -342,10 +406,12 @@ class Marks:
     def pictures(self, data, *, outgoing=False):
         """Walk whole packets for both the engine and the server. Only the engine consumes splice cues."""
         for i in range(0, len(data), 188):
-            if outgoing and (data[i] != 0x47 or (not data[i + 1] & 0x40 and not self.parts)):
+            if outgoing and (data[i] != 0x47 or (not data[i + 1] & 0x40 and not self.parts and not data[i + 3] & 0x20)):
                 continue
             pid = (data[i + 1] & 31) << 8 | data[i + 2]
             if pid == self.video:
+                if outgoing and data[i + 3] & 0x20 and data[i + 4] and data[i + 5] & 0x80:
+                    self.video_run += 1
                 if not data[i + 1] & 0x40:
                     continue
                 p = data[i:i + 188]
@@ -356,7 +422,12 @@ class Marks:
                 head, cut = self._head(data, i, o + 9 + p[o + 8], outgoing)
                 yield i, p, o, at, head, cut
             elif pid in (0, self.pmt) or (not outgoing and pid == self.cues):
+                pmt, video = self.pmt, self.video
                 self._table(pid, data[i:i + 188])
+                if outgoing and pmt != self.pmt:
+                    self.video = None  # wait for the replacement program map
+                if outgoing and video is not None and video != self.video:
+                    self.video_run += 1
 
     @staticmethod
     def keyframe(p, head, *, through_slice=False):

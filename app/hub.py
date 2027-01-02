@@ -46,6 +46,8 @@ import threading
 import time
 import urllib.parse
 import weakref
+from dataclasses import dataclass
+from typing import Callable
 
 log = logging.getLogger("coax.hub")
 
@@ -1494,7 +1496,24 @@ class LineHold:
         self.stop = stop
 
 
+@dataclass(frozen=True, kw_only=True)
+class _BridgePlan:
+    until: float
+    channel_id: int
+    feed: tuple[str, str]
+    play: dict | None
+    line_id: str
+    session_id: int | None = None  # None reserves a new tune.
+    pin: tuple[float, object] | None = None
+    arrival: bool = True
+    guard: Callable | None = None
+    unmarked: bool = False
+
+
 class Hub:
+    BRIDGE_PLAN = 5
+    BREAK_RETRIES = 60
+
     def __init__(self, get_config, stream_url=None, engine_command=None, stream_probe=None):
         self._get_config = get_config
         self._stream_url = stream_url or _default_stream_url
@@ -1504,6 +1523,10 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
+        self._break_retries = {}  # viewer -> (play, last poll, feed, latest date, retries, stalled polls)
+        self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
+        self._bridge_plans = {}  # viewer -> _BridgePlan
+        self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
         # of them. Set by server.App; called under _lock, so it never waits for the hub or a disk.
@@ -1858,6 +1881,317 @@ class Hub:
         """The candidates before they are ranked: Sling, DirecTV and Fubo in that order (a game channel keeps its own)."""
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
+
+    @staticmethod
+    def _bridge_owner(provider, sid):
+        from app.providers import fastchannels
+        routes = fastchannels.bridged(provider)
+        if sid in routes:
+            return getattr(routes, "owners", {}).get(sid, fastchannels.BRIDGE_LINE)
+        return None
+
+    @staticmethod
+    def _active_line(session, feed):
+        # Engine failover keeps the original slot and holds the destination separately.
+        return next((line for provider, line in session.extra_slots if provider == feed[0]), session.line_id)
+
+    @classmethod
+    def _on_bridge(cls, session, feed):
+        from app.providers import fastchannels
+        return (session.cur_key == feed and not session.closed and not isinstance(session, WatchSession)
+                and getattr(session, "hls_last_seen", None) is None and fastchannels.is_bridge(cls._active_line(session, feed)))
+
+    def _bridges_locked(self, feed):
+        return [s for s in self._sessions if self._on_bridge(s, feed)]
+
+    def _bridge_room_locked(self, provider, ref, viewer):
+        """Free now, or the exact watch or hold a tune can displace. Checking never stops either."""
+        from app.providers import fcsources
+        source, _, limit = fcsources.of(provider, ref)
+        playing = self._on_source_locked(provider, source, viewer) if limit else []
+        used = len(playing) + len(self._outside_on(provider, source, viewer)) if limit else 0
+        if limit and used > limit:
+            return False, None
+        full = limit and used == limit
+        pid = provider["id"]
+        victim = None
+        for line in self._lines(provider, ref["stream_id"]):
+            if not full and self._free_locked(provider, line):
+                return True, None
+            target = pid, line["id"]
+            cap = _int(line.get("max_streams"))
+            # One eviction must satisfy the line, provider and source limits together.
+            for key, holders in self._slots.items():
+                if key[0] != pid or (cap > 0 and len(self._slots.get(target, ())) - (key == target) >= cap):
+                    continue
+                for holder in holders:
+                    if isinstance(holder, WatchSession) and not holder.claimed:
+                        if full and holder not in playing:
+                            continue
+                    elif not (isinstance(holder, LineHold) and not full):
+                        continue
+                    if not self._provider_full_locked(provider, holder):
+                        victim = holder
+                        break
+                if victim is not None:
+                    break
+        return victim is not None, victim
+
+    def bridge_retry(self, feed, viewer, play, date, check):
+        """Bound fast polls even when a player pauses or the bridge never marks this break."""
+        with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return False
+            if not any(not getattr(s, "transcoded", False) and (not s.share or not s.share.ended)
+                       for s in self._bridges_locked(feed)):
+                return False
+            now = time.monotonic()
+            self._break_retries = {v: row for v, row in self._break_retries.items() if now - row[1] < 10}
+            row = self._break_retries.get(viewer)
+            if row and row[0] is play and row[2] == feed:
+                latest, count, stalled = row[3:]
+                stalled = stalled + 1 if date <= latest else 1
+                date = max(date, latest)
+            else:
+                count, stalled = 0, 1
+            self._break_retries[viewer] = (play, now, feed, date, count + 1, stalled)
+            return count < self.BREAK_RETRIES and stalled <= 10
+
+    def begin_bridge_check(self, viewer):
+        """Invalidate earlier decisions before leaving the lock to inspect the route or picture."""
+        with self._lock:
+            now = time.monotonic()
+            self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
+            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan.until > now and v != viewer}
+            self._arrivals.pop(viewer, None)
+            check = (now + self.BRIDGE_PLAN, object())
+            self._bridge_checks[viewer] = check
+            return check
+
+    def _current_check_locked(self, viewer, check):
+        return self._bridge_checks.get(viewer) is check and time.monotonic() < check[0]
+
+    def bridge_choice(self, channel, provider, ref, audience, viewer, playing=False, play=None, *, check, can_arrive=None):
+        """The arriving viewer starts the shared tune. Existing viewers wait for a joinable picture."""
+        from app.providers import fastchannels, fcsources
+        sid = str(ref["stream_id"])
+        provider = fastchannels.TuneSnapshot(provider)
+        line_id = self._bridge_owner(provider, sid)
+        if line_id is None or self._blocked(channel["id"], (ref, provider)) \
+                or self._is_bad(provider["id"], sid):
+            return "direct"
+        limit = fcsources.of(provider, ref)[2]
+        threshold = 3
+        if limit:
+            threshold = min(threshold, limit)
+        feed = (provider["id"], sid)
+        key = (channel["id"], feed)
+        with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return "warming"
+            now = time.monotonic()
+            self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
+            if not playing and (viewer in audience or (can_arrive and not can_arrive())):
+                return "direct"
+            # A previous owner still blocks a duplicate tune until its viewers leave.
+            active = self._bridges_locked(feed)
+            sessions = [s for s in active if self._active_line(s, feed) == line_id]
+            for session in sessions:
+                if self._takes(session, handoff=playing):
+                    if not playing:
+                        self._bridge_plans[viewer] = _BridgePlan(
+                            until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id, session_id=id(session))
+                    return "ready"
+            if playing and sessions:
+                return "warming"
+            if playing:
+                return "direct"
+            empty = next((s for s in sessions if self._takes(s, handoff=True)), None)
+            if empty is None:
+                # Simultaneous tunes can all check before the first manifest. Count each device only once.
+                recent = {v: choice for v, (target, choice, _) in self._arrivals.items()
+                          if target == key and v != viewer and v not in audience}
+                if "start" in recent.values() or any(not s.had_video or s.reserve_empty for s in sessions):
+                    return "warming"
+                choice = "direct"
+                if not active and len(audience) + len(recent) + 1 >= threshold \
+                        and self._bridge_room_locked(provider, ref, viewer)[0]:
+                    if can_arrive and not can_arrive():
+                        return "direct"
+                    choice = "start"
+                if choice == "start":
+                    self._bridge_plans[viewer] = _BridgePlan(
+                        until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id)
+                self._arrivals[viewer] = (key, choice, check[0])
+                return choice
+
+        # Check the local video outside the tuner lock. A direct player must
+        # instead go through bridge_handoff and match its ad break.
+        if not empty.share.handoff(check, None, arrival=True):
+            return "warming"
+        with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return "warming"
+            if can_arrive and not can_arrive():
+                return "direct"
+            if (empty not in self._sessions or not self._on_bridge(empty, feed)
+                    or self._active_line(empty, feed) != line_id or not self._takes(empty, handoff=True)):
+                return "warming"
+            self._bridge_plans[viewer] = _BridgePlan(
+                until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id, session_id=id(empty), pin=check)
+            return "ready"
+
+    def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False, *, reply=None):
+        """Only the device already reading this shared channel may follow its clock."""
+        with self._lock:
+            matches = [(s.share, v) for s in self._sessions if s.share for v in s.share.live
+                       if v.channel_id == channel_id and v.bridge_viewer == viewer]
+        if len(matches) != 1 or matches[0][1].engine is not None:
+            return None, False, False, None
+        stream, device = matches[0]
+        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset, reply=reply)
+
+    def bridge_handoff(self, channel_id, feed, viewer, left, play=None, *, check, guard=None, provider=None):
+        """Check the picture without holding the tuner lock while reading video."""
+        owner = self._bridge_owner(provider, feed[1]) if provider is not None else None
+        with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return False
+            session = next((s for s in self._bridges_locked(feed)
+                            if (provider is None or self._active_line(s, feed) == owner)
+                            and self._takes(s, handoff=left is not None)), None)
+            line_id = self._active_line(session, feed) if session else None
+        if not session or not session.share.handoff(check, left):
+            log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
+            return False
+        with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return False
+            if (session not in self._sessions or not self._on_bridge(session, feed)
+                    or self._active_line(session, feed) != line_id or not self._takes(session, handoff=left is not None)):
+                return False
+            self._break_retries.pop(viewer, None)
+            self._bridge_plans[viewer] = _BridgePlan(
+                until=check[0], channel_id=channel_id, feed=feed, play=play, line_id=line_id, session_id=id(session),
+                pin=check, arrival=False, guard=guard, unmarked=left is None)
+            return True
+
+    def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
+        """Consume a short-lived decision once. Never let a normal tune substitute another stream."""
+        cfg = self._config()
+        channel = channel_of(cfg, uuid=uuid)
+        with self._lock:
+            plan = self._bridge_plans.pop(viewer, None)
+            check = self._bridge_checks.get(viewer)
+        try:
+            return self._tune_bridge(cfg, channel, viewer, ip, agent, play, relay, plan, check)
+        finally:
+            # The reservation covers the tune. A live session counts on its own.
+            if plan and plan.session_id is None:
+                with self._lock:
+                    if self._bridge_checks.get(viewer) is check:
+                        self._arrivals.pop(viewer, None)
+
+    def _tune_bridge(self, cfg, channel, viewer, ip, agent, play, relay, plan, check):
+        from app.providers import fastchannels
+        from app import pvr
+
+        def refused(reason):
+            log.info("Bridge tune refused: %s", reason)
+            return None
+
+        if not plan or not channel or not channel.get("enabled", True):
+            return refused("missing plan or disabled channel")
+        until, cid, feed = plan.until, plan.channel_id, plan.feed
+        expected, align, arrival = plan.session_id, plan.pin, plan.arrival
+        guard, unmarked = plan.guard, plan.unmarked
+        if plan.play is not play or until <= time.monotonic() or channel["id"] != cid:
+            return refused("expired plan or different play or channel")
+        ref, provider = pvr.primary_feed(cfg, channel)
+        if not provider or (provider["id"], str(ref["stream_id"])) != feed:
+            return refused("primary feed changed")
+        pair = ref, fastchannels.TuneSnapshot(provider)
+        if provider.get("type") != "fastchannels" or \
+                feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
+            return refused("route unavailable")
+        if not fastchannels.line_serves(pair[1], {"id": plan.line_id}, feed[1]):
+            return refused("bridge line changed")
+        from app.guide import output
+        uid = pvr.channel_uid(channel, output)
+        match = {"arrival_uid": uid} if arrival else {"handoff": (uid, feed)}
+
+        def eligible():
+            return relay is None or relay.eligible(viewer, play, until=until, **match)
+
+        if not eligible():
+            return refused("play changed or needs a handoff")
+
+        def current_locked():
+            return (check and self._current_check_locked(viewer, check) and time.monotonic() < until
+                    and (align is None or align is check))
+
+        def accept(joined):
+            if not joined:
+                return refused("session or picture changed")
+
+            def switch():
+                # The playlist guard may have waited for the ads cache. Take cond
+                # last, only for the final checks and in-memory relay retirement.
+                with session.share.cond:
+                    if (not current_locked() or joined.session is not session
+                            or not any(s is session for s in self._sessions) or not self._on_bridge(session, feed)
+                            or self._active_line(session, feed) != plan.line_id
+                            or session.share.ended or joined.dropped or joined not in session.share.live
+                            or not arrival and joined.aligned_end != session.share.end
+                            or unmarked and session.share._marked
+                            or not arrival and not unmarked and time.monotonic() < session.share._pictures.next_check):
+                        return False
+                    # A new engine has no video until its first viewer starts reading.
+                    if expected is not None and not self._takes(session, handoff=align is not None and joined.aligned_buffered):
+                        return False
+                    return relay is None or relay.switched(viewer, play, until=until, **match)
+
+            with self._lock:
+                if (guard(switch) if guard else switch()):
+                    return joined
+            joined.close()
+            return refused("decision expired or play changed")
+
+        if expected is not None:
+            with self._lock:
+                session = next((s for s in self._sessions if id(s) == expected), None)
+            joined = session and self._join((session, feed), channel, ip, agent, align, arrival=arrival)
+            if joined and not joined.join_clock:
+                session.share.start_join_clock(joined)
+            return accept(joined)
+
+        def start():
+            with self._lock:
+                if not current_locked():
+                    return None, False
+            return self._open(channel, [pair], ip, agent, bridge_only=True, replacing=viewer)
+
+        session, full = start()
+        if full:
+            with self._lock:
+                _, victim = self._bridge_room_locked(pair[1], ref, viewer)
+            if victim is not None:
+                pids, owner = {feed[0]}, object()
+                evict = self._evict_watch if isinstance(victim, WatchSession) else self._evict_hold
+
+                def still_needed():
+                    return (current_locked() and not self._bridges_locked(feed)
+                            and self._bridge_room_locked(pair[1], ref, viewer)[1] is victim and eligible()
+                            and current_locked())
+
+                try:
+                    if evict(pids, channel.get("name"), owner, lines={victim}, guard=still_needed):
+                        session, _ = start()
+                finally:
+                    self._done_evicting(pids, owner)
+        if session is None:
+            return refused("feed busy or unavailable")
+        return accept(self._first_viewer(session, channel, ip, agent))
 
     def _source_full_locked(self, provider, stream, but=None):
         """The limit of this stream's source (Providers > Limits) when that many streams play from it, without the
@@ -2817,12 +3151,15 @@ class Hub:
             return found, full
         if as_sent:
             found.play_as_sent()
-        viewer = share.Viewer(found, channel_of(self._config(), uuid=uuid) or {"id": found.channel_id, "uuid": uuid,
-                                                                                    "name": found.name}, client_ip, user_agent)
+        channel = channel_of(self._config(), uuid=uuid) or {"id": found.channel_id, "uuid": uuid, "name": found.name}
+        return self._first_viewer(found, channel, client_ip, user_agent), False
+
+    def _first_viewer(self, found, channel, client_ip, user_agent):
+        viewer = share.Viewer(found, channel, client_ip, user_agent)
         with self._lock:
             found.share.add(viewer)
         found.client_gone = found.share.left
-        return viewer, False
+        return viewer
 
     def limited(self, viewer, limit):
         """The LimitedEngine of this viewer, or None when its player, which has had the stream itself, would get another
@@ -3000,12 +3337,14 @@ class Hub:
             return list(dict.fromkeys([mine[0].channel_id] + [v.channel_id for v in mine[0].share.live]))
 
     @staticmethod
-    def _takes(s):
+    def _takes(s, *, handoff=False):
         """Whether a playing session can take another viewer (see _playing_for)."""
         now = time.monotonic()
-        return bool(not s.closed and s.share.live and not s.share.ended and s.had_video
+        return bool(not s.closed and s.share and s.share.live and not s.share.ended and s.had_video
                     and getattr(s, "hls_last_seen", None) is None and now - s.share.pulled < share.FRESH
-                    and s.no_video < share.FRESH and s.screen is None and not s.reserve_empty and not s.locking and not s.switch_msg)
+                    and s.no_video < share.FRESH and s.screen is None and not s.locking and not s.switch_msg
+                    # Share.handoff and align verify the video buffered after the pinned picture.
+                    and (handoff or not s.reserve_empty))
 
     def _could_play_locked(self, provider, line):
         """Whether a tune gets a slot on this line: it is free, or a browser watch or a line hold would give it up."""
@@ -3050,16 +3389,38 @@ class Hub:
             s.close()
         return bool(ending)
 
-    def _join(self, playing, channel_cfg, client_ip, user_agent):
+    def _join(self, playing, channel_cfg, client_ip, user_agent, align=None, *, arrival=False):
         """A Viewer on what _playing_for found, or None when that ended, moved to another stream or got in trouble since."""
         session, key = playing
         viewer = share.Viewer(session, channel_cfg, client_ip, user_agent)
         viewer.joined = True
+
+        def eligible_locked():
+            return (session in self._sessions and session.cur_key == key and not viewer.dropped
+                    and self._takes(session, handoff=align is not None))
+
         with self._lock:
-            if (session not in self._sessions or session.cur_key != key or not self._takes(session)
-                    or not session.share.add(viewer)):
+            if not eligible_locked() or not session.share.add(viewer):
                 return None
-        session.share.place(viewer)
+        if align is None and arrival and session.share.handoff(viewer, None, arrival=True, peer_only=True):
+            align = viewer
+        if align is None:
+            # Both scans run outside the hub lock. A failed peer match permits ordinary
+            # placement only while the original stream still has its reserve.
+            accepted = True
+            if arrival:
+                with self._lock:
+                    accepted = eligible_locked()
+            if accepted:
+                session.share.place(viewer)
+        else:
+            accepted = session.share.align(viewer, align)
+        if accepted and (arrival or align is not None):
+            with self._lock:
+                accepted = eligible_locked()
+        if not accepted:
+            viewer.close()
+            return None
         log.info("[%s] %s joined stream %s, already playing for %s", viewer.name, client_ip, session.cur_key[1], session.name)
         return viewer
 
@@ -3122,7 +3483,7 @@ class Hub:
             log.warning("[%s] no free line for any stream of this channel", channel_cfg.get("name"))
         return session, full
 
-    def _open(self, channel_cfg, cands, client_ip, user_agent):
+    def _open(self, channel_cfg, cands, client_ip, user_agent, bridge_only=False, replacing=None):
         """Take the first free line for the first stream that can use one: (session, False), or (None, full) where
         `full` says every line was busy. A free line whose address cannot be built does not count as busy."""
         egress_settings = self._config().get("egress") or {}
@@ -3132,7 +3493,9 @@ class Hub:
                 continue
             for line in self._lines(provider, stream.get("stream_id")):
                 with self._lock:
-                    limit = self._source_full_locked(provider, stream)
+                    if bridge_only and self._bridges_locked((provider["id"], str(stream["stream_id"]))):
+                        return None, False
+                    limit = self._source_full_locked(provider, stream, replacing)
                     if limit:
                         log.info("[%s] stream %s is skipped: its service has all %d of its streams playing",
                                  channel_cfg.get("name"), stream.get("stream_id"), limit)
@@ -3294,15 +3657,16 @@ class Hub:
                 log.warning("[%s] a stream nobody watches any more is still stopping; its line stays busy", for_name)
         return True
 
-    def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None):
+    def _evict_watch(self, provider_ids, for_name, owner, skip=None, lines=None, guard=None):
         """Stop one browser watch holding a line of these providers. True once its engine is dead and its line
         released (WatchSession.stop kills, then releases). A watch already stopping (closed, its engine still dying)
         is waited for first: its line frees by itself, and no playing watch is stopped for nothing. A watch another tune
         is already stopping or waiting for is that tune's line, so it is skipped. A watch on the line `skip`
         ((provider id, line id)) is left alone, and with `lines` (a set of such keys, or of watches) only a watch on one
-        of those, or one of them, is stopped: a bridged stream plays on its bridge line only, so a watch on another line
-        frees nothing for it."""
+        of those, or one of them, is stopped. A bridge rechecks capacity under the lock before claiming a watch."""
         with self._lock:
+            if guard and not guard():
+                return False
             watches = [s for key, holders in self._slots.items() if key[0] in provider_ids and key != skip
                        for s in holders if isinstance(s, WatchSession) and not s.claimed
                        and (lines is None or key in lines or s in lines)]
@@ -3371,12 +3735,14 @@ class Hub:
         with self._lock:
             self._drop_locked(hold, (hold.provider_id, hold.line_id))
 
-    def _evict_hold(self, provider_ids, for_name, owner, lines=None):
+    def _evict_hold(self, provider_ids, for_name, owner, lines=None, guard=None):
         """Stop one holder of a line of these providers (of `lines` only, as in _evict_watch). True when a line was
         freed."""
         with self._lock:
+            if guard and not guard():
+                return False
             holds = [h for key, holders in self._slots.items() if key[0] in provider_ids
-                     and (lines is None or key in lines) for h in holders if isinstance(h, LineHold)]
+                     for h in holders if isinstance(h, LineHold) and (lines is None or key in lines or h in lines)]
             if holds:
                 self._start_evicting_locked(provider_ids, owner)
         for hold in holds:

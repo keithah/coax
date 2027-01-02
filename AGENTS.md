@@ -46,6 +46,7 @@ app/
     recorder.py      one thread per recorded stream saves the source's segments as sent; Recorders starts, stops, resumes
   hub.py             one playing stream = one Session = one engine process = one line slot; recovery
   hlscut.py          a playing stream as HLS for players that take nothing else (hls_url): one more Viewer, cut at keyframes, in memory
+  bridgeclock.py     compares frame timings from viewers of the same shared stream
   share.py           the viewers of one Session: every /stream connection is a Viewer reading its short buffer
   feedhealth.py      Smart Standby: problems, blocks, ranking, promotion, the bell (notifications)
   channels_dvr.py    one-click Add to Channels DVR per lineup; debounced automatic source and guide sync;
@@ -293,6 +294,22 @@ their last-seen time on the next start).
    Both take their place with `Hub.claim` (check and take at once) and may end a stream whose viewers have all hung up, then
    stop a browser watch, for it (`Hub.make_room`); a
    play belongs to the device, whatever its profile (`Relay.viewer`). `output.main_ref` is the main stream in this order.
+   A shareable direct tune checks `/client/v1/channels/{uid}/bridge` on arrival and during playback. The third
+   device starts the bridge if free. A two-stream source starts on the second device, a one-stream source on the first. A five-second, single-use `bridge=1`
+   tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
+   With `watch_break=1`, a dated break with at least seven seconds left can prompt up to 60
+   one-second retries while the matching bridge starts, recovers or waits for matching video.
+   At most ten of those 60 can share the same latest picture date in a row. The limits reset on a different play or feed or after ten seconds without a retry check.
+   A missed check can prompt another only within the confirmed window
+   while the picture date advances on the same direct play and feed.
+   Warming grants no tune. Only the tune may displace a browser watch or line hold.
+   `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds
+   of marked video ahead of the join point. A timed break can start on an earlier keyframe near a
+   playing peer if the same continuous ad includes the direct countdown match. A stale tune returns 409 and the app resumes direct playback.
+   On a shared tune, `clock=1` reads `Hub.bridge_time` for that device only. `Share.bridge_time` runs at
+   normal speed from five seconds behind the newest transport timestamp, yielding to slower active
+   players within the live window. Players buffer once and slow down when ahead. It resets after a large drift
+   or feed change. A stale feed or viewer with a separate quality encoder has no shared clock.
    A bridge or coax itself (`engine/admarks.py`) may mark ads in the video (an SEI message, *Ad marks* in `docs/client-api/openapi.yaml`): a passthrough must
    keep the SEI messages of the video, or the players cannot mute.
    A failover onto or off a bridge, including between bridges, holds the destination slot once reported.

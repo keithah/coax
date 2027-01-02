@@ -83,6 +83,14 @@ def public(url):
     return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
 
 
+def with_key_uri(found, uri):
+    """Add the player's key URI only to this request to the same-origin FairPlay license service."""
+    if (uri and len(uri) <= 4096 and re.fullmatch(r"skd://[!-~]+", uri)
+            and "/fairplay/" in urlsplit(found["license"]).path):
+        return {**found, "headers": {**found["headers"], "X-FC-Key-URI": uri}}
+    return found
+
+
 def addresses(provider, entry, system):
     """{"manifest", "license", and for FairPlay "certificate" (an address or "") and "inline" (base64 or "")}: what the
     relay asks for one channel and key system, or None when the stored fields do not name them. "headers" are those
@@ -508,10 +516,10 @@ class Relay:
         self._clocks = {}         # a source's clock address -> (when asked, source time minus monotonic time or None, seconds it is kept)
         self._plays = {}          # viewer() -> the play
         self._left = {}           # viewer() -> when it last went on to something else (monotonic)
-        self._sources = {}        # (user, device id or address, channel, system) -> (until, the stream it started with)
+        self._sources = {}        # (user, device id or address, channel, system) -> (until, stream, WARP token)
         self._failures = {}       # a line about a failure -> until when it is not logged again
 
-    def source(self, play, sources, starts):
+    def source(self, play, sources, starts, *, viewer, expected=None):
         """Which of the streams in `sources` a play gets: the first when it starts, then always the same. None when that
         one is gone: the app starts again."""
         now = time.monotonic()
@@ -519,9 +527,19 @@ class Relay:
             self._sources = {k: v for k, v in self._sources.items() if v[0] > now}
             kept = None if starts else self._sources.get(play)
             source = kept[1] if kept else next(iter(sources), None)
+            current = self._plays.get(viewer)
+            if starts:
+                if current is None or current is not expected or current["source"] != source:
+                    return None
+            elif (current and current["seen"] + HELD_FOR > now
+                  and (current["user"], current["uid"], current["system"]) == (play[0], *play[2:])):
+                # A license can arrive between the claim and the manifest pin.
+                source = current["source"] or source
             if source not in sources:
                 return None
-            self._sources[play] = (now + SOURCE_FOR, source)
+            # A license can restore an expired WARP hold before the next MPD.
+            token = current.get("warp_token") if starts else kept[2] if kept else None
+            self._sources[play] = (now + SOURCE_FOR, source, token)
             return source
 
     def is_news(self, line):
@@ -622,6 +640,43 @@ class Relay:
         """Whose play it is: the device, whichever profile it is on, or without one the user at this address."""
         return (device["id"],) if device else (user, ip)
 
+    def current(self, viewer):
+        """Identity for a pending request. A restart replaces the row even on the same channel."""
+        with self._lock:
+            self._drop_ended(time.monotonic())
+            return self._plays.get(viewer)
+
+    def refresh(self, viewer, play, uid, system, warp_token=None, source=None):
+        with self._lock:
+            if play is None or self._plays.get(viewer) is not play or play["uid"] != uid or play["system"] != system:
+                return False
+            if play.get("warp_token") != warp_token or (source is not None and play["source"] != source):
+                return False
+            play["seen"] = time.monotonic()
+            return True
+
+    def _eligible_locked(self, viewer, play, arrival_uid, handoff, until, now):
+        # Only explicit handoffs match the ad break. A heartbeat can revive even a backup.
+        # A delayed license answer can update the source on the same play during a join.
+        if handoff is not None and (play is None or (play["uid"], play["source"]) != handoff):
+            return False
+        return (self._plays.get(viewer) is play and (until is None or now < until)
+                and (play is None or play["uid"] != arrival_uid or play["seen"] + PLAY_FOR <= now))
+
+    def eligible(self, viewer, play, *, arrival_uid=None, handoff=None, until=None):
+        with self._lock:
+            return self._eligible_locked(viewer, play, arrival_uid, handoff, until, time.monotonic())
+
+    def switched(self, viewer, play, *, arrival_uid=None, handoff=None, until=None):
+        """A successful bridge tune supersedes pending answers, even if there was no direct play."""
+        with self._lock:
+            now = time.monotonic()
+            if not self._eligible_locked(viewer, play, arrival_uid, handoff, until, now):
+                return False
+            self._left[viewer] = now
+            self._plays.pop(viewer, None)
+            return True
+
     def ended(self, user, device, ip, play=None):
         """The device plays something else now, or this play (from note) did not start: a later one stays."""
         key = self.viewer(user, device, ip)
@@ -631,30 +686,71 @@ class Relay:
             if play is None or self._plays.get(key) is play:
                 self._plays.pop(key, None)
 
+    def audience(self, uid, source):
+        """Recent viewers of this exact feed, across key systems. Long license holds still count for capacity."""
+        now = time.monotonic()
+        with self._lock:
+            return {k for k, p in self._plays.items() if p["uid"] == uid and p["source"] == source
+                    and p["seen"] + PLAY_FOR > now}
+
     def held(self):
         """[(key, channel, provider id, stream id)] of the plays that count toward their source's limit (Hub.outside)."""
         with self._lock:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, home_user=False):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *,
+             restore=False, warp_token=None, expected=..., start_at=0, mpd=False, home_user=False):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
         key, now = self.viewer(user, device, ip), time.monotonic()
         with self._lock:
             self._drop_ended(now)
-            if self._left.get(key, 0) > asked > 0:
+            if self._left.get(key, 0) > (start_at or asked) > 0:
                 return None
             play = self._plays.get(key)
+            # Same-channel restarts keep Status timing. Order claims by request arrival instead.
+            if play and play.get("start_at", play["started"]) > start_at > 0:
+                return None
+            if restore:
+                pin = self._sources.get((user, device["id"] if device else ip, uid, system))
+                if pin and pin[0] > now:
+                    if pin[1] != source or (mpd and pin[2] != warp_token):
+                        return None
+                    warp_token = pin[2]
+                # A concurrent license or MPD can have restored this hold. An
+                # explicit tune always has start_at, even on the same channel.
+                if (mpd and play and "start_at" not in play and key not in self._left
+                        and (play["user"], play["uid"], play["system"], play["source"], play.get("warp_token"))
+                        == (user, uid, system, source, warp_token)):
+                    return play
+            if expected is not ...:
+                # A pending playlist or key may renew only the play and source it asked for.
+                if play is not expected or (play and (play["uid"], play["system"], play["source"]) != (uid, system, source)):
+                    return None
+            if restore and (play is not None or key in self._left):
+                return None   # only a missing row after expiry or a server restart
             if play and play["uid"] != uid and play["started"] > asked > 0:
                 return None     # the device plays another channel since
-            if play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
+            if (asked and play and play["uid"] == uid and play["system"] == system and play["source"] == source
+                    and play["seen"] + PLAY_FOR <= now):
+                # A key can be the first request after a pause. Restart Status timing, but keep
+                # the manifest's play identity and WARP token until the source hold ends.
+                play["started"] = now
+                play.pop("app", None)
+                play.pop("app_before", None)
+            elif play is None or play["uid"] != uid or play["seen"] + PLAY_FOR <= now:
                 play = self._plays[key] = {"uid": uid, "started": now}
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
                 play = self._plays[key] = dict(play, app_before=play.get("app"))
                 play.pop("app", None)
-            play.update(user=user, home_user=home_user, coax_device=device["id"] if device else None, device=device["name"] if device else "", client_ip=ip, channel=channel,
+            if not asked:
+                play["start_at"] = start_at or now
+            if not asked or restore:
+                play["warp_token"] = warp_token
+            play.update(user=user, home_user=home_user, coax_device=device["id"] if device else None,
+                        device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
 
@@ -679,5 +775,5 @@ class Relay:
         with self._lock:
             self._drop_ended(now)
             return [{"key": "%s~%s" % (p["user"], k[-1]), "seconds": round(now - p["started"], 1),
-                     **{f: v for f, v in p.items() if f not in ("started", "seen", "source", "app_before")}}
+                     **{f: v for f, v in p.items() if f not in ("started", "start_at", "seen", "source", "app_before", "warp_token")}}
                     for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now and "app" not in p]

@@ -770,6 +770,150 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /client/v1/channels/{uid}/bridge:
+    get:
+      summary: Check whether to share a live channel through its configured bridge.
+      description: |
+        For a shareable DRM stream, ask before tuning. Use direct DRM on direct or a failed check.
+        On start or ready, add bridge=1 to the channel's MPEG-TS address (limit_url) with the normal media token and limits.
+        This consumes the decision once on the same device within five seconds. A stale decision returns 409.
+        On failure resume direct playback.
+        On warming, another device is starting the tune. Check again after a second for up to ten seconds.
+        During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
+        With watch_break=1, warming during direct playback asks for another check after one
+        second using a fresh picture date. A failed check can still prompt a retry within a
+        previously confirmed break on the same play and feed while the picture date advances.
+        Each sequence permits 60 fast retries total. Return to normal polling sooner if
+        ten consecutive retries fail to advance the latest picture date.
+        The limits reset when the play or feed changes or ten seconds pass without a retry check.
+        Warming also ends when fewer than seven
+        seconds remain, the break or matching bridge disappears, or the bridge transcodes the video.
+        Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
+        break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for
+        this viewer's next join within five seconds. Missing or incompatible clocks can defer the switch.
+        If only the bridge countdown is missing, the server requires four seconds of continuously
+        marked ad video after a keyframe near the normal live position. A caption guess cannot qualify.
+        A conflicting countdown, missing source clock or unmarked bridge defers the switch on a marked feed.
+        A check before playback counts as an arrival for five seconds. Only a tune takes a slot.
+        While reading the bridge, clock=1 samples a common target for this channel without
+        requesting a tune. Ignore the bridge field on clock reads. Estimate the sample time
+        at the request midpoint. Missing or null pts means keep playing without correction.
+      parameters:
+        - {$ref: "#/components/parameters/Uid"}
+        - name: watch_break
+          in: query
+          description: Request faster polling while waiting for a safe picture during a confirmed break.
+          schema: {type: integer, enum: [1]}
+        - name: catch_up
+          in: query
+          description: During a handoff only, a buffered player can opt into a brief speed increase for a confirmed picture offset.
+          schema: {type: integer, enum: [1]}
+        - name: reset
+          in: query
+          description: |
+            Send with the first real frame report after a seek, external timeline revision
+            or item replacement. Retry until HTTP success. This clears the viewer's previous
+            samples and correction before matching, without restarting the handoff window.
+            Ignored on wait and without X-Coax-Frames.
+          schema: {type: integer, enum: [1]}
+        - name: min_step_ms
+          in: query
+          description: |
+            Minimum useful rate correction in milliseconds, capped at 145. Send only with
+            actual frame samples. Ignored on wait and without X-Coax-Frames.
+            The server starts correcting confirmed picture drift above 33 ms.
+            It can adjust a newcomer alone when the other viewers are in sync.
+            For group corrections, it adds enough shared delay for each moving
+            player to exceed 30 ms and meet its minimum. A lead above 18 ms but
+            below the player's minimum also requires shared delay during group
+            correction to allow for rate switch error.
+            Use 40 for Mac and 145 for iOS and tvOS. Omitting the parameter uses 165 ms.
+          schema: {type: integer, minimum: 0}
+        - name: X-Coax-Frames
+          in: header
+          description: |
+            Optional for clock=1 on a clear shared bridge. While playing at normal speed,
+            send transport seconds followed by 5 to 96 comma-separated checksum.age pairs.
+            Repeated checksums count toward the wire limit but are discarded before comparison.
+            The checksum is hexadecimal 32-bit FNV-1a over 16 by 10 luma samples in row
+            order at floor(width * x / 17), floor(height * y / 11), counting from one.
+            Keep even checksums. Age is milliseconds before the current item time (0–4000).
+            Retry a lost initial clock read without this header until a target arrives.
+            Send wait during rate adjustment. Omit position when using this header.
+            A report with at least five unique pictures within 25 ms of the projected
+            target releases that target early after delivery and start. A remaining
+            slowdown at or below the player's entry threshold (135 ms on iOS and tvOS,
+            32 ms on Mac) also releases it. A wait keeps its original deadline.
+            The live share compares recent samples in memory. It can return a different
+            pts for each device when their player timelines disagree after an ad splice.
+          schema: {type: string, maxLength: 1500}
+        - name: position
+          in: query
+          description: |
+            Optional current transport seconds. Send only if a previous sample projected to
+            the local presentation instant places the player over 25 ms behind at normal speed.
+            Never send periodically when aligned, paused, slowed or time-shifted. A report
+            can delay the target within the live window. The delay persists for the tune
+            so remaining viewers do not have to skip or accelerate after someone leaves.
+          schema: {type: number}
+        - name: clock
+          in: query
+          description: Sample the active bridge clock instead of asking for advice.
+          schema: {type: integer, enum: [1]}
+        - name: playing
+          in: query
+          description: Set to 1 while already playing DRM. Omit before tuning.
+          schema: {type: integer, enum: [1]}
+        - name: date
+          in: query
+          description: Unix seconds of the picture on screen. Omit if unknown.
+          schema: {type: number}
+      responses:
+        "200":
+          description: Advice for this viewer.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bridge]
+                properties:
+                  bridge: {type: string, enum: [direct, start, warming, ready]}
+                  advance:
+                    type: boolean
+                    description: Only the joining player may briefly accelerate toward pts, while buffered and joining are both true.
+                  joining:
+                    type: boolean
+                    description: |
+                      Poll every 250 ms once pictures are available during the ten seconds
+                      after a handoff or while preparing and starting a group correction.
+                      During the first 2.5 seconds of a new join, a player may instead
+                      poll every 75 ms to confirm the first matching pictures.
+                      Otherwise poll every two seconds. This flag alone never authorizes
+                      a speed increase or a new playback hold.
+                  rejoin:
+                    type: boolean
+                    description: |
+                      Present and true only on clock=1 when a live passthrough viewer reports
+                      valid pictures behind the shared history by transport position, at most
+                      300 seconds from the fresh edge. pts is null. Confirm on successive
+                      reports and check playback is live before tuning the bridge again.
+                  step_aware:
+                    type: boolean
+                    description: True only on real picture reports with min_step_ms, confirming support for minimum rate corrections.
+                  start_in:
+                    type: number
+                    exclusiveMinimum: 0
+                    description: |
+                      Seconds from the request midpoint to this viewer's scheduled slowdown start.
+                      Present only while a shared delay is pending and every player declared min_step_ms. Continue at normal
+                      speed until then. Project pts from the midpoint as usual.
+                  pts:
+                    type: [number, "null"]
+                    description: Target MPEG-TS presentation timestamp in seconds modulo 2^33 / 90000.
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /client/v1/channels/{uid}/media-token:
     get:
       summary: "A `t=` for one channel, for a player that cannot send the device's token."
@@ -1231,6 +1375,7 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/FairPlayKeyURI"}
       requestBody:
         required: true
         description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
@@ -1491,6 +1636,7 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Recording"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/FairPlayKeyURI"}
       requestBody:
         required: true
         description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
@@ -1514,6 +1660,13 @@ components:
     MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token a recording's `manifest_url` and playlist addresses carry."}
     Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
+    FairPlayKeyURI:
+      name: X-FC-Key-URI
+      in: header
+      description: |
+        Optional FairPlay key URI from the playlist. Only the FastChannels FairPlay license
+        endpoint receives it. Other systems and invalid values are ignored.
+      schema: {type: string, maxLength: 4096, pattern: '^(skd://[!-~]+)$'}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
     Lineup: {name: id, in: path, required: true, schema: {type: string}}
     Note: {name: id, in: path, required: true, schema: {type: string}, description: "The notification's `id`."}
@@ -1697,7 +1850,7 @@ components:
           type: object
           description: |
             Every address is this server's and needs the device's token. Post the player's raw key request to
-            `license_url`. Apart from `rewind` and `rewind_seconds`, the other fields are only for a player that wraps its own requests; ignore
+            `license_url`. Apart from `rewind`, `rewind_seconds` and `shareable`, the other fields are only for a player that wraps its own requests; ignore
             them otherwise.
           required: [type, key_system, manifest_url, license_url]
           properties:
@@ -1706,6 +1859,7 @@ components:
             manifest_url: {type: string}
             certificate_url: {type: string, description: "FairPlay only."}
             license_url: {type: string}
+            shareable: {type: boolean, description: "Check the channel's bridge endpoint before playing and during direct playback."}
             rewind_seconds:
               type: integer
               minimum: 1
