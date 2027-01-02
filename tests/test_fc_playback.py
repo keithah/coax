@@ -169,14 +169,14 @@ class ExternalPlaybackTests(RelayCase):
         path = FP + ".m3u8"
         refresh = path + "?s=opaque&sig=" + "a" * 32
         init = "/play/dash-text/init/1000.mp4"
-        segment = "/play/dash-text/" + "a" * 32 + "/1000/abc/cc-$Number$.vtt?t=$Time$"
+        segment = "/play/dash-text/" + "a" * 32 + "/1000/abc/$RepresentationID$-$Number$.vtt?t=$Time$"
         data = ('<MPD><Location>' + self.fake.url + refresh.replace("&", "&amp;") + '</Location>'
                 '<Period><AdaptationSet><SegmentTemplate initialization="' + self.fake.url + init
                 + '" media="' + self.fake.url + segment + '"/><Representation id="cc"/>'
                 '</AdaptationSet></Period></MPD>').encode()
         self.fake.set(path, (200, {}, data))
         self.fake.set(init, (200, {}, b"init"))
-        self.fake.set(segment.partition("?")[0].replace("$Number$", "3"), (200, {}, b"captions"))
+        self.fake.set(segment.partition("?")[0].replace("$RepresentationID$", "cc").replace("$Number$", "3"), (200, {}, b"captions"))
         self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
         status, body, _ = self.drm("/3/widevine/manifest.mpd")
         self.assertEqual(status, 200)

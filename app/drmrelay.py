@@ -192,6 +192,21 @@ def _external_dash(provider, found, body, caption, history):
     if not body or not caption or found.get("kind") != "dash":
         raise RelayError("manifest: FastChannels answered HTTP 200")
     captions, relayed = {}, set()
+    # Each converted WebVTT set has one representation. Resolve its id here
+    # so the caption endpoint only accepts numbers supplied by the player.
+    representations = {}
+    if b"$RepresentationID$" in body:
+        try:
+            for group in ET.fromstring(body).iterfind(".//{*}AdaptationSet"):
+                reps = group.findall("{*}Representation")
+                if len(reps) != 1 or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", reps[0].get("id", "")):
+                    continue
+                for segment in group.iterfind(".//{*}SegmentTemplate"):
+                    media = segment.get("media", "")
+                    if "/play/dash-text/" in media and "$RepresentationID$" in media:
+                        representations.setdefault(media, []).append(reps[0].get("id"))
+        except (ET.ParseError, ValueError, LookupError):
+            raise RelayError("manifest: malformed caption set") from None
     refresh = None
 
     def location(match):
@@ -212,6 +227,8 @@ def _external_dash(provider, found, body, caption, history):
         url = match[2].decode()
         if not at_fastchannels(provider, url):
             return match[0]
+        if representations.get(url):
+            url = url.replace("$RepresentationID$", representations[url].pop(0))
         parts = urlsplit(url)
         if (parts.username is not None or parts.fragment or not parts.netloc
                 or not _CAPTION.fullmatch(parts.path + ("?" + parts.query if parts.query else ""))
