@@ -1307,7 +1307,8 @@ class AdsTests(RelayCase):
 
     def test_prepared_handoff_rechecks_relayed_mpd_cues_on_refresh(self):
         marked = b'<MPD><EventStream schemeIdUri="urn:scte:35"/></MPD>'
-        for manifest, allowed in ((b"<MPD/>", True), (marked, False), (CDN, False)):
+        for manifest, allowed in ((b"<MPD/>", True), (marked, False), (CDN, False),
+                                  ("<MPD/>".encode("utf-16"), True), (marked.decode().encode("utf-16"), False)):
             with self.subTest(manifest=manifest):
                 ads = adbreaks.Ads()
                 play = {"source": ("fc", "3")}

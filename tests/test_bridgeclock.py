@@ -297,6 +297,16 @@ class PictureTests(unittest.TestCase):
             self.assertFalse(clock.targets)
             self.assertIsNone(clock.pending)
 
+    def test_two_idle_polls_cannot_trigger_a_group_slowdown_at_the_frame_boundary(self):
+        for persistent in (False, True):
+            self.clock = bridgeclock.Pictures()
+            for tick in (10, 12, 12.25):
+                lead = .034 if persistent or tick < 12.25 else .0325
+                self.report("tv", 90 + tick, 0, tick, edge=92 + tick, minimum=.145)
+                self.report("xr", 90 + tick, -lead, tick, edge=92 + tick, minimum=.145)
+                self.report("mac", 90 + tick, -.030, tick, edge=92 + tick, minimum=.040)
+                self.assertEqual(bool(self.clock.targets), persistent and tick == 12.25)
+
     def test_small_transit_spike_does_not_restart_all_three_players(self):
         for persistent in (False, True):
             self.clock = bridgeclock.Pictures()

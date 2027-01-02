@@ -123,10 +123,29 @@ def _playlist_cues(lines, skip_return=False, programs=None):
     return bool(returns - non_ads)
 
 
+class _ManifestTree(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("unexpected document type")
+
+
 def _dash_cues(body):
+    """Read the same XML encodings and namespaces as the relay. None means invalid."""
+    try:
+        root = ElementTree.fromstring(body, parser=ElementTree.XMLParser(target=_ManifestTree()))
+    except (ElementTree.ParseError, LookupError, ValueError):
+        return None
+    if root.tag.rsplit("}", 1)[-1] != "MPD":
+        return None
     # A namespace alone can be on every channel, including channels without ads.
-    return bool(re.search(rb"""(?:<(?:[^\s<>/:]+:)?(?:Inband)?EventStream\b[^>]*\bschemeIdUri\s*=\s*["'][^"']*scte|<(?:[^\s<>/:]+:)?(?:Signal|SpliceInfoSection)\b)""",
-                          body, re.I))
+    for element in root.iter():
+        tag = element.tag.rsplit("}", 1)[-1].lower()
+        if tag in ("signal", "spliceinfosection"):
+            return True
+        if tag in ("eventstream", "inbandeventstream") and any(
+                key.rsplit("}", 1)[-1].lower() == "schemeiduri" and "scte" in value.lower()
+                for key, value in element.items()):
+            return True
+    return False
 
 
 def of_hls(marks, text, before=()):
@@ -519,6 +538,8 @@ class Ads:
     def sent(self, viewer, uid, provider, url, proxies=None, play=None, *, refresh=False, current=None):
         """The viewer's player was sent to this manifest (bytes: DASH, which coax passes on). A device plays one channel at
         a time."""
+        # Parse outside the lock. An unreadable refresh cannot authorize a switch.
+        marked = isinstance(url, bytes) and _dash_cues(url) is not False
         now = time.monotonic()
         with self._lock:
             # A restart can publish between Relay.note and sent. Check under
@@ -557,7 +578,7 @@ class Ads:
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
-                    if _dash_cues(url):
+                    if marked:
                         evidence["marked"] = True
                     # Only relayed MPDs have no address. A redirect can also be DASH.
                     if refresh and same_feed and previous["play"] is play and "url" not in previous:
@@ -599,24 +620,15 @@ class Ads:
                 if not version:
                     break
                 source["media"] = urljoin(at, version)
-            if text.lstrip().startswith("<"):
-                try:
-                    if "<!DOCTYPE" in text:
-                        raise ValueError("unexpected document type")
-                    root = ElementTree.fromstring(text)
-                except (ElementTree.ParseError, LookupError) as exc:
-                    raise ValueError("invalid manifest") from exc
-                if root.tag.rsplit("}", 1)[-1] != "MPD":
+            if not text.lstrip().startswith("#EXTM3U"):
+                marked = _dash_cues(body)
+                if marked is None:
                     raise ValueError("no playlist")
                 # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                if _dash_cues(body) or any(
-                        element.tag.rsplit("}", 1)[-1] in ("EventStream", "InbandEventStream")
-                        and "scte" in element.get("schemeIdUri", "").lower() for element in root.iter()):
+                if marked:
                     source["evidence"]["marked"] = True
                 source.update(dash=True, read=time.monotonic(), spans=[], failed=False)
                 return []
-            if not text.lstrip().startswith("#EXTM3U"):
-                raise ValueError("no playlist")
             source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
             # A cue may scroll out of the playlist before another viewer arrives.
             if (source["spans"] or any(source["marks"].of.values())

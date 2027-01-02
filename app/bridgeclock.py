@@ -54,6 +54,7 @@ class Pictures:
         self.fast_until = 0
         self.advancing = set()
         self.pending = None
+        self._confirmed_at = None
 
     @property
     def join_until(self):
@@ -179,12 +180,14 @@ class Pictures:
         # fresh reports from every member before changing anyone's speed.
         if self.pending is None or now - self.pending[0] > 6 or self.pending[1].keys() != lead.keys():
             self.pending = now, lead
+            self._confirmed_at = None
             return
         then, previous = self.pending
         if any(s[0] <= then for s in self.samples.values()):
             return
         if any(abs(previous[v] - d) > 0.015 for v, d in lead.items()):
             self.pending = now, lead
+            self._confirmed_at = None
             return
         if spread < 0.18 and self._adjust_joiners(delays, now, edge, wrap, history):
             self.pending = None
@@ -193,10 +196,15 @@ class Pictures:
         # A few milliseconds of transit jitter can put an already aligned
         # pair just over one frame. Before moving the entire group by a
         # much larger step, require the small error to persist for a second.
-        if margin and len(lead) >= 3 and spread < .045 and now - then < 1:
+        if margin and len(lead) >= 3 and spread < .045:
             established = [d for v, d in delays.items() if self.joiners.get(v, 0) <= now]
             if established and max(established) - min(established) > FRAME_TOLERANCE:
-                return
+                # Two idle polls can be seconds apart. Require another complete
+                # round before a marginal estimate slows every established player.
+                if self._confirmed_at is None:
+                    self._confirmed_at = now
+                if now - then < 1 or any(s[0] <= self._confirmed_at for s in self.samples.values()):
+                    return
         # When the last viewer must slow too, wait for peers still on
         # two-second polls to return on the 250 ms cadence. Older players
         # may never change cadence, so accept fresh staggered confirmations
