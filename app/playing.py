@@ -329,7 +329,7 @@ class Plays:
                         log.warning("Cannot save pending device removals: %s", error)
 
     def history(self, device, now, days):
-        if not os.path.exists(self.history_path):
+        if not self.history_path or not os.path.exists(self.history_path):
             return []
         try:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db:
@@ -439,6 +439,8 @@ def viewer_details(session, client):
             pass
 
     tc = session.get("transcode") or {}
+    # output_step means this viewer has a separate encoder. An empty value means
+    # its size is unknown. Lifting a limit leaves that encoder running on OPEN.
     step = client.get("output_step", client.get("quality"))
     if step is not None or tc.get("on"):
         result["delivery"] = "transcode"

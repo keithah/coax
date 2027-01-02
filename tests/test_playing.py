@@ -43,10 +43,18 @@ class ReportTests(RelayCase):
         self.assertEqual(history("Manager", other)[0], 404)
 
     def test_unreadable_history_returns_a_service_error(self):
-        ident = self.login(device_name="TV")[1]["device_id"]
-        with open(self.app.playing.history_path, "wb") as db:
+        ident = self.app.devices.lookup(self.token)["id"]
+        path = self.app.playing.history_path
+        with open(path, "wb") as db:
             db.write(b"damaged history database")
+        with self.assertLogs("coax.playing", "WARNING"):
+            self.assertEqual(self.send(report("e", elapsed=60))[0], 204)
         self.assertEqual(self.request("GET", "/api/dvr/history?coax=" + ident)[0], 503)
+        os.replace(path, path + ".damaged")
+        self.app.playing = playing.Plays(path, self.app.devices.registered)
+        self.assertEqual(self.send(report("e", play="new-session", elapsed=30))[0], 204)
+        status, page, _ = self.request("GET", "/api/dvr/history?coax=" + ident)
+        self.assertEqual((status, page["total"]), (200, 1))
 
     def test_apple_platform_survives_generic_player_requests(self):
         for platform in ("iOS", "iPadOS", "tvOS", "macOS"):
@@ -203,6 +211,9 @@ class ReportTests(RelayCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_in_memory_tracker_has_no_persisted_history(self):
+        self.assertEqual(playing.Plays().history({"id": "one", "name": "TV"}, time.time(), 1), [])
+
     def test_daily_retention_and_revoked_devices(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
@@ -560,6 +571,8 @@ class JoinTests(unittest.TestCase):
         self.assertEqual(playing.viewer_details(session, limited)["resolution"], "720p")
         self.assertEqual(playing.viewer_details(session, dict(limited, app={"height": 480}))["resolution"], "480p")
         self.assertNotIn("resolution", playing.viewer_details(session, dict(limited, output_step="")))
+        self.assertEqual(playing.viewer_details({"transcode": {"on": False}}, dict(limited, output_step="")),
+                         {"delivery": "transcode"})
         self.assertEqual(playing.viewer_details(session, {"ip": "192.168.1.1"}), {})
 
     def test_a_clear_play_is_the_viewer_at_its_address(self):
