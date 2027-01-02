@@ -160,6 +160,15 @@ class FeedTests(unittest.TestCase):
             result, = backups.suggest(self.c, {"p": self.cat})
             self.assertTrue(result["sure"])
 
+    def test_mixed_and_unknown_only_feeds_remain_compatible(self):
+        mixed = dict(language="English, Klingon", country="US, PR")
+        unknown = dict(language="Klingon", country="PR")
+        for left, right in ((mixed, unknown), (unknown, mixed)):
+            with self.subTest(primary=left):
+                self.a["feed"], self.b["feed"] = left, right
+                result, = backups.suggest(self.c, {"p": self.cat})
+                self.assertTrue(result["sure"], result["reason"])
+
     def test_overlap_aliases_quality_and_legacy(self):
         for a, b in [({}, {}), (dict(language="English", country="United States", shift="+0.0", region="West"),
                               dict(language="eng, spa", country="US", shift="0", region="PACIFIC"))]:
