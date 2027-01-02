@@ -198,6 +198,22 @@ class ReportTests(RelayCase):
         self.assertEqual(self.send(dict(report("q"), id=uid))[0], 204)
         self.assertEqual((self.rows(), self.app.drm.held()), ([], []))
 
+    def test_authenticated_streams_keep_individual_controls_with_a_dvr(self):
+        self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://192.0.2.12:8089"))
+        uuid = self.store.get()["channels"][0]["uuid"]
+        cookie = auth.COOKIE + "=" + self.app.sessions.create(self.app.users.id_of("Sam"))
+        ids = set()
+        for headers in ({"Authorization": "Bearer " + self.token}, {"Cookie": cookie}):
+            viewer = mock.MagicMock(viewer_id=None, viewer_user=None)
+            viewer.iter_bytes.return_value = iter([b"G" * 188])
+            self.app.hub.view = mock.Mock(return_value=(viewer, False))
+            with remote():
+                self.assertEqual(self.request("GET", "/stream/%s.ts" % uuid, headers=headers)[0], 200)
+            self.assertEqual(viewer.viewer_user, "Sam", list(headers))
+            self.assertRegex(viewer.viewer_id, "^[a-f0-9]{32}$")
+            ids.add(viewer.viewer_id)
+        self.assertEqual(len(ids), 2)
+
     def test_a_stream_is_its_devices(self):
         viewer = mock.MagicMock()
         viewer.iter_bytes.return_value = iter([b"G" * 188])

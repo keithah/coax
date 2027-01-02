@@ -27,6 +27,10 @@ class PasswordTests(unittest.TestCase):
 
 
 class StoreTests(unittest.TestCase):
+    def test_device_type_before_a_platform_is_known(self):
+        for kind, expected in (("tv", "TV"), ("home", "Home device"), ("app", "App")):
+            self.assertEqual(auth.platform_label({"kind": kind}), expected)
+
     def test_device_platform(self):
         for agent, kind, label in (("okhttp/4.12", "tv", "Android TV"), ("okhttp/5", "app", "Android"),
                                    ("Coax/1 CFNetwork/12 Darwin/24", "tv", "tvOS"),
