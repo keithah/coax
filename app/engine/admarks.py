@@ -119,7 +119,9 @@ def binary_cue(name, value):
 
 def program_out(program, kind):
     """Either kind of return closes a single OUT. Two OUT formats have separate returns."""
-    return "both" if program and program not in (kind, "awaiting_plain_in") else kind
+    if program == "awaiting_plain_in":
+        program = "plain"
+    return "both" if program and program != kind else kind
 
 
 def after_binary_in(program):

@@ -1247,6 +1247,15 @@ class AdsTests(RelayCase):
         self.assertFalse(adbreaks._playlist_cues([out, end]))
         self.assertTrue(adbreaks._playlist_cues([out, back, end]))
 
+    def test_plain_program_spans_two_binary_programs(self):
+        tags = ["#EXT-X-CUE-OUT:7200"]
+        for ident in (7, 8):
+            tags.append(SPLICE % base64.b64encode(splice_insert(None, 3600, ident=ident)).decode())
+            tags.append(SPLICE % base64.b64encode(splice_insert(None, None, False, ident=ident)).decode())
+        tags.append("#EXT-X-CUE-IN")
+        self.assertFalse(adbreaks._playlist_cues(tags))
+        self.assertTrue(adbreaks._playlist_cues(tags + ["#EXT-X-CUE-IN"]))
+
     def test_second_binary_return_cannot_claim_the_plain_program_out(self):
         out = SPLICE % base64.b64encode(splice_insert(None, 3600)).decode()
         back = SPLICE % base64.b64encode(splice_insert(None, None, False)).decode()
