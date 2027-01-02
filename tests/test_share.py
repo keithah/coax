@@ -336,11 +336,29 @@ class ConcurrentJoinTests(unittest.TestCase):
                 with self.subTest(start=start, timed=timed):
                     stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
                     stream._keep(tables() + b"".join(
-                        picture(start + i, more=mark("one", 20 - i if timed else None)) for i in range(5)))
+                        picture(start + i, more=mark("one", 20 - i if timed else None)) for i in range(3 if timed else 5)))
                     with mock.patch.object(stream._pictures, "playing") as peer:
-                        for lead, valid in ((9.48, False), (1.91, False), (1.90, True), (1, True), (.99, False)):
+                        for lead, valid in ((9.48, False), (1.91, False), (1.90, True), (1, True), (.85, True), (.84, False)):
                             peer.return_value = (start - lead) % share.quality.WR
                             self.assertEqual(stream.handoff(("direct",), 20), valid, lead)
+
+    def test_direct_retries_between_one_second_keyframes(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        for start in (20, int(share.quality.WR) - 1):
+            for timed in (False, True):
+                with self.subTest(start=start, timed=timed):
+                    stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+                    frames = [picture(start + i, more=mark("one", 20 - i if timed else None)) for i in range(10)]
+                    stream._keep(tables() + b"".join(frames))
+                    with mock.patch.object(stream._pictures, "playing") as peer:
+                        # Adjacent leads start at .98 and 1.98 seconds and drift only 5 ms per retry.
+                        for retry in range(5):
+                            elapsed = retry * 1.005
+                            peer.return_value = (start - .98 + elapsed) % share.quality.WR
+                            self.assertTrue(stream.handoff(("direct",), 20 - elapsed))
+                            self.assertEqual(stream._handoffs[("direct",)][1], len(tables()) + sum(map(len, frames[:retry])))
 
     def test_direct_countdown_has_one_tolerance_across_wrap(self):
         from tests.test_adbreaks import picture, tables

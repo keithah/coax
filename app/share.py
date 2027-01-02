@@ -19,6 +19,7 @@ log = logging.getLogger("coax.hub")
 
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
+MIN_DIRECT_LEAD = .85     # seconds for the direct player to reopen on the bridge
 STARTUP = 1.90            # maximum lead for decoder startup when joining a steady peer
 MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
 AD_TOLERANCE = 2.0        # seconds of jitter allowed when comparing break ends
@@ -310,6 +311,7 @@ class Share:
         first = -base % 188
         marks = adbreaks.admarks
         lead = 0
+        preferred_depth = None
         candidates = []
         marked = timed = False
         untimed = []
@@ -394,14 +396,16 @@ class Share:
                     playing = self._pictures.playing(self.live, now, edge, quality.WR, HISTORY)
                 depth = START
                 if playing is not None:
-                    # Allow a second to open the player. Stay direct until a marked
-                    # picture is close enough for the peer to catch up during startup.
+                    # Prefer one second for untimed marks. Keep the window wider than
+                    # a second so every retry cannot fall between adjacent keyframes.
                     peer_depth = (edge - playing) % quality.WR
                     depth = peer_depth - 1
                     half_tick = .5 / marks.TICKS
+                    preferred_depth = depth + half_tick
                     min_depth = max(0, peer_depth - STARTUP - half_tick)
+                    max_depth = peer_depth - MIN_DIRECT_LEAD + half_tick
                     candidates = [c for c in candidates
-                                  if min_depth <= marks.elapsed(latest_pts, c[2]) <= depth + half_tick]
+                                  if min_depth <= marks.elapsed(latest_pts, c[2]) <= max_depth]
                 if not timed:
                     candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
                                   for _, offset, pts in candidates]
@@ -411,7 +415,12 @@ class Share:
         buffered = False
         if candidates:
             covered = [c for c in candidates if marks.elapsed(latest_pts, c[2]) >= 2]
-            match = min(covered if covered and self.session.reserve_empty else candidates)
+            choices = covered if covered and self.session.reserve_empty else candidates
+            if preferred_depth is not None:
+                # Use the shorter lead only when no usable picture gives a full second.
+                choices = [c for c in choices if (not timed or c[0] <= AD_TOLERANCE)
+                           and marks.elapsed(latest_pts, c[2]) <= preferred_depth] or choices
+            match = min(choices)
             error, at, matched_pts = match
             buffered = match in covered
             if timed and error > AD_TOLERANCE:
