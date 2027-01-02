@@ -1284,6 +1284,41 @@ class WarpTests(RelayCase):
         self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST), (200, b"KEYS", None))
         self.assertEqual([p["system"] for p in self.app.drm.plays()], ["widevine"])
 
+    def test_invalid_warp_mpd_keeps_an_existing_hold_but_cannot_restore_one(self):
+        location = self.dash(b"<MPD>")
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        play = relay.current(viewer)
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertIs(relay.current(viewer), play)
+        play["seen"] -= drmrelay.HELD_FOR
+        self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertEqual(relay.held(), [])
+        self.source[DASH] = DASH_MPD
+        with mock.patch.object(self.app.ads, "sent") as sent:
+            self.manifest(location)
+        self.assertEqual(sent.call_args.args[3], DASH_MPD)
+        self.assertEqual(len(relay.held()), 1)
+
+    def test_failed_warp_mpd_does_not_remove_a_concurrent_license_hold(self):
+        location = self.dash(b"<MPD>")
+        relay = self.app.drm
+        (viewer, *_), = relay.held()
+        relay.current(viewer)["seen"] -= drmrelay.HELD_FOR
+        validate = drmrelay.warp_mpd
+        restored = []
+
+        def delayed(*args, **kwargs):
+            self.assertEqual(relay.held(), [])
+            self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST)[0], 200)
+            restored.append(relay.current(viewer))
+            return validate(*args, **kwargs)
+
+        with mock.patch.object(drmrelay, "warp_mpd", delayed):
+            self.assertEqual(self.get(location, "widevine")[0], 424)
+        self.assertIsNotNone(restored[0])
+        self.assertIs(relay.current(viewer), restored[0])
+
     def test_warp_mpd_after_license_resume_renews_the_play(self):
         location = self.dash(DASH_MPD)
         relay = self.app.drm

@@ -3866,7 +3866,10 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
-                self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
+                # An active play needs source cues before a potentially slow clock lookup.
+                # A missing play can reclaim its slot only after the manifest passes validation.
+                if play is not None:
+                    self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -3877,8 +3880,12 @@ class Handler(BaseHTTPRequestHandler):
                     return at + ("&" if "?" in rest else "?") + "t=" + self.media_token if self.media_token else at
                 def clock(address):   # the source's own, through WARP like the rest; never one at home
                     return renditions.read(provider, address, "", 4096, None, proxies, jar(), seconds=2)[1].decode("ascii", "replace")
-                body, moved = drmrelay.warp_mpd(provider, body, at, own, self.app.limit_of(*self._viewer()),
-                                                lambda address: self.app.drm.ahead(address, clock), history=kept)
+                rewritten, moved = drmrelay.warp_mpd(
+                    provider, body, at, own, self.app.limit_of(*self._viewer()),
+                    lambda address: self.app.drm.ahead(address, clock), history=kept)
+                if play is None:
+                    self._dash_refresh(viewer, play, uid, channel, system, provider, body, origin[2])
+                body = rewritten
                 self._remember_rewind(provider, entry, system, states, kept)
                 self.app.renditions.dash_files(origin[2], files)
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
