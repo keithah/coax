@@ -1987,7 +1987,7 @@ class StatusTests(RelayCase):
         for change in ("superseded", "expired"):
             self.assertEqual(self.bridge_choice(self.token), "start")
             who, = hub._bridge_plans
-            deadline = hub._bridge_plans[who][0]
+            deadline = hub._bridge_plans[who].until
 
             def busy(*args, **kwargs):
                 self.assertNotIn(who, hub._bridge_plans)

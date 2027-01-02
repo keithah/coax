@@ -46,6 +46,8 @@ import threading
 import time
 import urllib.parse
 import weakref
+from dataclasses import dataclass
+from typing import Callable
 
 log = logging.getLogger("coax.hub")
 
@@ -1494,6 +1496,19 @@ class LineHold:
         self.stop = stop
 
 
+@dataclass(frozen=True, kw_only=True)
+class _BridgePlan:
+    until: float
+    channel_id: int
+    feed: tuple[str, str]
+    play: dict | None
+    session_id: int | None = None  # None reserves a new tune.
+    pin: tuple[float, object] | None = None
+    arrival: bool = True
+    guard: Callable | None = None
+    unmarked: bool = False
+
+
 class Hub:
     BRIDGE_PLAN = 5
     BREAK_RETRIES = 60
@@ -1509,7 +1524,7 @@ class Hub:
         self._sessions = []
         self._break_retries = {}  # viewer -> (play, last poll, feed, latest date, retries, stalled polls)
         self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
-        self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play, arrival, playlist guard, unmarked)
+        self._bridge_plans = {}  # viewer -> _BridgePlan
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
         self._hls_ads = {}       # uuid -> (closed at, instance, store id, timeline), for warm restarts
         # [(key, name, provider id, stream id)] playing without a session: protected channels in the apps and recordings
@@ -1928,7 +1943,7 @@ class Hub:
         with self._lock:
             now = time.monotonic()
             self._bridge_checks = {v: check for v, check in self._bridge_checks.items() if check[0] > now}
-            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan[0] > now and v != viewer}
+            self._bridge_plans = {v: plan for v, plan in self._bridge_plans.items() if plan.until > now and v != viewer}
             self._arrivals.pop(viewer, None)
             check = (now + self.BRIDGE_PLAN, object())
             self._bridge_checks[viewer] = check
@@ -1962,7 +1977,8 @@ class Hub:
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
-                        self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(session), None, play, True, None, False)
+                        self._bridge_plans[viewer] = _BridgePlan(
+                            until=check[0], channel_id=channel["id"], feed=feed, play=play, session_id=id(session))
                     return "ready"
             if playing and sessions:
                 return "warming"
@@ -1982,7 +1998,8 @@ class Hub:
                         return "direct"
                     choice = "start"
                 if choice == "start":
-                    self._bridge_plans[viewer] = (check[0], channel["id"], feed, None, None, play, True, None, False)
+                    self._bridge_plans[viewer] = _BridgePlan(
+                        until=check[0], channel_id=channel["id"], feed=feed, play=play)
                 self._arrivals[viewer] = (key, choice, check[0])
                 return choice
 
@@ -1997,7 +2014,8 @@ class Hub:
                 return "direct"
             if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
                 return "warming"
-            self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(empty), check, play, True, None, False)
+            self._bridge_plans[viewer] = _BridgePlan(
+                until=check[0], channel_id=channel["id"], feed=feed, play=play, session_id=id(empty), pin=check)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False, *, reply=None):
@@ -2025,7 +2043,9 @@ class Hub:
             if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
                 return False
             self._break_retries.pop(viewer, None)
-            self._bridge_plans[viewer] = (check[0], channel_id, feed, id(session), check, play, False, guard, left is None)
+            self._bridge_plans[viewer] = _BridgePlan(
+                until=check[0], channel_id=channel_id, feed=feed, play=play, session_id=id(session),
+                pin=check, arrival=False, guard=guard, unmarked=left is None)
             return True
 
     def bridge_view(self, uuid, viewer, ip, agent, play=None, *, relay=None):
@@ -2039,7 +2059,7 @@ class Hub:
             return self._tune_bridge(cfg, channel, viewer, ip, agent, play, relay, plan, check)
         finally:
             # The reservation covers the tune. A live session counts on its own.
-            if plan and plan[3] is None:
+            if plan and plan.session_id is None:
                 with self._lock:
                     if self._bridge_checks.get(viewer) is check:
                         self._arrivals.pop(viewer, None)
@@ -2054,8 +2074,10 @@ class Hub:
 
         if not plan or not channel or not channel.get("enabled", True):
             return refused("missing plan or disabled channel")
-        until, cid, feed, expected, align, original, arrival, guard, unmarked = plan
-        if original is not play or until <= time.monotonic() or channel["id"] != cid:
+        until, cid, feed = plan.until, plan.channel_id, plan.feed
+        expected, align, arrival = plan.session_id, plan.pin, plan.arrival
+        guard, unmarked = plan.guard, plan.unmarked
+        if plan.play is not play or until <= time.monotonic() or channel["id"] != cid:
             return refused("expired plan or different play or channel")
         ref, provider = pvr.primary_feed(cfg, channel)
         if not provider or (provider["id"], str(ref["stream_id"])) != feed:

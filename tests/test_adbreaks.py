@@ -859,7 +859,7 @@ class AdsTests(RelayCase):
         stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
         session = stream.session
         self.assertEqual(self.bridge(NOON + 30), "ready")
-        pin = self.app.hub._bridge_plans[self.app.drm.held()[0][0]][4]
+        pin = self.app.hub._bridge_plans[self.app.drm.held()[0][0]].pin
         session.reserve_empty = True
         self.assertFalse(stream.align(mock.Mock(dropped=False), pin))
         self.assertEqual(self.bridge(NOON + 30), "direct")  # nothing after the match yet
