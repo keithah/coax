@@ -538,7 +538,7 @@ def _generate(lineup_id, cfg, browser, now, path, publish_ok=None):
     # found: {coax channel id (int): [Program, ...]}
 
     # Build the listed (non-game) channels from the lineup.
-    listed = output.listed_channels(cfg, lineup_id)
+    listed = output.dvr_channels(cfg, output.listed_channels(cfg, lineup_id))
     # listed_channels raises KeyError for unknown lineup — propagated up, caught by generate().
 
     # Write atomically via a temp file.

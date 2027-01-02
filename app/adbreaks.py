@@ -4,10 +4,12 @@ Protected video goes directly to the player, so no picture of it can be marked (
 The playlist of such a stream is not encrypted, and most sources announce their ads in it: coax reads the one the player
 was sent to and answers with the ads on the player's own clock. The player says what time of day it is showing, since the
 two share no other clock. Where nothing is announced, the captions the player reads tell, by their silence
-(app/engine/captions.py). Nothing here is written down.
+(app/engine/captions.py). Only marker types and the streams that carried them persist.
 """
+import base64
+import bisect
 import collections
-import json
+import xml.etree.ElementTree as ET
 import logging
 import os
 import re
@@ -39,20 +41,21 @@ AWAY = 4 * EVERY     # seconds without a question after which nobody knows what 
 NEAR = 600.0         # seconds around what is on the screen that an answer covers
 
 
-def _joined(spans):
+def _joined(spans, tolerance=1):
     """Ads that follow at once are one break."""
     out = []
     for start, end in sorted(spans, key=lambda s: s[0]):
-        if out and (out[-1][1] is None or start <= out[-1][1] + 1):
+        if out and (out[-1][1] is None or start <= out[-1][1] + tolerance):
             out[-1][1] = None if end is None or out[-1][1] is None else max(end, out[-1][1])
         else:
             out.append([start, end])
     return out
 
 
-def of_hls(marks, text, before=()):
-    """[[start, end or None]] of the ads in a media playlist, as times of day. marks: of the readings before, and before:
-    what they gave. What has left the playlist stays for NEAR: a paused player still shows it."""
+def of_hls(marks, text, retain_cues=False, timed=None):
+    """Return [[start, end or None]] in wall time. With retain_cues, carry the
+    reader's cue history for NEAR seconds for paused players. Renumbering
+    clears that history. Always rebuild dated ranges from the latest tags."""
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     first = next((int(line[22:]) for line in lines if re.fullmatch(r"#EXT-X-MEDIA-SEQUENCE:\d+", line)), 0)
     segs, dates, date, length = [], [], None, 0.0
@@ -70,18 +73,53 @@ def of_hls(marks, text, before=()):
             date = None if date is None else date + length
     if marks.last is not None and first > marks.last + 1:
         marks.open = None       # its end may have been in what was not read
-    marks.playlist(lines, segs)
+    marks.playlist(lines, segs, retain=NEAR)
+    # Keep cue history separate. A later tag may shorten a dated range already
+    # outside the playlist, even one that was joined to a neighbouring break.
+    before = marks.cue_history if retain_cues else ()
+    if timed is not None:
+        timed.intersection_update(marks.cue_ends)
     since = next((date for date in dates[:1] if date is not None), None)
     spans = [] if since is None else [[start, since if end is None else min(end, since)] for start, end in before
                                       if start < since and (end is None or end > since - NEAR)]
     for seg, date in zip(segs, dates):
-        for start, left, *_ in marks.of.get(seg["n"], ()) if date is not None else ():
+        for start, left, _, *kind in marks.of.get(seg["n"], ()) if date is not None else ():
+            if kind != ["cue"]:
+                continue
             end = seg["d"] if left is None else min(left, seg["d"])
             if end > max(start, 0.0):
+                if timed is not None and left is not None:
+                    timed.add(round(date + left, 3))
+                    # The cue reader closes a countdown with less than 300 ms left.
+                    # Keep the earlier boundary when EXTINF rounding leaves a small remainder.
+                    if 0 < left - end < 0.3:
+                        timed.add(round(date + end, 3))
                 spans.append([date + max(start, 0.0), date + end])
                 if seg is segs[-1] and (left is None or left > end):    # it goes on past what is listed
                     spans[-1][1] = None if left is None else date + left
-    return _joined(spans)
+    marks.cue_history = _joined(spans)
+    marks.cue_ends = {round(end, 3) for _, end in marks.cue_history if end is not None}
+    estimates = []
+    if since is not None:
+        until = max(date + seg["d"] for seg, date in zip(segs, dates) if date is not None)
+        for start, duration, out, _, _, _, _, estimate in marks.ranges.values():
+            length = duration if duration is not None else estimate
+            if not out or start >= until or length == 0 or (length or 0) > admarks.LONGEST:
+                continue
+            end = None if length is None else start + length
+            if end is None and start + admarks.MOST <= since:
+                continue
+            spans.append([start, end])
+            if duration is None and end is not None:
+                estimates.append((start, end))
+            elif timed is not None and end is not None:
+                timed.add(round(end, 3))
+    joined = _joined(spans)
+    if timed is not None and estimates:
+        for start, end in joined:
+            if end is not None and any(a < end and b > start for a, b in estimates):
+                timed.discard(round(end, 3))
+    return joined
 
 
 class Talk(captions.Quiet):
@@ -110,7 +148,7 @@ class Talk(captions.Quiet):
             if silence > captions.MOST:
                 self.count = 0
             new = text[len(self.line):] if self.line and text.startswith(self.line) else " " + text    # live ones come again as they grow
-            self.line, self.text, self.count = text, (self.text + new)[-200:], self.count + len(new)
+            self.line, self.text, self.count = text, (self.text + new)[-captions.TEXT_LIMIT:], self.count + len(new)
             self.last = max(self.last or 0.0, max(start, at) if end is None else end)
 
     def silent(self):
@@ -233,23 +271,10 @@ class Pictures:
             if self.first is None or not contains(self.first, self.last, self._length()):
                 for _, first, last, events, length in reversed(self.previous):
                     if contains(first, last, length):
-                        return events
-        return self.events
+                        return events, admarks.elapsed(last, pts)
+        return self.events, None
 
-    @staticmethod
-    def _mark(head):
-        pos = head.find(admarks.UUID)
-        if pos < 3 or head[pos - 2] != 5 or pos + head[pos - 1] > len(head):
-            return None
-        try:
-            item = json.loads(head[pos + 16:pos + head[pos - 1]])
-            if isinstance(item, dict) and isinstance(item.get("ad"), str):
-                left = item.get("left")
-                if "left" not in item or type(left) in (float, int) and 0 <= left <= admarks.LONGEST:
-                    return item["ad"], left
-        except (ValueError, RecursionError):
-            pass
-        return None
+    _mark = staticmethod(admarks.read_mark)
 
 
 class Clear:
@@ -369,7 +394,7 @@ class Clear:
                 del self.segments[next(iter(self.segments))]
 
     @staticmethod
-    def _near(segments, origin):
+    def _near(segments, origin, latest_clock):
         """The marks of the segments on the clock of `origin`: a failover or a Switch brings another, which can overlap it."""
         runs, last, previous = [], None, None
         for _, marks, first, clock, duration, restart in segments:
@@ -381,14 +406,71 @@ class Clear:
             # The next picture timestamp is more precise than a rounded playlist duration.
             end, _, duration = run[-1]
             if 0 <= admarks.elapsed(origin, run[0][0]) < admarks.elapsed(end, run[0][0]) + duration + 0.05:
-                return [marks for _, marks, _ in run]
-        return []
+                # Never extrapolate a countdown past the last known picture of an older clock.
+                current = run is runs[-1] and previous == latest_clock
+                room = None if current else admarks.elapsed(end, origin) + duration
+                return [marks for _, marks, _ in run], room
+        return [], None
 
-    def during(self, at, date=None, pts=False):
+    def during(self, at, date=None, pts=False, skip=False, segment=None):
         with self.lock:
             segments = []
-            for seq in sorted(self.segments):
-                segment_date = self.dates.get(seq)
+            dates = self.dates
+            boundary = None
+            latest_clock = self.windows[max(self.windows)][0] if pts and self.windows else None
+            if segment is None and not pts and date is not None and self.windows:
+                # A switch can be published before a single picture of its new clock arrives.
+                # Overlapping dates belong to the newest published sequence, independent of refresh order.
+                anchor = max((n for n, start in dates.items() if n in self.windows
+                              and start <= date < start + self.windows[n][1]), default=None)
+                if anchor is None:
+                    # A player may extrapolate beyond a rounded EXTINF. Follow the closest
+                    # dated run for mute only, never authorize a seek from an inferred clock.
+                    anchor = min((n for n in dates if n in self.windows),
+                                 key=lambda n: (max(dates[n] - date, date - dates[n] - self.windows[n][1]), -n),
+                                 default=None)
+                    if anchor is None:
+                        return []
+                    skip = False
+                run = self.windows[anchor][0]
+                dates = {n: start for n, start in dates.items() if n in self.windows and self.windows[n][0] == run}
+                if any(n > anchor and clock != run for n, (clock, _) in self.windows.items()):
+                    last = anchor
+                    while last + 1 in self.windows and self.windows[last + 1][0] == run:
+                        last += 1
+                    boundary = at + (dates[anchor] - date) + sum(self.windows[n][1] for n in range(anchor, last + 1))
+            if segment is not None:
+                # With separate audio there may be no dates. Anchor at the displayed segment.
+                # Include consecutive buffered segments so an early return can shorten a break.
+                seq, date = segment
+                if not self.segments.get(seq) or seq not in self.windows or not 0 <= date < self.windows[seq][1]:
+                    return []
+                dates = {seq: 0.0}
+                run, duration = self.windows[seq]
+                # The playlist can announce a clock reset before the player downloads that segment.
+                elapsed = duration - date
+                following_seq = seq + 1
+                while following_seq in self.windows:
+                    next_run, length = self.windows[following_seq]
+                    if next_run != run:
+                        boundary = at + elapsed
+                        break
+                    elapsed += length
+                    following_seq += 1
+                while self.segments.get(seq + 1) and seq + 1 in self.windows:
+                    following, length = self.windows[seq + 1]
+                    if following != run or len(self.segments[seq]) != 1:
+                        skip = False
+                        break
+                    delta = admarks.elapsed(self.segments[seq + 1][0][1], self.segments[seq][0][1])
+                    if delta <= 0 or abs(delta - duration) > 0.25:
+                        # A reset can hide an early program return. Keep muting but do not seek.
+                        skip = False
+                        break
+                    dates[seq + 1] = dates[seq] + delta
+                    seq, duration = seq + 1, length
+            for seq in sorted(self.segments) if segment is None else dates:
+                segment_date = dates.get(seq)
                 clock, duration = self.windows.get(seq, (None, 60))
                 for part, (offset, first, marks, length) in enumerate(self.segments[seq]):
                     start = None if segment_date is None else segment_date + offset
@@ -402,8 +484,14 @@ class Clear:
                       for stamp, mark in marks]
         else:
             origin = round(at * admarks.TICKS)
-            events = [(at + admarks.elapsed(stamp, origin), mark)
-                      for marks in (self._near(segments, origin) if segments else [self.pictures.events_at(origin)]) for stamp, mark in marks]
+            if segments:
+                groups, room = self._near(segments, origin, latest_clock)
+            else:
+                events, room = self.pictures.events_at(origin)
+                groups = [events]
+            if room is not None:
+                boundary = at + room
+            events = [(at + admarks.elapsed(stamp, origin), mark) for marks in groups for stamp, mark in marks]
         spans = []
         opened = None
         for when, mark in events:
@@ -418,34 +506,240 @@ class Clear:
             if opened is None or when > opened[1] + 1 or when < opened[0]:
                 if opened is not None:
                     opened[3] = False
-                opened = [when, end, ident.startswith("quiet-"), left is None]
+                opened = [when, end, ident.startswith("quiet-"), left is None, left is not None and not ident.startswith("quiet-")]
                 spans.append(opened)
             else:
                 opened[1], opened[3] = end, left is None
                 opened[2] &= ident.startswith("quiet-")
-        return [{"start": round(start, 3), "end": None if unknown else round(end, 3), "by": "captions" if quiet else "source"}
-                for start, end, quiet, unknown in spans
+                # A guessed timeout or a silence joined to a source break is never a seek target.
+                opened[4] &= left is not None and not ident.startswith("quiet-")
+        return [{"start": round(start, 3), "end": None if unknown else round(end, 3), "by": "captions" if quiet else "source",
+                 **({"skip": True} if skip and timed and not unknown
+                    and (boundary is None or end <= boundary) else {})}
+                for start, end, quiet, unknown, timed in spans
                 if start < end and start < at + NEAR and end > (at if unknown else at - NEAR)]
 
 
+def _dash_id(value):
+    """Match numeric XML and binary IDs, including zero. Client event IDs can be arbitrary JSON."""
+    if type(value) not in (int, str):
+        return None
+    value = str(value).strip()
+    if value.isdecimal():
+        return value.lstrip("0") or "0"
+    if re.fullmatch("0[xX][0-9a-fA-F]{1,8}", value):
+        return str(int(value, 16))
+    return value or None
+
+
+def _dash_splice(data, canceled, stops=None):
+    """Decision, duration, cue type and ID. The player already placed the event on its clock."""
+    if not isinstance(data, str) or len(data) > 8192:
+        return None
+    data = data.strip()
+    if data.startswith("<"):
+        # Media3 can return fragments with namespace declarations left on the MPD.
+        # Reject declarations, entities and processing instructions. Match elements
+        # and attributes by local name, rejecting ambiguous duplicate attributes.
+        if "<!" in data or "<?" in data:
+            return None
+        # Strip prefixes only on names, never inside quoted attribute values.
+        fragment = re.sub(r'''("[^"]*"|'[^']*')|(</?|\s)(?!xmlns:)[\w.-]+:(?=[\w.-]+(?:\s*=|[\s/>]))''',
+                          lambda match: match[1] or match[2], data)
+        root = ET.fromstring(fragment)
+        # A cancellation and the start of another break can share a signal in either order.
+        nodes = {}
+        for node in root.iter():
+            name = node.tag.rsplit("}", 1)[-1]
+            if name == "SegmentationDescriptor" and node.get("segmentationEventCancelIndicator", "false") not in ("0", "false"):
+                canceled.add(("segment", _dash_id(node.get("segmentationEventId"))))
+            elif name == "SpliceInsert" and node.get("spliceEventCancelIndicator", "false") not in ("0", "false"):
+                canceled.add(("insert", _dash_id(node.get("spliceEventId"))))
+            else:
+                nodes[name] = node
+        if "Binary" in nodes:
+            data = nodes["Binary"].text or ""
+        elif "SpliceInsert" in nodes:
+            insert = nodes["SpliceInsert"]
+            ident = _dash_id(insert.get("spliceEventId"))
+            flag = insert.get("outOfNetworkIndicator")
+            if flag not in ("true", "false", "0", "1"):
+                return None
+            length = int(nodes["BreakDuration"].get("duration", "0")) if "BreakDuration" in nodes else 0
+            return flag in ("1", "true"), length / admarks.TICKS, "insert", ident
+        elif "SegmentationDescriptor" in nodes:
+            # As in the binary decoder, an ad can end and the next one start in one signal.
+            start = stop = None
+            for desc in root.iter():
+                if desc.tag.rsplit("}", 1)[-1] != "SegmentationDescriptor":
+                    continue
+                ident = _dash_id(desc.get("segmentationEventId"))
+                if desc.get("segmentationEventCancelIndicator", "false") not in ("0", "false"):
+                    continue
+                kind = desc.get("segmentationTypeId")
+                if kind is None:
+                    for child in desc:
+                        tag = child.tag.rsplit("}", 1)[-1]
+                        if tag == "SegmentationTypeID":
+                            kind = child.get("segmentationType")
+                        elif tag == "SegmentationUpid":
+                            kind = child.get("segmentationTypeId")
+                        if kind is not None:
+                            break
+                    if kind is None:
+                        continue
+                kind = int(kind, 0)
+                if kind in admarks.STARTS and start is None:
+                    start = True, int(desc.get("segmentationDuration", "0")) / admarks.TICKS, kind, ident
+                if kind - 1 in admarks.STARTS:
+                    stop = False, None, kind - 1, ident
+                    if stops is not None:
+                        stops.add(kind - 1)
+            return start or stop
+        else:
+            return None
+    raw = base64.b64decode("".join(data.split()), validate=True)
+    if len(raw) < 18 or len(raw) != 3 + ((raw[1] & 15) << 8 | raw[2]) or admarks.aslots._crc(raw):
+        return None
+    returns = []
+    said = admarks.splice(raw, canceled, returns)
+    if stops is not None:
+        stops.update(stop[4] for stop in returns)
+    if said:
+        if said[4] == "cancel":
+            canceled.add(("insert" if raw[13] == 5 else "segment", said[3]))
+            return None
+        return said[0], said[2], said[4], said[3]
+
+
+def dash_breaks(events, at, skip):
+    """Only this player's own observations. Never cache a client-supplied cue for another viewer."""
+    if not isinstance(events, list) or len(events) > 16:
+        return []
+    nearby = [event for event in events if isinstance(event, dict) and type(event.get("start")) in (int, float)
+              and at - admarks.LONGEST <= event["start"] <= at + NEAR]
+    return [{"start": round(start, 3), "end": round(end, 3), "by": "source", **({"skip": True} if skip else {})}
+            for start, end in dash_spans(nearby) if end > at - NEAR]
+
+
+def dash_events(events):
+    """Keep only decoded evidence, including standalone cancellations, for replay on the same clock."""
+    decoded = []
+    for event in events:
+        canceled, stops = set(), set()
+        try:
+            # Media3 unwraps some in-band splice_insert commands before delivering metadata.
+            if type(event.get("out")) is bool:
+                cue = event["out"], None, "insert", None
+            else:
+                cue = _dash_splice(event.get("data"), canceled, stops)
+        except (ValueError, OverflowError, ET.ParseError, RecursionError):
+            continue
+        if cue and not cue[0]:
+            stops.discard(cue[2])
+        if cue or canceled or stops:
+            decoded.append({"start": event["start"], "duration": event.get("duration"), "id": event.get("id"),
+                            "cue": cue, "canceled": sorted(canceled, key=str)})
+            if stops:
+                decoded[-1]["stops"] = sorted(stops)
+    return decoded
+
+
+def dash_spans(events, tolerance=1):
+    return dash_ranges(dash_events(events), tolerance)
+
+
+def dash_ranges(events, tolerance):
+    """Combine decoded starts, stops and cancellations on one timeline."""
+    canceled = {}
+    for event in events:
+        for family, ident in event["canceled"]:
+            canceled.setdefault(family, set()).add(_dash_id(ident))
+    starts, stops, seen, limits = {}, {}, {}, {}
+    # Clients sort by proximity to the picture. Always resolve repeated IDs in presentation order.
+    for event in sorted(events, key=lambda item: item["start"]):
+        start, cue = event["start"], event["cue"]
+        for kind in event.get("stops", ()):
+            stops.setdefault(kind, []).append(start)
+        if not cue:
+            continue
+        family = "insert" if cue[2] == "insert" else "segment"
+        ids = canceled.get(family)
+        # An anonymous start cannot rule out a cancellation. A named one
+        # requires a matching SCTE ID, independent of the envelope's ID.
+        cue_id = _dash_id(cue[3])
+        if cue[0] and ids and (cue_id is None or cue_id in ids):
+            continue
+        if not cue[0]:
+            stops.setdefault(cue[2], []).append(start)
+            continue
+        duration = event.get("duration") or cue[1]
+        if type(duration) not in (int, float) or not 0 < duration <= admarks.LONGEST:
+            continue
+        # Different countdowns for the same break must not carry a seek into the program.
+        end = start + min(duration, cue[1] or duration)
+        if end <= start:
+            continue
+        ident = cue_id or _dash_id(event.get("id"))
+        conflict = cue[1] and abs(duration - cue[1]) > 1
+        if ident is not None:
+            identity = cue[2], ident
+            previous = seen.get(identity)
+            announced = start + max(duration, cue[1] or duration)
+            # Track the full chain of overlapping announcements separately from the safe return.
+            if previous and start < previous[1]:
+                start = previous[0]
+                seen[identity] = start, max(previous[1], announced)
+            elif not conflict:
+                seen[identity] = start, announced
+        key = (start, cue[2])
+        if conflict:
+            # A contradictory update can shorten an existing break but cannot establish one.
+            limits[key] = min(end, limits.get(key, end))
+            continue
+        starts[key] = min(end, starts.get(key, end))
+    # A single spot ending inside a placement opportunity does not close the whole opportunity.
+    spans = []
+    for (start, kind), end in starts.items():
+        returns = stops.get(kind, ())  # already in presentation order
+        i = bisect.bisect_right(returns, start)
+        if i < len(returns):
+            end = min(end, returns[i])
+        spans.append((start, min(end, limits.get((start, kind), end))))
+    return [(start, end) for start, end in _joined(spans, tolerance) if end - start <= admarks.LONGEST]
+
+
+def dash_cues(body):
+    return bool(re.search(rb"""<(?:[\w.-]+:)?(?:InbandEventStream|EventStream)\b[^>]*\bschemeIdUri\s*=\s*['"]urn:scte:scte35:""", body, re.I))
+
+
 class Ads:
-    def __init__(self):
+    def __init__(self, history=None):
+        self.history = history
         self._lock = threading.Lock()
         self._sources = {}      # drmrelay.Relay.viewer() -> what its player was sent to, below
         self._plays = {}        # (viewer, the app's id of the play) -> [last asked, Talk]
 
-    def sent(self, viewer, uid, provider, url, proxies=None):
+    def sent(self, viewer, uid, provider, url, proxies=None, feed=None, direct_dash=False):
         """The viewer's player was sent to this manifest (bytes: DASH, which coax passes on). A device plays one channel at
         a time."""
         now = time.monotonic()
+        known = bool(feed and self.history and self.history.known(feed))
+        if isinstance(url, bytes) and dash_cues(url):
+            known = True
+            if self.history:
+                self.history.note(feed, "dash-scte35")
         with self._lock:
             self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
             self._sources.pop(viewer, None)
             if not isinstance(url, str):
+                # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
+                if isinstance(url, bytes):
+                    self._sources[viewer] = {"at": now, "uid": uid, "dash": True, "marked": known}
                 return
             self._sources[viewer] = {"at": now, "uid": uid, "provider": provider, "url": url, "proxies": proxies, "media": None,
-                                     "marks": admarks.Marks(), "read": 0.0, "spans": [], "lock": threading.Lock(),
-                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False}
+                                     "direct_dash": direct_dash, "feed": feed, "marks": admarks.Marks(), "read": 0.0, "spans": [], "timed": set(), "lock": threading.Lock(),
+                                     "cookies": requests.cookies.RequestsCookieJar(), "failed": False, "marked": known}
 
     def _announced(self, source):
         """[[start, end or None]], as times of day."""
@@ -464,12 +758,30 @@ class Ads:
                         break
                     source["media"] = urljoin(at, version)
                 if "<MPD" in text[:4096]:
-                    # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    source["uid"] = None
+                    # Peacock's DASH and HLS cues differed by 12 s (Dec 28, 2026).
+                    # Only the DASH player can put those events on the displayed picture's clock.
+                    if dash_cues(body):
+                        source["marked"] = True
+                        if self.history:
+                            self.history.note(source["feed"], "dash-scte35")
+                    source.update(dash=True, failed=False)
                     return []
                 if not text.lstrip().startswith("#EXTM3U"):
                     raise ValueError("no playlist")
-                source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
+                # A gap in playlist coverage can truncate an open break. Only a source countdown
+                # that agrees with the final end is suitable for a seek.
+                timed = source["timed"].copy()
+                source["spans"] = of_hls(source["marks"], text, retain_cues=True, timed=timed)
+                source["failed"] = False
+                source["timed"] = timed.intersection(round(stop, 3) for _, stop in source["spans"] if stop is not None)
+                if self.history:
+                    for kind in source["marks"].seen:
+                        self.history.note(source["feed"], kind)
+                # A cue may scroll out of the playlist before another viewer arrives.
+                source["marked"] |= bool(source["marks"].seen or source["spans"] or any(source["marks"].of.values())
+                                         or any(r[2] for r in source["marks"].ranges.values())
+                                         or "#EXT-X-CUE-IN" in text or "#EXT-X-CUE-OUT" in text
+                                         or "SCTE35-OUT=" in text or "SCTE35-IN=" in text)
             except (renditions.RenditionError, ValueError) as exc:
                 if not source["failed"]:
                     log.info("could not look for ads in a protected stream's playlist: %s",
@@ -482,7 +794,7 @@ class Ads:
             source["read"] = time.monotonic()
             return source["spans"]
 
-    def during(self, viewer, uid, batch, date):
+    def during(self, viewer, uid, batch, date, skip=False, dash=None):
         """[{"start", "end" (None: not known), "by"}] of the ads near what the player shows, on its own clock. batch: of
         captionlog.read. date: the time of day of the picture on the screen, or None."""
         now, at = time.monotonic(), batch["at"]
@@ -492,8 +804,14 @@ class Ads:
             play[0], talk = now, play[1]
             source = self._sources.get(viewer)
         out = []
-        if date is not None and source and source["uid"] == uid:
-            out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source"}
+        if dash is not None and batch["stream"] == "widevine":
+            out = dash_breaks(dash, at, skip)
+            if out and source and source["uid"] == uid and source.get("direct_dash") and self.history:
+                self.history.note(source["feed"], "player-dash-scte35")
+        elif date is not None and source and source["uid"] == uid and not source.get("dash"):
+            out = [{"start": round(at + start - date, 3), "end": None if end is None else round(at + end - date, 3), "by": "source",
+                    **({"skip": True} if skip and source["marked"] and not source["failed"] and end is not None
+                       and round(end, 3) in source["timed"] and 0 < end - start <= admarks.LONGEST else {})}
                    for start, end in self._announced(source) if start < date + NEAR and (date < start + admarks.MOST if end is None     # else the playlist stands still
                                              else end > date - NEAR)]
         with self._lock:

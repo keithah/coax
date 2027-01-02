@@ -8,6 +8,7 @@ export const TABS = [["dvr", "In Channels DVR"], ["events", "Event sources"], ["
 export const REASONS = {
   event: "Event source", off: "Switched off", providers_off: "Only on providers switched off",
   no_lineup: "In no lineup", lineups_off: "Only in lineups switched off",
+  drm_only: "Needs a DRM-capable app",
   tv_only: "Not in the TV lineup",
 };
 

@@ -80,7 +80,7 @@ def discover(config, lineup, base, root=False):
 
 def lineup_json(config, lineup_id, base):
     base = _SURROGATES.sub("", base)
-    rows = output.numbered(config, lineup_id)
+    rows = output.dvr_rows(config, output.numbered(config, lineup_id))
     numbers = output.row_numbers(rows)   # Plex keys channels by number
     return [{"GuideNumber": number, "GuideName": name, "URL": "%s/stream/%s.ts" % (base, ch["uuid"])}
             for (ch, _n, name), number in zip(rows, numbers)]

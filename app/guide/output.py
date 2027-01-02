@@ -327,6 +327,20 @@ def listing(config, lineup, tv_excluded=None, *, table=None):
             yield ch
 
 
+def dvr_rows(config, rows):
+    """Filter after numbering so app-only channels reserve the same numbers on every device."""
+    from app import pvr
+    states = {}
+    return [row for row in rows if not pvr.drm_only(config, row[0], states)]
+
+
+def dvr_channels(config, channels):
+    """The channel dictionaries a DVR can receive, without changing app membership."""
+    from app import pvr
+    states = {}
+    return [ch for ch in channels if not pvr.drm_only(config, ch, states)]
+
+
 def listed_channels(config, lineup_id):
     """The channel dicts m3u() lists for a lineup, in its order: [] when the lineup is switched off. Raises KeyError
     if the lineup does not exist. Channel collections use this so a collection holds exactly what the DVR loads:
@@ -652,7 +666,7 @@ def m3u(config, lineup_id, part=None, livetv=False):
     base_url = _no_surrogates(((config.get("server") or {}).get("base_url") or "").strip().rstrip("/"))
     lines = ["#EXTM3U"]
     # A lineup switched off lists no channels, so Channels DVR drops them until it is switched on again.
-    for ch, number, name in numbered(config, lineup_id):
+    for ch, number, name in dvr_rows(config, numbered(config, lineup_id)):
         served = _channel_hls_served(config, lineup, ch)
         if part == "hls" and not served:
             continue
@@ -794,6 +808,7 @@ def lineup_direct_hls(config, lineup_id, listed=None):
             listed = listed_channels(config, lineup_id)
         except KeyError:
             return False
+    listed = dvr_channels(config, listed)
     if not listed:
         return False
     return all(_channel_hls_served(config, lineup, ch) for ch in listed)
@@ -811,6 +826,7 @@ def lineup_split(config, lineup_id):
         listed = listed_channels(config, lineup_id)
     except KeyError:
         return False
+    listed = dvr_channels(config, listed)
     if not listed:
         return False
     served = [_channel_hls_served(config, lineup, ch) for ch in listed]

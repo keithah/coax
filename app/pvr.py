@@ -129,6 +129,11 @@ def relay_drm(provider, entry):
 def drm_sources(cfg, ch, fc_states=None, *, recording=False):
     """[(place, source, system, provider, "resolved" entry)]: every way the relay can play one of the channel's streams,
     in their order. place: the stream's place among them. source: names the stream. fc_states: see stream_descs."""
+    return [row[:5] for row in drm_options(cfg, ch, fc_states, recording=recording)]
+
+
+def drm_options(cfg, ch, fc_states=None, *, recording=False):
+    """Rows of drm_sources with the manifest kind and key fields used for relay selection."""
     drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
     refs, providers = _refs(cfg, ch)
     fc_states = {} if fc_states is None else fc_states
@@ -146,14 +151,15 @@ def drm_sources(cfg, ch, fc_states=None, *, recording=False):
             from app.providers import catalog
             sid = str(ref.get("stream_id"))
             entry = (catalog.find_stream(provider["id"], sid) or {}).get("external") or {}
-            out.extend((place, (provider["id"], sid), system, provider, entry)
-                       for system in relay_drm(provider, entry))
+            out.extend((place, (provider["id"], sid), system, provider, entry, kind, wire)
+                       for system, (kind, wire) in relay_drm(provider, entry).items())
             continue
         if provider["id"] not in fc_states:
             fc_states[provider["id"]] = importlib.import_module("app.providers.fastchannels").load_state(provider["id"])
         stream_id = str(ref.get("stream_id"))
         entry = fc_states[provider["id"]]["resolved"].get(stream_id) or {}
-        out.extend((place, (provider["id"], stream_id), system, provider, entry) for system in relay_drm(provider, entry)
+        out.extend((place, (provider["id"], stream_id), system, provider, entry, kind, wire)
+                   for system, (kind, wire) in relay_drm(provider, entry).items()
                    if drmrelay.addresses(provider, entry, system))   # else the relay would answer 404
     return out
 
@@ -193,6 +199,15 @@ def _drm_only(provider, ref, catalog_lookup, fc_states):
                 or "DRM" in str(stream.get("fc_state") or ""))
 
 
+def drm_only(cfg, ch, fc_states):
+    """A DVR cannot use a channel whose only routes require a client license.
+    Keep channels without known streams, as stream_descs does on a catalog miss."""
+    from app.providers import catalog
+    refs, providers = _refs(cfg, ch)
+    return bool(refs) and all(_drm_only(providers[r["provider"]], r, catalog.find_stream, fc_states)
+                              for r in refs)
+
+
 def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=None, output=None, fc_states=None,
                  warp=False, warp_first=False, cut=False):
     """Every way to play one channel, in the order of its streams: coax's own clear stream at the place of the first one
@@ -209,11 +224,10 @@ def stream_descs(cfg, lineup_id, ch, base_url, catalog_lookup=None, hls_served=N
     fc_states = {} if fc_states is None else fc_states   # drm_sources fills it
     out = []
     named = set()
-    for place, _source, system, provider, entry in drm_sources(cfg, ch, fc_states):
+    for place, _source, system, provider, entry, kind, wire in drm_options(cfg, ch, fc_states):
         if system in named:   # its address can name one stream only
             continue
         named.add(system)
-        kind, wire = relay_drm(provider, entry)[system]
         relay = "%s/client/v1/drm/%d/%s/" % (base, channel_uid(ch, output), system)
         drm = {"type": system, "key_system": wire["key_system"], "manifest_url": relay + "manifest"}
         if system == "fairplay":
@@ -437,7 +451,8 @@ def _game_epg_records(cfg, lineup_id, game_uids, only_uid, start, end, game_entr
             _params = {}   # signature-less callable: no `now` kwarg (never mask a call error as a retry)
         if ("now" in _params and _params["now"].kind is not inspect.Parameter.POSITIONAL_ONLY) or \
                 any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values()):
-            _chans, progs = fn(cfg, lineup_id, now=anchor)
+            options = {"for_apps": True} if "for_apps" in _params else {}
+            _chans, progs = fn(cfg, lineup_id, now=anchor, **options)
         else:
             _chans, progs = fn(cfg, lineup_id)
     except Exception:  # noqa: BLE001 - game EPG is a bonus: ordinary EPG still answers

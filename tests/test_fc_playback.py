@@ -1,5 +1,6 @@
 """Live external tuner playback through coax and a local fake FastChannels."""
 import json
+from unittest import mock
 
 from app import config, fcsync, pvr
 from app.providers import catalog, fastchannels as fc
@@ -89,6 +90,15 @@ class ExternalPlaybackTests(RelayCase):
         self.assertEqual(self.drm("/3/widevine/manifest.mpd")[:2], (200, MPD))
         self.assertEqual([r["key"] for r in self.fake.requests].count(API + "playback"), 2)
 
+    def test_ad_detection_uses_tuned_format_for_the_existing_feed(self):
+        self.fake.set(API + "playback", self.playback("widevine"), self.playback("widevine", "dash"))
+        with mock.patch.object(self.app.ads, "sent") as sent:
+            for dash in (False, True):
+                self.assertEqual(self.drm("/3/widevine/manifest"), (302, b"", CDN))
+                self.assertEqual(sent.call_args.args[5], ("fc1", "external:disney_tve:9"))
+                self.assertIs(sent.call_args.kwargs["direct_dash"], dash)
+            self.assertEqual(sent.call_count, 2)
+
     def test_error_codes_and_rejection_of_direct_license(self):
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
         for status, codes in fc.PLAYBACK_ERRORS.items():
@@ -150,6 +160,12 @@ class ExternalPlaybackTests(RelayCase):
             self.assertEqual([s["stream_id"] for s in catalog.load("fc1")["streams"]], ["9", "10"])
             self.assertEqual([r[2] for r in pvr.drm_sources(cfg, ch)], ["fairplay", "widevine"])
             self.assertTrue(pvr.drm_sources(cfg, ch, recording=True))
+            from app.guide import output
+            numbered = [(ch, 42, "Disney")]
+            with patch.object(fc, "bridged", return_value={}):
+                self.assertEqual(output.dvr_rows(cfg, numbered), [])
+            with patch.object(fc, "bridged", return_value={"9": "http://bridge/stream.ts"}):
+                self.assertEqual(output.dvr_rows(cfg, numbered), numbered)
             self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
             self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST, **{"X-FC-Key-URI": KEY})[0], 200)
             self.assertEqual(fc.load_state("fc1")["resolved"]["9"]["xmltv_id"], "disney_tve.9")

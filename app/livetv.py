@@ -73,7 +73,7 @@ def _live_snapshot(cfg, lineup_id, dest=None):
 
     rows = [(str(ch.get("id")), number, name, ch.get("uuid") or "", ch.get("logo") or "",
              ch.get("group") or "", station_of(ch))
-            for ch, number, name in output.numbered(cfg, lineup_id)]
+            for ch, number, name in output.dvr_rows(cfg, output.numbered(cfg, lineup_id))]
 
     def stamp(path):
         try:

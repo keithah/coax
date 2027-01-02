@@ -269,6 +269,18 @@ def rstep(now, qs, lo, hi, win):
 def dif(a, b):
     return (a - b + WR / 2) % WR - WR / 2
 
+def clock_reset(q, p0, qend, offset, duration=None):
+    """A source can restart PTS at zero for each ad. A discontinuity alone is not a clock change."""
+    previous, _, stream = store_brk
+    if previous is None or stream != cur or q["x"] == previous or p0 is None or qend is None:
+        return False
+    delta = dif(p0 + offset, qend)
+    # Whole-second EXTINF may truncate almost a second. Allow that discrepancy
+    # only when the new PTS actually advanced past the previous segment start.
+    if duration and float(duration).is_integer() and delta > -duration:
+        return abs(delta) > 1.0
+    return abs(delta) > 0.25
+
 def pests(p):
     if not p[1] & 64:
         return None
@@ -360,8 +372,12 @@ def eofs(vk, av):
         return None
     return e[0] + dif(e[3], e[2]) + dif(vk, e[3]) * e[1] - av
 
-def ffcmd():
-    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt", "-probesize", "1000000", "-analyzeduration", "1000000"]
+def ffcmd(late_audio=False):
+    # Some program segments put audio after the entire first video GOP. A short
+    # probe then rejects the input and loses the first pictures after the ad.
+    wide = late_audio and not TRANSCODE
+    b = [FF, "-hide_banner", "-loglevel", "error", "-dts_delta_threshold", "86400", "-fflags", "+discardcorrupt",
+         "-probesize", "5000000" if wide else "1000000", "-analyzeduration", "3000000" if wide else "1000000"]
     if not TRANSCODE:
         return b + ["-i", "pipe:0", "-map", "0:v?", "-map", "0:a?", "-c", "copy", "-copyts"] + (["-output_ts_offset", "%.3f" % off] if off else []) + ["-f", "mpegts", "pipe:1"]
     # Decode Dolby at the provider's own levels: ffmpeg applies the stream's dynamic range compression by
@@ -465,7 +481,7 @@ def qstep(now):
 def rtgt():
     return dep or 3 * tgt
 
-def remux(why=None, ofs=None):
+def remux(why=None, ofs=None, late_audio=False):
     global ff, SPA
     if SEGSTORE:
         # HLS serving: no remuxer at all (segments are stored at fetch time and served as-is;
@@ -491,7 +507,7 @@ def remux(why=None, ofs=None):
         QF.add(old.pid)   # replaced before any input: its 'no input' errors are expected
         SK.add(old.pid)
     NB[0] = 0
-    ff = sp.Popen(ffcmd(), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
+    ff = sp.Popen(ffcmd(late_audio), stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.PIPE)
     FEL[ff.pid] = collections.deque(maxlen=20)
     FET[ff.pid] = threading.Thread(target=fferr, args=(ff,), daemon=True)
     FET[ff.pid].start()
@@ -1343,7 +1359,10 @@ if SEGSTORE:
         store_next[0] = int(time.time())
         store_id[0] = os.urandom(12).hex()
 
-MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
+def marker(kind):
+    log("ad marker %s [ref %s]" % (kind, ref(cur)))
+
+MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1], marker), None]    # the stream whose ads are read, its admarks.Marks, and the last error
 
 def save(final=False):
     try:
@@ -1697,6 +1716,7 @@ Qs = [0.0]
 ql = threading.Lock()
 moff = off
 qend = oend
+qduration = None
 
 def switch_window(segs, depth, target):
     # Count whole segments backwards from this provider's edge. Its timestamps
@@ -2041,12 +2061,10 @@ ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a
 
 def ads():
     if MARKS[0] != cur:
-        MARKS[:] = [cur, admarks.Marks(), None]
+        MARKS[:] = [cur, admarks.Marks(observe=marker), None]
     return MARKS[1]
 
 def adplaylist(L, segs):
-    if TRANSCODE:       # it drops the marks
-        return
     try:
         ads().playlist(L, [{"n": q["n"], "d": q["d"] or tgt} for q in segs])
     except Exception as x:
@@ -2056,9 +2074,10 @@ def adplaylist(L, segs):
 
 def admark(d, n):
     """The segment with the pictures of announced ads marked for coax's players."""
-    if TRANSCODE:
-        return d
     try:
+        if TRANSCODE:
+            ads().scan(d)
+            return d
         return ads().put(bytes(d), n)
     except Exception as x:
         if MARKS[2] != str(x):
@@ -2171,7 +2190,7 @@ def writer():
                 with ql:
                     Q.popleft()
                 if it[0] == "remux":
-                    if len(it) > 4:
+                    if len(it) > 4 and it[4] == "new":
                         AQ.update(ever=False, n=0, next=0.0)   # a new stream: the silent-audio guard judges it on its own
                         if FEED:
                             takeover = SV[0]   # a fresh engine (hand switch) has no encoder to drain
@@ -2183,7 +2202,7 @@ def writer():
                         RP[1] = mono()
                         SWP[0] = True
                     else:
-                        remux(it[1])
+                        remux(it[1], late_audio=len(it) > 4 and it[4] == "late_audio")
                 else:
                     if VIEWER:
                         INIT[0] = it[1]
@@ -2630,6 +2649,13 @@ while not gone():
                 nsk = 0
                 pend = True
                 log("audio and video back in step; rejoining smoothly")
+            if not pend and not SEGSTORE and not TRANSCODE and clock_reset(q, p0, qend, moff, qduration):
+                # Passthrough copies timestamps. Restart at the preceding segment's end before
+                # ffmpeg clamps a backwards jump to one tick per frame and loses the ad clock.
+                moff = qend - p0
+                enq(["remux", "continuing across an HLS timestamp reset (offset %.3fs)" % moff, 0, moff]
+                    + (["late_audio"] if PSK is None else []))
+                sig = None
             if pend and p0 is not None:
                 pend = False
                 lost, plost = plost, False
@@ -2673,7 +2699,8 @@ while not gone():
             stalled = False
             ph = 0
             if p0 is not None:
-                qend = p0 + moff + (q["d"] or tgt)
+                qduration = q["d"] or tgt
+                qend = p0 + moff + qduration
         now = mono()
         SW = max(300.0, 30 * tgt)
         if cur in fbad and last is not None and (not stalled) and (now - fst > 120) and (now - got < 2 * tgt):

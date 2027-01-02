@@ -10,6 +10,10 @@ QUIET = 30.0        # seconds without a caption that are ads: between shows it w
 HINTED = 8.0        # the same after words that lead to a break
 MOST = 300.0        # a longer silence is a program without captions; the longest announced break was 240
 TALK = 200          # characters that came before, so that a program with next to no captions is left alone
+TEXT_LIMIT = 200    # recent characters kept for the hint search
+# Bound checkpoint clocks in seconds. About 17,400 years covers any relative
+# caption clock and the full datetime span used by HLS date ranges in admarks.
+CHECKPOINT_SECONDS = 1 << 39
 STEP = 2.0          # seconds from one picture to the next at most: more is lost video, and nobody knows what was said in it
 LATE = 1.0          # seconds until all pictures shown before one have come: they are sent out of order
 HINT = re.compile(r"\b(STILL (TO COME|AHEAD)|COMING UP|WE('LL| WILL) BE (RIGHT )?BACK|BE RIGHT BACK|WHEN WE (RETURN|COME BACK)"
@@ -39,8 +43,14 @@ class Quiet:
 
     def __init__(self, kept=None):
         self.now, self.last, self.text, self.count, self.early = 0.0, None, "", 0, []
-        if kept:
-            self.now, self.last, self.text, self.count = kept
+        if isinstance(kept, (list, tuple)) and len(kept) == 4:
+            now, last, text, count = kept
+            # A replay can move now below zero or behind the last spoken words.
+            if (type(now) in (int, float) and -CHECKPOINT_SECONDS <= now <= CHECKPOINT_SECONDS
+                    and (last is None or type(last) in (int, float) and 0 <= last <= CHECKPOINT_SECONDS)
+                    and isinstance(text, str) and len(text) <= TEXT_LIMIT
+                    and type(count) is int and 0 <= count < 1 << 64):
+                self.now, self.last, self.text, self.count = kept
 
     def keep(self):
         return [round(self.now, 2), self.last and round(self.last, 2), self.text, self.count]
@@ -54,7 +64,7 @@ class Quiet:
         ready = sorted((x for x in self.early if x[0] < self.now - LATE), key=lambda x: x[0])
         if ready:
             self.early = [x for x in self.early if x[0] >= self.now - LATE]
-            self.text = (self.text + words(b"".join(x[1] for x in ready)))[-200:]
+            self.text = (self.text + words(b"".join(x[1] for x in ready)))[-TEXT_LIMIT:]
         said = words(data).strip()
         if said:
             if self.last is not None and self.now - self.last > MOST:

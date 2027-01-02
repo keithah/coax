@@ -1,4 +1,4 @@
-// Settings, in six sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Outputs (Channels DVR, Kodi, Plex guide data, Jellyfin and Emby Live TV, plus addresses for other players), VPN, Access (sign-in at home, linked devices, Cloudflare Tunnel). Users have their own page.
+// Settings, in seven sections picked from a side menu: General (addresses, region, sports schedules, backups), Guide (where the guide comes from, XMLTV sources), Transcode, Ads, Outputs (Channels DVR, Kodi, Plex guide data, Jellyfin and Emby Live TV, plus addresses for other players), VPN, Access (sign-in at home, linked devices, Cloudflare Tunnel). Users have their own page.
 import { api, routes } from "../api.js";
 import { $, $$, can, esc, icon, toast, toastError, busy, confirmDialog, copyText, fmtAgo } from "../ui.js";
 import { invalidate } from "../state.js";
@@ -28,12 +28,13 @@ const DVR_MAINT = [
 const TABS = [
   ["general", "General", "Addresses, region, sports schedules, backups"],
   ["guide", "Guide", "Where the guide comes from, XMLTV sources"],
-  ["transcode", "Transcode", "Format, Dolby, audio language, limits"],
+  ["transcode", "Transcode", "Format, Dolby, language, limits"],
+  ["ads", "Ads", "Live TV, rewound TV and recordings"],
   ["outputs", "Outputs", "Channels DVR, Kodi, Plex guide data, Jellyfin, Emby"],
   ["vpn", "VPN", "VPN and WARP for provider traffic"],
   ["access", "Access", "Sign-in at home, linked devices and the Cloudflare Tunnel for reaching coax from outside"],
 ];
-if (!can("admin")) for (const t of ["vpn", "access"]) TABS.splice(TABS.findIndex(([id]) => id === t), 1);
+if (!can("admin")) for (const t of ["ads", "vpn", "access"]) TABS.splice(TABS.findIndex(([id]) => id === t), 1);
 let tab = (() => { try { let t = sessionStorage.getItem("coax.settings.tab"); if (t === "vod" || t === "dvr") t = "outputs"; return TABS.some(([id]) => id === t) ? t : "general"; } catch { return "general"; } })();
 
 let langs = { top: 0, languages: [] };
@@ -100,6 +101,7 @@ export async function mount(el) {
     transcode: cfg.transcode || "off",
     transcode_dolby: cfg.transcode_dolby === true,
     quality: qualityOf(cfg),
+    ad_policy: adPolicyOf(cfg),
     recorder: { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 },
     plex_guide: cfg.plex_guide?.enabled === true,
     zap2it: JSON.parse(JSON.stringify(cfg.zap2it?.lineups || [])),
@@ -1072,6 +1074,14 @@ function render() {
     </div></section>
 
 
+    <section class="card" data-tab="ads" data-need="admin"><div class="card-head"><div><h2>Ads in coax's apps</h2><p class="faint small">This server sends these preferences to coax apps. Each app applies the options it supports. Players can skip a break only when they know its end and can seek to it.</p></div></div>
+      <div class="card-body form-grid">
+        <div class="field"><label for="sLiveAds">Live TV</label><select class="input" id="sLiveAds" data-ads="live">${adOptions(d.ad_policy.live, { player: "Use player setting", off: "Off", mute: "Mute", switch: "Switch channels" })}</select>
+          <span class="hint">Apps that support switching can play the selected alternate or previous channel and return when the break ends. Other apps may mute instead.</span></div>
+        <div class="field"><label for="sReplayAds">Rewound TV and recordings</label><select class="input" id="sReplayAds" data-ads="replay">${adOptions(d.ad_policy.replay, { offer: "Show Skip ad", mute: "Mute and show Skip ad", skip: "Skip automatically" })}</select>
+          <span class="hint">Applies while watching behind live and when playing a coax recording.</span></div>
+      </div></section>
+
     ${outputsBoardHtml(d)}
     <section class="card" data-tab="outputs" data-need="admin"><div class="card-head"><div><h2>Channels DVR</h2><p class="faint small">coax's main platform: channels go to it as a custom source with Gracenote guide data. Switch it on or off in the Outputs row above.</p></div></div><div class="card-body form-grid">
       <div class="field"><label for="sDvr">DVR server URL</label><input class="input mono" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" id="sDvr" data-k="dvr" value="${esc(d.dvr)}" placeholder="http://192.168.1.50:8089"><span class="hint">Needed for Gracenote search, shared viewers and recordings. Port is usually 8089.</span></div>
@@ -1503,6 +1513,12 @@ function xsHtml() {
     <button class="btn btn-ghost btn-sm btn-icon btn-danger" data-rmsrc="${i}" ${s.id ? `data-need="admin"` : ""} aria-label="Remove source">${icon("trash")}</button></div>`).join("");
 }
 const tsdbClearHtml = (on) => `<label class="switch"><input type="checkbox" data-tsdbclear ${on ? "checked" : ""}><span class="track"></span><span>Remove the saved key</span></label>`;
+function adPolicyOf(cfg) {
+  return { live: cfg.ad_policy?.live || "player", replay: cfg.ad_policy?.replay || "offer" };
+}
+function adOptions(current, labels) {
+  return Object.entries(labels).map(([v, name]) => `<option value="${v}" ${v === current ? "selected" : ""}>${name}</option>`).join("");
+}
 const QUALITY = [["", "No limit"], ...[1080, 720, 480].map((h) => [`max_height:${h}`, `${h}p`]), ...[12, 8, 6, 4, 3, 2, 1].map((m) => [`max_kbps:${m * 1000}`, `${m} Mbps`])];
 function qualityOptions(limit) {
   const [key, value] = Object.entries(limit || {})[0] || [];
@@ -1850,6 +1866,8 @@ function wire() {
       draft.captions = t.checked;
     } else if (t.matches("[data-tcd]")) {
       draft.transcode_dolby = t.checked;
+    } else if (t.matches("[data-ads]")) {
+      draft.ad_policy[t.dataset.ads] = t.value;
     } else if (t.matches("[data-quality]")) {
       const [key, value] = t.value.split(":");
       draft.quality[t.dataset.quality] = key ? { [key]: Number(value) } : null;
@@ -2029,10 +2047,12 @@ async function save() {
   for (const k of ["keep_days", "max_gb"]) {
     if (d.recorder?.[k] != null && d.recorder[k] !== (Number(cfg.recorder?.[k]) || 0)) recorder[k] = d.recorder[k];
   }
+  const ad_policy = {}, policy = adPolicyOf(cfg);
+  for (const k in policy) if (d.ad_policy[k] !== policy[k]) ad_policy[k] = d.ad_policy[k];
   const access = {}, was = accessOf(cfg);
   if (d.signin_home !== was.signin_home) access.require_signin_at_home = d.signin_home;
   if (d.captions !== was.captions) access.collect_captions = d.captions;
-  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root)];
+  const choices = [...$$("[data-quality]", root), ...$$("[data-rec]", root), ...$$("[data-ads]", root)];
   for (const c of choices) c.disabled = true;   // they show the saved limits after this: one picked meanwhile would be lost
   try {
     cfg = await api.putConfig({
@@ -2042,6 +2062,7 @@ async function save() {
       transcode: d.transcode,
       transcode_dolby: !!d.transcode_dolby,
       quality,
+      ...(Object.keys(ad_policy).length ? { ad_policy } : {}),
       plex_guide: { enabled: !!d.plex_guide },
       zap2it: { lineups: d.zap2it },
       audio_language: d.audio_language || "",
@@ -2077,6 +2098,8 @@ async function save() {
     d.xmltv_sources = JSON.parse(JSON.stringify(cfg?.xmltv_sources || []));   // new sources now have their ids
     d.recorder = { keep_days: Number(cfg.recorder?.keep_days) || 0, max_gb: Number(cfg.recorder?.max_gb) || 0 };
     for (const input of $$("[data-rec]", root)) input.value = d.recorder[input.dataset.rec];
+    d.ad_policy = adPolicyOf(cfg);
+    for (const choice of $$("[data-ads]", root)) choice.value = d.ad_policy[choice.dataset.ads];
     d.quality = qualityOf(cfg);
     for (const place in d.quality) {
       const choice = $(`[data-quality="${place}"]`, root);

@@ -6,6 +6,8 @@ import re
 from datetime import datetime, timezone
 from urllib.parse import urljoin
 
+from app.recordings import emsg
+
 FAIRPLAY = "fairplay"
 WIDEVINE = "widevine"
 KEYFORMATS = {"com.apple.streamingkeydelivery": FAIRPLAY,
@@ -191,6 +193,75 @@ def _lengths(rows: list, ended: bool, target: int, others) -> list:
                     and rows[-1].get("at", math.inf) - after["at"] < SETTLED:
                 return found[:i + 1]
     return found if ended or "at" not in rows[-1] else found[:-1]   # how long the newest is shows with the next one
+
+
+def _timeline(rows, ended, target, others):
+    """Match the EXTINF clock exactly, including rounding and synthetic gaps."""
+    longest = target or max([1] + [int(row["duration"] + 0.5) for row in rows])
+    # Old DASH rows have anonymous intervals. They cannot overrule a decoded cancellation or early return.
+    decoded = any(row.get("mpd") or row.get("emsg") for row in rows)
+    projected = emsg.ranges(rows) if decoded else {}
+    position, video_end, spans = 0.0, 0.0, []
+    for row, (missing, length) in zip(rows, _lengths(rows, ended, longest, others)):
+        while missing > 0.001:
+            part = min(missing, longest)
+            position += round(part, 3)
+            missing -= part
+        ranges = projected.get(row.get("file"), []) if decoded else row.get("ads", [])
+        for start, end in sorted(ranges):
+            start = round(position + max(0, start), 3)
+            end = round(position + min(length, row["duration"], end), 3)
+            if start >= end:
+                continue
+            if spans and start <= spans[-1][1]:
+                spans[-1][1] = max(end, spans[-1][1])
+            else:
+                spans.append([start, end])
+        # A duration stretched over a discontinuity adds no saved picture.
+        video_end = round(position + min(length, row["duration"]), 3)
+        position += round(length, 3)
+    return spans, video_end
+
+
+def ads(rec, read):
+    """A player can change variants at any time. Offer only what every saved variant agrees on."""
+    tracks = [t for t in rec["tracks"] if t.get("url") != ""]
+    saved = {}
+
+    def rows(track):
+        key = track["id"]
+        if key not in saved:
+            saved[key] = read(key)
+        return saved[key]
+
+    ended = rec["state"] != "recording"
+    edge = math.inf
+    common = None
+    for track in tracks:
+        if track["kind"] != "video" or not rows(track):
+            continue
+        spans, video_end = _timeline(rows(track), ended, track.get("target"),
+                                     lambda: [rows(t) for t in tracks if t != track])
+        edge = min(edge, video_end)
+        if common is None:
+            common = spans
+        else:
+            overlap, i = [], 0
+            for start, end in spans:
+                while i < len(common) and common[i][1] <= start:
+                    i += 1
+                while i < len(common) and common[i][0] < end:
+                    left, right = common[i]
+                    overlap.append([max(start, left), min(end, right)])
+                    if right > end:
+                        break
+                    i += 1
+            common = overlap
+        if not common:
+            return []
+    # A growing break can move with the shortest variant on every refresh.
+    return [{"start": start, "end": end, "by": "source", "skip": ended or end < edge}
+            for start, end in common or []]
 
 
 def media(rows: list, system: str, ended: bool, address, target: int = 0, others=list) -> str:

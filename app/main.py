@@ -391,7 +391,8 @@ def main(argv=None):
     try:
         importlib.import_module("app.cleanup").start(store, os.path.dirname(os.path.abspath(path)),
                                                     prune_recordings=app.recorders.prune,
-                                                    prune_history=app.playing.prune)
+                                                    prune_history=app.playing.prune,
+                                                    prune_markers=app.ads.history.prune)
     except Exception:  # noqa: BLE001 - cleanup is optional
         log.exception("cleanup scheduler failed to start")
     resume_recordings(app)   # not before the port is coax's: another coax may be running, recording the same
@@ -430,6 +431,7 @@ def main(argv=None):
         app.home_https = None
 
     stopping = threading.Event()
+    threading.Thread(target=app.ads.history.persist, args=(stopping,), name="ad-markers", daemon=True).start()
 
     def stop(signum, _frame):
         if stopping.is_set():
@@ -447,6 +449,7 @@ def main(argv=None):
     try:
         httpd.serve_forever(poll_interval=0.5)
     finally:
+        stopping.set()
         httpd.server_close()
         app.recorders.close()
         if app.tunnel is not None:
@@ -497,6 +500,7 @@ def main(argv=None):
                     except Exception:  # noqa: BLE001
                         log.exception("error stopping the hub")
                     break
+        app.ads.history.flush()
         log.info("coax stopped")
     return 0
 

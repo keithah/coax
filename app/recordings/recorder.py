@@ -16,7 +16,8 @@ import traceback
 from contextlib import nullcontext
 from urllib.parse import urljoin
 
-from app import drmrelay
+from app import adbreaks, drmrelay
+from app.recordings import emsg
 from app.recordings import dash, hls
 from app.recordings.store import Full
 
@@ -256,6 +257,8 @@ class _Track:
 
     def __init__(self, track_id, now, last=None, through=0.0):
         self.id = track_id
+        self.marks = None
+        self.history_tags = None
         self.url = None         # None until a master lists this track
         self.last = last        # the number of the last segment saved
         self.through = through  # about when that segment ended on the source
@@ -313,6 +316,8 @@ class _Member:
         self.joined = rec["start"]      # what ended by then is not part of it; -inf: it began with the reader
         self.listed = {track["id"] for track in rec["tracks"]}
         self.last, self.keys = {}, {}   # track id -> the number and the key lines of its last segment here
+        self.mpd = {}
+        self.dates = {}                 # last confirmed HLS ranges written per track
         self.inits = set()              # the init segments put in its folder
         self.known = (set(rec["systems"]), set(rec["key_ids"]), rec.get("rotating", False))
         self.written = self.known       # what recording.json has of it
@@ -330,6 +335,7 @@ class _Reader:
         self.thread = None
         self.provider, self.entry = provider, entry   # None after a restart, until _ask looks them up
         self.copy = recs[0]["copy"]     # hls.COPIES: only the keys of its systems count
+        self.dash_seen = False
         self.address = self.manifest = None     # of a DASH source: its address, and the manifest _ask read
         self.stored = []                # the tracks as every recording lists them
         for track in (track for rec in recs for track in rec["tracks"]):
@@ -528,6 +534,9 @@ class _Reader:
         manifest, self.manifest = self.manifest, None   # what _ask has just read
         if self.copy == hls.WIDEVINE and not asked:     # at every poll, however seldom the addresses are asked for
             manifest = self._read_manifest()
+        if manifest and self.owner.history and not self.dash_seen and adbreaks.dash_cues(manifest[0].encode()):
+            self.owner.history.note((self.provider_id, self.stream), "dash-scte35")
+            self.dash_seen = True
         for track in self.tracks:
             if self.stopped.is_set():
                 return math.inf
@@ -538,6 +547,14 @@ class _Reader:
                 failed, track.unreadable, track.behind = True, None, None
                 self._trouble("the playlist of %s did not answer, trying again" % track.id)
                 continue
+            # Video already parses cues in _mark. Audio can carry its own
+            # markers, so recheck it only when the marker tags change.
+            if self.copy != hls.WIDEVINE and self.owner.history and not track.id.startswith("v"):
+                tags = tuple(line for line in media[0].splitlines()
+                             if line.startswith("#") and any(k in line for k in ("CUE-", "DATERANGE", "SCTE35")))
+                if tags and tags != track.history_tags:
+                    self.owner.history.manifest((self.provider_id, self.stream), media[0])
+                track.history_tags = tags
             try:
                 text, segments = self._read(track, media)
             except ValueError:
@@ -575,11 +592,58 @@ class _Reader:
             self.ask_at, self.ask_wait = 0.0, POLL
         return min(more, default=math.inf)
 
+    def _mark(self, track, text, segments):
+        """Only the timed part actually kept in each segment, even on undated HLS."""
+        sequence = _SEQUENCE.search(text)
+        first = int(sequence.group(1)) if sequence else 0
+        marks = track.marks
+        if marks is None or marks.last is None or not first <= marks.last + 1 <= first + len(segments):
+            # A gap loses cue continuity, but an ID-only return can still close a dated break.
+            ranges = marks.ranges if marks and marks.last is not None and first > marks.last else {}
+            history = self.owner.history
+            feed = self.provider_id, self.stream
+            marks = track.marks = adbreaks.admarks.Marks(observe=(lambda kind: history.note(feed, kind)) if history else None)
+            marks.ranges = ranges
+        try:
+            dates = marks.playlist([line.strip() for line in text.splitlines()],
+                                   [{"n": first + i, "d": s["duration"]} for i, s in enumerate(segments)], planned=False, retain=adbreaks.NEAR)
+        except (ValueError, ArithmeticError, OSError, LookupError, TypeError):
+            track.marks = None
+            return
+        if dates:
+            def remember(member):
+                if track.id in member.last and dates != member.dates.get(track.id):
+                    try:
+                        self.store.add_dates(member.id, track.id, dates)
+                        member.dates[track.id] = dates
+                    except (OSError, ValueError, TypeError) as error:
+                        self._failed(error)
+
+            with self.lock:
+                self._each(remember)
+        for i, segment in enumerate(segments):
+            length = segment["duration"]
+            cues, dated = [], []
+            for start, end, _, *kind in marks.of.get(first + i, ()):
+                if kind and kind != ["cue"]:  # planned ends cannot support a recording skip
+                    continue
+                if end is not None and max(0, start) < min(length, end) and end - start <= adbreaks.admarks.LONGEST:
+                    (cues if kind == ["cue"] else dated).append([max(0, start), min(length, end)])
+            if cues or dated:
+                segment["ads"] = cues + dated
+            if dated and "at" in segment:
+                # The timeline can lose its dates when the audio track is undated.
+                segment["dated_ads"] = [segment["at"], len(cues)]
+
     def _read(self, track, media):
         """(the playlist, its segments) of one track. A DASH one's playlist is just what is asked of it later."""
         if self.copy != hls.WIDEVINE:
-            return media[0], hls.segments(*media)
-        target, segments = dash.playlist(*media, track.url, self.owner.clock.time())
+            segments = hls.segments(*media)
+            if track.id.startswith("v"):
+                self._mark(track, media[0], segments)
+            return media[0], segments
+        events = []
+        target, segments = dash.playlist(*media, track.url, self.owner.clock.time(), events)
         first = dash.first_number(segments, track.known)
         if segments and track.known and segments[-1]["at"] < track.known[-1][1] - dash.EDGE:
             # An old manifest from a cache says nothing about the numbers, unless the source has set its clock back.
@@ -588,6 +652,17 @@ class _Reader:
                 return self._numbered(target, first), []
             track.gap = True
         track.stale = None
+        if events:
+            def remember(member):
+                if events != member.mpd.get(track.id):
+                    try:
+                        self.store.add_mpd(member.id, track.id, events)
+                        member.mpd[track.id] = events
+                    except (OSError, ValueError, TypeError) as error:
+                        self._failed(error)
+
+            with self.lock:
+                self._each(remember)
         if segments:
             track.known = [(first + i, segment["at"], segment["duration"]) for i, segment in enumerate(segments)]
         return self._numbered(target, first), segments
@@ -800,6 +875,10 @@ class _Reader:
         if got is None:
             return False
         segment, body = got
+        if track.id.startswith("v") and "zero" in segment:
+            events = emsg.events(body, segment)
+            if events:
+                segment = dict(segment, emsg=events)
         with self.lock:
             self._each(lambda member: self._keep(member, track, number, segment, body, end))
             track.last, track.through, track.gap, track.before = number, end, False, self._place(track, segment)
@@ -837,7 +916,7 @@ class _Reader:
         self.store.append(member.id, track.id, {
             "file": name, "duration": segment["duration"], "keys": keys, "map": init,
             "discontinuity": segment["discontinuity"] or track.gap or number != track.last + 1
-            or before not in (None, number - 1), **{key: segment[key] for key in ("at", "zero") if key in segment}})
+            or before not in (None, number - 1), **{key: segment[key] for key in ("at", "zero", "ads", "emsg", "dated_ads") if key in segment}})
         member.last[track.id], member.keys[track.id] = number, keys
 
     def _put(self, member, name, body, having):
@@ -859,7 +938,8 @@ def _show(program):
 class Recorders:
     """The recordings in progress. One Store and one Relay, shared by every thread."""
 
-    def __init__(self, store, relay, config_get, fetch=None, clock=time):
+    def __init__(self, store, relay, config_get, fetch=None, clock=time, history=None):
+        self.history = history
         self.store, self.relay, self.config_get = store, relay, config_get
         self._fetch, self.clock = fetch or fetch_source, clock
         self._lock = threading.Lock()

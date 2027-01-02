@@ -57,7 +57,7 @@ def _ids(items):
     return {str(x.get("id")) for x in items or [] if isinstance(x, dict) and x.get("id") is not None}
 
 
-def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, prune_recordings=None):
+def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, prune_recordings=None, prune_markers=None):
     """One cleanup pass. Returns the number of files removed."""
     now = time.time() if now is None else now
     removed = 0
@@ -167,6 +167,12 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, prune_recordings=None):
     except OSError:
         pass
 
+    try:
+        if prune_markers is not None:
+            prune_markers(now)
+    except Exception:  # noqa: BLE001 - the rest of the cleanup goes on
+        log.exception("cleanup: could not delete expired ad markers")
+
     # Recordings past the limits in Settings > General > Recordings (0: no limit). Also done after each recording.
     try:
         if prune_recordings is not None:
@@ -189,11 +195,11 @@ def run(cfg, data_dir, tmp_dir=TMP_DIR, now=None, prune_recordings=None):
     return removed
 
 
-def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None, prune_history=None):
+def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None, prune_history=None, prune_markers=None):
     def loop():
         while not _STOP.is_set():
             try:
-                n = run(store.get(), data_dir, prune_recordings=prune_recordings)
+                n = run(store.get(), data_dir, prune_recordings=prune_recordings, prune_markers=prune_markers)
                 if n:
                     log.info("cleanup: removed %d old file%s", n, "" if n == 1 else "s")
             except Exception:  # noqa: BLE001 - cleanup never takes coax down

@@ -711,23 +711,27 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
         part = lambda first: re.search(r"^%s.*?^}\n" % re.escape(first), src, re.S | re.M).group(0)
         got = run("""
             const root = null, none = () => {}, stored = { home: null, away: null }, sent = [], selects = { home: {}, away: {} };
-            const $ = (q) => selects[/quality="(.*)"/.exec(q)?.[1]] || null, $$ = (q) => q === "[data-quality]" ? Object.values(selects) : [];
+            const ads = ["live", "replay"].map(key => ({ dataset: { ads: key } }));
+            const $ = (q) => selects[/quality="(.*)"/.exec(q)?.[1]] || null, $$ = (q) => q === "[data-quality]" ? Object.values(selects) : q === "[data-ads]" ? ads : [];
             const esc = String, can = () => true, toast = none, keyHint = none, keySaved = none, jfKeySaved = none, jfSignedIn = none;
             const [invalidate, reloadDvrAdminIfDestChanged, drawSave, loadPlexStatus, loadJellyfinStatus, loadEmbyStatus, drawGuide] = Array(7).fill(none);
             const warnAt = (...x) => { throw new Error(x.join()); }, toastError = (_t, e) => { throw e; }, location = { port: "" };
-            const config = () => ({ quality: structuredClone(stored) });
-            const api = { putConfig: async (body) => { sent.push(body.quality); locked.push(selects.home.disabled && selects.away.disabled);
-              if (fail) throw new Error("refused"); Object.assign(stored, body.quality); return config(); } };
+            const policy = { live: "player", replay: "offer" }, policies = [];
+            const config = () => ({ quality: structuredClone(stored), ad_policy: { ...policy } });
+            const api = { putConfig: async (body) => { sent.push(body.quality); policies.push(body.ad_policy); locked.push(selects.home.disabled && selects.away.disabled && ads.every(c => c.disabled));
+              if (fail) throw new Error("refused"); Object.assign(policy, body.ad_policy); Object.assign(stored, body.quality); return config(); } };
             let cfg = config(), dirty, tab = "", fail = false;
             const locked = [];
             """ + re.search(r"^const fixUrl = .*?^}\n", src, re.S | re.M).group(0)
-            + "".join(part("function %s(" % f) for f in ("sourceOut", "accessOf", "qualityOf")) + part("const QUALITY = ") + part("async function save(") + """
+            + "".join(part("function %s(" % f) for f in ("sourceOut", "accessOf", "qualityOf", "adPolicyOf")) + part("const QUALITY = ") + part("async function save(") + """
             const page = { base_url: "http://192.168.1.5:7780", dvr: "", xmltv_sources: [], regions: [], zap2it: [], backups: {}, egress: {},
-              jellyfin: { url: "" }, emby: { url: "" }, ...accessOf(cfg), quality: config().quality };
+              jellyfin: { url: "" }, emby: { url: "" }, ...accessOf(cfg), quality: config().quality, ad_policy: adPolicyOf(cfg) };
             let draft = page;
             (async () => {
               stored.away = { max_kbps: 4000 };                    // another page
               draft.quality.home = { max_height: 720 };
+              policy.live = "switch";
+              draft.ad_policy.replay = "skip";
               await save();
               const shown = { ...draft.quality, away_shown: selects.away.innerHTML };
               stored.home = { max_height: 480 };                   // and again
@@ -735,9 +739,14 @@ const shown = () => (body.innerHTML.match(/<\\/span>(On|Off|Error|Getting ready)
               draft.quality.away = null;
               await save();
               fail = true;
+              draft.ad_policy.live = ads[0].value = "mute";
               await save().catch(() => {});
-              console.log(JSON.stringify({ sent, stored, shown, locked, open: !selects.home.disabled && !selects.away.disabled }));
+              console.log(JSON.stringify({ sent, stored, shown, locked, policy, policies, ads, draftPolicy: draft.ad_policy, open: ads.every(c => !c.disabled) && !selects.home.disabled && !selects.away.disabled }));
             })();""")
+        self.assertEqual(got["policies"], [{"replay": "skip"}, None, None, {"live": "mute"}])
+        self.assertEqual(got["draftPolicy"], {"live": "mute", "replay": "skip"})
+        self.assertEqual([c["value"] for c in got["ads"]], ["mute", "skip"])
+        self.assertEqual(got["policy"], {"live": "switch", "replay": "skip"})
         self.assertEqual(got["sent"], [{"home": {"max_height": 720}}, {}, {"away": None}, {}])
         self.assertEqual((got["locked"], got["open"]), ([True] * 4, True))     # no choice is lost to the answer
         self.assertEqual(got["stored"], {"home": {"max_height": 480}, "away": None})
@@ -905,13 +914,19 @@ showTest({ok:true, streams:4, skipped_invalid:1});
     def test_refresh_after_bridge_edits(self):
         src = source("providers.js")
         fn = re.search(r"^function bridgeRefreshNeeded\(.*?^}\n", src, re.S | re.M).group(0)
-        self.assertIn("if (bridgeRefreshNeeded(p, saved))", src)
+        self.assertIn("if (bridgeRefreshNeeded(p, b))", src)
         self.assertEqual(run(fn + """
 const p = {server:"http://fc", bridges:[{url:"http://wv", max_streams:8, format:"auto"}]};
 console.log(JSON.stringify([p, {...p, bridges:[]}, {...p, server:"http://moved"},
   {...p, bridges:[{...p.bridges[0],format:"ts"}]}, {...p, bridges:[...p.bridges, {url:"http://extra"}]},
   {...p, bridges:[{...p.bridges[0],max_streams:2}]}, {server:p.server}].map(b => bridgeRefreshNeeded(p,b))));
 """), [False, True, True, True, True, False, False])
+
+        self.assertEqual(run(fn + """
+const p = {server:"http://fc", bridges:[], external_token:"masked", external_mixed:true};
+console.log(JSON.stringify([p, {...p, external_token:"new"}, {...p, external_token:""},
+  {...p, external_mixed:false}].map(b => bridgeRefreshNeeded(p,b))));
+"""), [False, True, True, True])
 
     def test_fc_stream_pill_text_and_escaping(self):
         fn = re.search(r"^const fcPill = .*?;\n", source("channels.js"), re.S | re.M).group(0)
@@ -1468,6 +1483,13 @@ console.log(JSON.stringify([opened.title, opened.foot, opened.focused]));""" % s
         return run("const cfg = {}; const location = { hash: %s };" % json.dumps(address) + tabs + fn
                    + "console.log(JSON.stringify([askedTab(), TABS.map(([id, name]) => id + ':' + name)]))")
 
+    def test_ads_has_its_own_settings_section(self):
+        tab, tabs = self.asked_tab("#/settings/ads")
+        self.assertEqual(tab, "ads")
+        self.assertIn("ads:Ads", tabs)
+        for control in ("sLiveAds", "sReplayAds"):
+            self.assertEqual(self.card_with(f'id="{control}"')[0], tab)
+
     def test_settings_has_an_outputs_section_and_no_dvr_or_vod_one(self):
         tab, tabs = self.asked_tab("#/settings/outputs")
         self.assertEqual(tab, "outputs")
@@ -1993,14 +2015,14 @@ const api = { putConfig: async (body) => { sent.push(body.mail); return { mail: 
         js = source("settings.js")
         fn = "".join(re.search(r"^%s.*?\n" % re.escape(head), js, re.S | re.M).group(0)
                      for head in ("const fixUrl", "const urlOk"))
-        for name in ("sourceBad", "sourceOut", "accessOf", "qualityOf"):
+        for name in ("sourceBad", "sourceOut", "accessOf", "qualityOf", "adPolicyOf"):
             fn += re.search(r"^function %s\(.*?^}\n" % name, js, re.S | re.M).group(0)
         fn += re.search(r"^async function save\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const location = { port: '' }; const calls = []; let dirty = true, root = {}, tab = '';"
                  "let cfg = { server: { base_url: 'http://old:7780' } };"
                  "let draft = { base_url: 'http://new:7780', dvr: '', port: 7780, xmltv_sources: [], regions: [], timezone: '',"
                  " transcode: 'off', backups: {}, thesportsdb_key: '', thesportsdb_clear: false, egress: { endpoints: [] },"
-                 " jellyfin: {}, emby: {}, quality: {}, recorder: { keep_days: 7, max_gb: 45 } };"
+                 " jellyfin: {}, emby: {}, quality: {}, ad_policy: adPolicyOf(cfg), recorder: { keep_days: 7, max_gb: 45 } };"
                  "const api = { putConfig: async (b) => { calls.push(b.recorder); return { server: b.server, recorder: { keep_days: 14, max_gb: 45 } }; } };"
                  "const $ = () => null, $$ = () => []; const noop = () => {};"
                  "const invalidate = noop, drawSave = noop, toast = noop, loadPlexStatus = noop, loadJellyfinStatus = noop,"
@@ -2681,12 +2703,13 @@ const pollNotes = () => out.push("notes"), refreshNetwork = async () => out.push
 setImmediate(() => console.log(JSON.stringify(out)));""" % script)
         self.assertEqual(got, ["wait", True, "wait", True, "Sam", "route", False, "health"])
 
-    def test_settings_has_access_for_an_admin_only(self):
+    def test_settings_has_ads_vpn_and_access_for_an_admin_only(self):
         script = "let cfg = {};" + re.search(r"^const TABS = \[.*?^let tab", source("settings.js"), re.S | re.M).group(0)[:-len("let tab")] \
             + "console.log(JSON.stringify(TABS.map(([id]) => id)))"
         tabs = self.as_role("admin", script)
-        self.assertIn("access", tabs)
-        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t not in ("vpn", "access")])
+        admin = {"ads", "vpn", "access"}
+        self.assertTrue(admin.issubset(tabs))
+        self.assertEqual(self.as_role("manager", script), [t for t in tabs if t not in admin])
 
     def test_admin_controls_are_marked(self):
         marks = {

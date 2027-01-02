@@ -44,7 +44,7 @@ from app import clientapi
 from app import config as configmod
 from app import drmrelay, rewind
 from app import invites as invitesmod
-from app import adbreaks, captionlog, playing
+from app import adbreaks, admarkers, captionlog, playing
 from app.providers import fcsources
 from app import renditions
 from app import viewers
@@ -377,12 +377,13 @@ class App:
         self.refresh_pending = set()
         self.dvr = None             # app.channels_dvr.Syncer, set by main (created on demand otherwise)
         self.drm = drmrelay.Relay()
-        self.ads = adbreaks.Ads()
+        self.ads = adbreaks.Ads(admarkers.History(store.data_dir))
         self.playing = playing.Plays(os.path.join(store.data_dir, "device-history.db"), self.devices.registered)
         self.devices.on_removed = self.playing.prune
-        self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get)
+        self.recorders = recorder.Recorders(Store(store.get()["recorder"]["root"]), self.drm, store.get, history=self.ads.history)
         self.recorders.ended = self._recording_ended
         if hub is not None:
+            hub.markers = self.ads.history
             hub.outside = lambda: self.drm.held() + self.recorders.active()
         self.jellyfin = None        # app.jellyfin.Jellyfin, set by main
         self.emby = None            # app.emby.Emby, set by main
@@ -3407,18 +3408,26 @@ class Handler(BaseHTTPRequestHandler):
         body, uid, channel, batch = self._caption_batch()
         try:
             date = None if body.get("date") is None else captionlog.seconds(body["date"], adbreaks.LATEST)
+            segment = body.get("segment")
+            if segment is not None:
+                if (batch["stream"] != "hls" or date is not None or body.get("pts")
+                        or not isinstance(segment, dict) or type(segment.get("seq")) is not int
+                        or not 0 <= segment["seq"] < 2**53):
+                    raise ValueError("expected a clear HLS segment without a date or PTS")
+                segment = (segment["seq"], captionlog.seconds(segment.get("offset")))
             if type(body.get("pts", False)) is not bool:
                 raise ValueError("pts must be true or false")
         except ValueError as exc:
             raise bad_request(str(exc))
         if self.app.store.get()["access"]["collect_captions"]:
             captionlog.keep(self.app.store.data_dir, channel, batch)
+        skip = body.get("skip") is True
         if batch["stream"] in ("ts", "hls"):
             hub = self.app.hub
             return {"ads": hub.clear_ads(channel, batch["stream"], batch["at"], date, self.device and self.device["id"],
-                                         body.get("pts", False)) if hub else []}
+                                         body.get("pts", False), skip, segment) if hub else []}
         viewer = self.app.drm.viewer(self.user, self.device, self.client_address[0])
-        return {"ads": self.app.ads.during(viewer, int(uid), batch, date)}
+        return {"ads": self.app.ads.during(viewer, int(uid), batch, date, skip, body.get("dash"))}
 
     def h_client_playing(self):
         """What the caller's app plays, how far it is and how well: every playing.EVERY seconds, and at each change."""
@@ -3504,7 +3513,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _drm_source(self, uid, system, step, starts=False, repeats=False, fc_states=None):
-        """(channel name, provider, FastChannels entry, addresses) of a channel some lineup lists, or 404. A play stays
+        """(channel name, provider, FastChannels entry, addresses, manifest kind) of a channel some lineup lists, or 404. A play stays
         with the stream it started with, whatever the first one is by now: another one has other keys. It starts on the
         first whose source is not full, of those that go with the key fields the channel list gave the app; else 409."""
         self._drm_asked = time.monotonic()
@@ -3513,20 +3522,21 @@ class Handler(BaseHTTPRequestHandler):
         if found is None:
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
-        sources = [row for row in pvr.drm_sources(cfg, found[0], fc_states) if row[2] == system]
+        sources = [row for row in pvr.drm_options(cfg, found[0], fc_states) if row[2] == system]
         play = (self.user, self.device["id"] if self.device else self.client_address[0], int(uid), system)
         if starts and sources:
             def fields(row):
                 # Not req_data: a FairPlay player sends its raw key request to coax's own address (54 of 54 channels on
                 # several services differ in it, and in nothing else).
-                return [pvr.relay_drm(*row[3:])[system][1].get(key) for key in pvr._RELAY_KEYS
+                return [row[6].get(key) for key in pvr._RELAY_KEYS
                         if not (system == "fairplay" and key == "req_data")]
             me = self.app.drm.viewer(self.user, self.device, self.client_address[0])
 
             def take(row):
                 self._drm_stream = row[1]
                 return self._claim(row, lambda: self._drm_play(uid, found[1], system), me) and [row]
-            sources = self._first_free([row for row in sources if fields(row) == fields(sources[0])], take, found[1], me)
+            required = fields(sources[0])
+            sources = self._first_free([row for row in sources if fields(row) == required], take, found[1], me)
             if not sources:
                 self._drm_failed(found[1], system, step, recorder.SOURCE_FULL)
                 raise ApiError(409, recorder.SOURCE_FULL)
@@ -3535,7 +3545,7 @@ class Handler(BaseHTTPRequestHandler):
             self._drm_failed(found[1], system, step, "the channel has no such stream, or no longer the one this play started with", repeats)
             raise not_found("this channel is not available with %s" % system)
         self._drm_stream = source   # what _drm_play counts
-        provider, entry = next(row[3:] for row in sources if row[1] == source)
+        provider, entry, kind, _wire = next(row[3:] for row in sources if row[1] == source)
         if provider.get("external_token"):
             fc = lazy("app.providers.fastchannels")
             generation = (fc.base(provider), fc.resets(provider["id"]))
@@ -3549,7 +3559,8 @@ class Handler(BaseHTTPRequestHandler):
             if slot.get("generation") != generation:
                 raise ApiError(409, "Start the manifest again for this tune")
             entry = dict(entry, tune=slot["answer"])
-        return found[1], provider, entry, drmrelay.addresses(provider, entry, system)
+            kind = entry["tune"]["kind"]
+        return found[1], provider, entry, drmrelay.addresses(provider, entry, system), kind
 
     def _drm_addresses(self, name, provider, entry, system, step):
         addresses = entry and drmrelay.addresses(provider, entry, system)
@@ -3648,7 +3659,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("as can only be json")
         step = "manifest update" if own else "manifest"
         states, kept = {}, []
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=not own, repeats=own,
+        channel, provider, entry, found, kind = self._drm_source(uid, system, step, starts=not own, repeats=own,
                                                           fc_states=states)
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
@@ -3667,12 +3678,15 @@ class Handler(BaseHTTPRequestHandler):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
         self._drm_play(uid, channel, system, self._drm_asked)
         if not own:
-            self._ads_in(uid, provider, url)
+            direct_dash = system == "widevine" and isinstance(url, str) and kind == "dash"
+            self._ads_in(uid, provider, url, direct_dash=direct_dash)
         self._remember_rewind(provider, entry, system, states, kept, early)
         if relay:
             url = self._drm_playlist(uid, system, provider, url, "live")
         if isinstance(url, bytes):
             if own:
+                if adbreaks.dash_cues(url):
+                    self.app.ads.history.note(self._drm_stream, "dash-scte35")
                 return self._send_bytes(200, url, "application/dash+xml", {"Cache-Control": "no-store"})
             token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
             url = "%s/client/v1/drm/%s/%s/manifest.mpd%s" % (self._xc_base(), uid, system, "?t=" + token if token else "")
@@ -3690,12 +3704,13 @@ class Handler(BaseHTTPRequestHandler):
             headers["X-Coax-Content-ID"] = found["content_id"]
         self._send_bytes(302, b"", "text/plain", headers)
 
-    def _ads_in(self, uid, provider, url, proxies=None):
+    def _ads_in(self, uid, provider, url, proxies=None, direct_dash=False):
         """h_client_ads looks for the ads in what the player gets now."""
-        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
+        self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url,
+                          proxies, self._drm_stream, direct_dash=direct_dash)
 
     def h_client_drm_caption(self, uid, key, number, start):
-        channel, provider, _, found = self._drm_source(uid, "widevine", "caption", repeats=True)
+        channel, provider, _, found, _kind = self._drm_source(uid, "widevine", "caption", repeats=True)
         if not found or key not in found.get("captions", {}):
             raise not_found("unknown caption segment")
         with self._drm_step(channel, "widevine", "caption", repeats=True):
@@ -3727,7 +3742,7 @@ class Handler(BaseHTTPRequestHandler):
             raise bad_request("as can only be json")
         step = "manifest through WARP"
         states, kept = {}, []
-        channel, provider, entry, found = self._drm_source(uid, system, step, starts=True, fc_states=states)
+        channel, provider, entry, found, kind = self._drm_source(uid, system, step, starts=True, fc_states=states)
         with self._drm_starting():
             if self._warp() is None:
                 self._drm_failed(channel, system, step, "no WARP endpoint can be used")
@@ -3736,7 +3751,7 @@ class Handler(BaseHTTPRequestHandler):
                 url = self.app.drm.manifest(provider, found, history=kept)
         self._remember_rewind(provider, entry, system, states, kept)
         self._ads_in(uid, provider, url, self._warp())
-        dash = isinstance(url, bytes) or lazy("app.pvr").relay_drm(provider, entry)[system][0] == "dash"
+        dash = isinstance(url, bytes) or kind == "dash"
         if isinstance(url, bytes):   # FastChannels' own manifest has its address there, which only coax asks
             url = drmrelay.at_fastchannels(provider, found["manifest"])
         url = self._drm_playlist(uid, system, provider, url, "warp", "mpd" if dash else "m3u8")
@@ -3761,7 +3776,7 @@ class Handler(BaseHTTPRequestHandler):
         if live and system != "fairplay":
             raise not_found("no such file")
         states, kept = {}, []
-        channel, provider, entry, addresses = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
+        channel, provider, entry, addresses, _kind = self._drm_source(uid, system, "stream", repeats=True, fc_states=states)
         found, proxies = self.app.renditions.url("drm/" + uid, name), None if live else self._warp()
         if found is None or found[1][0] != provider["id"] or (live and not name.endswith(".m3u8")) \
                 or (under is None) == name.endswith(".dir"):
@@ -3795,6 +3810,8 @@ class Handler(BaseHTTPRequestHandler):
                     provider, url, origin[1], drmrelay.MAX_MANIFEST if is_mpd else renditions.MAX_PLAYLIST if is_list
                     else renditions.MAX_SEGMENT, asked, proxies, jar())
             if is_mpd:
+                if adbreaks.dash_cues(body):
+                    self.app.ads.history.note(self._drm_stream, "dash-scte35")
                 files = {name}
                 def own(address, ending, rest=""):
                     # Beside the manifest, as a playlist's: a device can reach coax at another address than the Base URL.
@@ -3812,6 +3829,9 @@ class Handler(BaseHTTPRequestHandler):
                 if moved and origin[1]:   # the player asks this address again; FastChannels' own is asked there each time
                     self.app.renditions.move("drm/" + uid, name, moved)
                 code, part = 200, None
+            if is_list:
+                playlist = body.decode("utf-8", "replace")
+                self.app.ads.history.manifest(self._drm_stream, playlist)
             if is_list and live and b"#EXT-X-DEFINE" in body:   # one only the first version was looked at for
                 return self._send_bytes(302, b"", "text/plain", {"Location": at, "Cache-Control": "no-store"})
             if is_list:
@@ -3851,7 +3871,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_raw(code, body, renditions.TYPES.get(ending, renditions.TYPES["bin"]), headers)
 
     def h_client_drm_certificate(self, uid):
-        channel, provider, entry, found = self._drm_source(uid, "fairplay", "certificate")
+        channel, provider, entry, found, _kind = self._drm_source(uid, "fairplay", "certificate")
         self._send_certificate(channel, provider, entry, found)
 
     def _send_certificate(self, name, provider, entry, found):
@@ -3894,7 +3914,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def h_client_drm_license(self, uid, system):
         key_request = self._key_request()
-        channel, provider, entry, _found = self._drm_source(uid, system, "license")
+        channel, provider, entry, _found, _kind = self._drm_source(uid, system, "license")
         body = self._license(channel, provider, entry, system, key_request)
         self._drm_play(uid, channel, system, self._drm_asked)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
@@ -4092,11 +4112,16 @@ class Handler(BaseHTTPRequestHandler):
         return clientapi.mint(self.app.identity["key"], self.device["id"], rec["id"],
                               rec["end"] - rec["start"] + clientapi.MEDIA_FOR, clientapi.RECORDING)
 
-    def _fairplay_content_id(self, rec):
-        """The content ID FastChannels names for the recording's FairPlay key, or None."""
-        content_id = (self._recording_entry(rec)[1] or {}).get("fairplay_content_id")
-        # It goes into a header.
-        return content_id if isinstance(content_id, str) and re.fullmatch("[!-~]+", content_id) else None
+    def _recording_fairplay(self, rec):
+        """Use the recorded feed even if another feed now leads the live channel."""
+        provider, entry = self._recording_entry(rec)
+        live = lazy("app.pvr").relay_drm(provider, entry).get("fairplay") if entry else None
+        fields = live[1] if live else {}
+        # Both answers must use the same header-safe content ID.
+        for value in ((entry or {}).get("fairplay_content_id"), fields.get("content_id")):
+            if isinstance(value, str) and re.fullmatch("[!-~]+", value):
+                return value, fields.get("req_data")
+        return None, fields.get("req_data")
 
     def h_client_recordings_play(self, rec_id):
         rec = self._any_recording(rec_id)
@@ -4113,12 +4138,15 @@ class Handler(BaseHTTPRequestHandler):
                    "manifest_url": base + self._recording_address(rec_id, system, token)("master.m3u8")}
             if system == "fairplay":
                 drm["certificate_url"] = at + "certificate"
+                content_id, req_data = self._recording_fairplay(rec)
+                if content_id:
+                    drm["content_id"] = content_id
+                if req_data:
+                    drm["req_data"] = req_data
             drm["license_url"] = at + "license"
-            content_id = system == "fairplay" and self._fairplay_content_id(rec)
-            if content_id:
-                drm["content_id"] = content_id
             streams.append({"kind": "hls", "drm": drm})
         self._send_json(200, {"streams": streams, "position": view["position"], "duration": view["duration"],
+                              "ads": self._recordings_call("read recording " + rec_id, self.app.recorders.store.ads, rec),
                               "in_progress": view["state"] == "recording"})
 
     def h_client_recordings_master(self, rec_id, system):
@@ -4126,7 +4154,7 @@ class Handler(BaseHTTPRequestHandler):
         self._drm_ended()   # as in h_stream
         self._needs_system(rec, system)
         headers = {"Cache-Control": "no-store"}
-        content_id = system == "fairplay" and self._fairplay_content_id(rec)
+        content_id = system == "fairplay" and self._recording_fairplay(rec)[0]
         if content_id:
             headers["X-Coax-Fairplay-Content-Id"] = content_id
         # A quality level with nothing saved (never with the keys its copy needs) would be a variant no player can play.
@@ -5243,6 +5271,7 @@ class Handler(BaseHTTPRequestHandler):
         """A settings save by an account below admin (body, changed in place): refuse a delete, a new provider and a
         moved one, and leave out what only an admin changes."""
         body.pop("access", None)
+        body.pop("ad_policy", None)
         body.pop("egress", None)   # provider requests, logins included, go through its endpoints
         body.pop("dvr_collections", None)   # not shown to it (_config_view)
         body.pop("recorder", None)   # where recordings are and when they are deleted
@@ -5354,7 +5383,7 @@ class Handler(BaseHTTPRequestHandler):
             if isinstance(body.get("xmltv_sources"), list):
                 gone.update(self._settle_sources(merged, body["xmltv_sources"]))
             for key, value in body.items():
-                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality", "recorder") \
+                if key in ("server", "channels_dvr", "jellyfin", "emby", "gracenote", "access", "quality", "ad_policy", "recorder") \
                         and isinstance(value, dict):
                     if not isinstance(merged.get(key), dict):
                         merged[key] = {}

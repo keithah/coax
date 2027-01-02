@@ -146,6 +146,47 @@ class RoleTests(RecordingsCase):
         self.assertEqual(self.request("GET", "/client/v1/recordings/%s/widevine/master.m3u8" % own, headers=auth)[0], 200)
         self.assertEqual(self.position(own, 5, self.rae), 204)
 
+    def test_play_uses_the_recorded_feeds_fairplay_template(self):
+        rec_id = self.started()
+        self.poll(rec_id)
+        path = "/recordings/%s/play" % rec_id
+
+        def header():
+            master = "/client/v1/recordings/%s/fairplay/master.m3u8" % rec_id
+            status, _, response = self.request("GET", master, headers={"Authorization": "Bearer " + self.viewer})
+            self.assertEqual(status, 200)
+            return response.getheader("X-Coax-Fairplay-Content-Id")
+
+        self.resolve(FAIRPLAY, widevine=BESIDE, req_data="UkVR", content_id="asset")
+        fairplay, widevine = self.ask("GET", path, self.viewer)[1]["streams"]
+        self.assertEqual(fairplay["drm"]["req_data"], "UkVR")
+        self.assertEqual(fairplay["drm"]["content_id"], "asset")
+        self.assertEqual(header(), "asset")
+        self.assertFalse({"req_data", "content_id"} & widevine["drm"].keys())
+        self.resolve(FAIRPLAY, widevine=BESIDE, fairplay_content_id="override", content_id="asset")
+        drm = self.ask("GET", path, self.viewer)[1]["streams"][0]["drm"]
+        self.assertNotIn("req_data", drm)
+        self.assertEqual(drm["content_id"], "override")
+        self.assertEqual(header(), "override")
+        self.resolve(FAIRPLAY, widevine=BESIDE, content_id="invalid\r\nOther: header")
+        self.assertIsNone(header())
+        self.assertNotIn("content_id", self.ask("GET", path, self.viewer)[1]["streams"][0]["drm"])
+
+    def test_play_ads_use_only_saved_segments(self):
+        self.source.extra = "#EXT-X-CUE-OUT:18"
+        rec_id = self.started()
+        self.poll(rec_id)
+        status, play = self.ask("GET", "/recordings/%s/play" % rec_id, self.viewer)
+        self.assertEqual(status, 200)
+        # The first three 4 s segments of the source window were never recorded.
+        self.assertEqual(play["ads"], [{"start": 0, "end": 6, "by": "source", "skip": True}])
+
+    def test_open_cue_does_not_allow_a_skip(self):
+        self.source.extra = "#EXT-X-CUE-OUT"
+        rec_id = self.started()
+        self.poll(rec_id)
+        self.assertEqual(self.ask("GET", "/recordings/%s/play" % rec_id, self.viewer)[1]["ads"], [])
+
     def test_a_limited_account_lists_a_channel_it_may_play(self):
         rec_id = self.started()
         self.app.users.update("Sam", grants={"lineups": "all", "add": [], "cut": ["1"]})

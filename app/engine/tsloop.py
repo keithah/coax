@@ -827,7 +827,10 @@ if os.environ.get("COAX_NEWSTREAM"):
     rstk = False
     rcur = None   # the hub's choice is what plays, not the old engine's last failover stream
 cur = rcur or src
-MARKS = [cur, admarks.Marks(resumed_ads), None]     # the stream whose ads are read, its admarks.Marks, and the last error
+def marker(kind):
+    log("ad marker %s [ref %s]" % (kind, ref(cur)))
+
+MARKS = [cur, admarks.Marks(resumed_ads, marker), None]     # the stream whose ads are read, its admarks.Marks, and the last error
 
 def save():
     try:
@@ -1063,11 +1066,12 @@ ADAPT = None if TRANSCODE else os.environ.get("COAX_ADAPT")   # the preset for a
 
 def admark(d):
     """These packets with the pictures of announced ads marked for coax's players, and those that have to come again with the next."""
-    if TRANSCODE:       # it drops the marks
-        return d, b""
     if MARKS[0] != cur:
-        MARKS[:] = [cur, admarks.Marks(), None]
+        MARKS[:] = [cur, admarks.Marks(observe=marker), None]
     try:
+        if TRANSCODE:       # it drops the marks
+            MARKS[1].scan(d)
+            return d, b""
         return MARKS[1].put(bytes(d)), MARKS[1].held
     except Exception as x:
         if MARKS[2] != str(x):      # said once, not for each piece

@@ -147,6 +147,7 @@ def build(cfg, catalogs, devices, numbered_cfg=None):
         if lineup.get("number_lineup") and not renumbers and stations_used and stations_used[0]:
             note = str(lineup.get("number_lineup_name") or "").strip() or str(lineup["number_lineup"])
         missing_parts = [p for p in present if source[p] is None]
+        numbered = output.dvr_rows(ncfg, numbered)
         row_parts = [_part_of(cfg, lineup, ch) if len(parts) > 1 else parts[0] for ch, _, _ in numbered]
         sizes = {part: row_parts.count(part) for part in parts}
         over_limit = sum(max(0, size - SOURCE_LIMIT) for size in sizes.values())
@@ -259,6 +260,8 @@ def _entry(lineup_id, their, retired=None):
 def _not_sent(cfg, sent):
     """{channel id: why no lineup sends it}, the first reason that applies."""
     off = output.off_providers(cfg)
+    from app import pvr
+    states = {}
     holding = {}
     for lineup in cfg.get("lineups") or []:
         for cid in lineup.get("channels") or []:
@@ -280,6 +283,8 @@ def _not_sent(cfg, sent):
             out[cid] = "no_lineup"
         elif all(l.get("enabled", True) is False for l in held_by):
             out[cid] = "lineups_off"
+        elif pvr.drm_only(cfg, ch, states):
+            out[cid] = "drm_only"
         elif output.in_tv_only_group(cfg, ch):
             out[cid] = "tv_only"
     return out

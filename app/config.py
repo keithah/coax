@@ -92,6 +92,7 @@ def default_config():
         "audio_language": "",       # ISO 639-2 code of the audio track to prefer while transcoding ("" = main)
         # The most a device of coax's apps gets at home, and anyone away: null, {"max_height": n} or {"max_kbps": n}.
         "quality": {"home": None, "away": None},
+        "ad_policy": {"live": "player", "replay": "offer"},
         "providers": [],
         "channels": [],
         "lineups": [{"id": "main", "name": "Main", "guide": "per-channel", "channels": []}],
@@ -629,6 +630,10 @@ def validate(cfg):
     al = cfg.get("audio_language", "")
     _require(isinstance(al, str) and (al == "" or re.fullmatch(r"[A-Za-z]{2,3}", al) is not None),
              "audio_language must be empty or a 2 or 3 letter language code")
+    policy = cfg.get("ad_policy")
+    _require(isinstance(policy, dict), "ad_policy must be an object")
+    _require(policy.get("live") in ("player", "off", "mute", "switch"), "invalid live ad policy")
+    _require(policy.get("replay") in ("offer", "mute", "skip"), "invalid replay ad policy")
     limits = cfg.get("quality", {})
     _require(isinstance(limits, dict), "quality must be an object")
     for place in ("home", "away"):

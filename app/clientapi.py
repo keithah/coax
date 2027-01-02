@@ -165,7 +165,7 @@ def capabilities(cfg, catalogs, place, recordings):
     limits = cfg.get("quality") or {}
     return dict(pvr.capabilities(cfg, catalogs=catalogs), recordings=recordings, roles=True, profiles=True, link=True, report=True,
                 playing=playing.EVERY, favorites=True, notifications=NOTES_EVERY,
-                ads=adbreaks.EVERY,
+                ads=adbreaks.EVERY, ad_policy={k: cfg["ad_policy"][k] for k in ("live", "replay")},
                 hls_everywhere=False, abr=False,
                 quality={"now": place, "home": limits.get("home"), "away": limits.get("away")},
                 **({"captions": captionlog.EVERY} if cfg["access"]["collect_captions"] else {}))

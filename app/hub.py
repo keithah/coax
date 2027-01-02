@@ -608,6 +608,7 @@ class Session:
         self.line_name = line.get("name") or line.get("id")
         self.stream_id = str(stream.get("stream_id"))
         self.fmt = provider.get("format") or "hls"
+        self.bridge_stop = None
         self.engine_ua = USER_AGENT
         self.url = url
         self.client_ip = client_ip
@@ -843,6 +844,13 @@ class Session:
 
     def _watch(self, line):
         """Pick transcode and real-time state out of the engine's log lines (display only)."""
+        if "] ad marker " in line:
+            match = re.search(r"\] ad marker ([a-z0-9-]+) \[ref ([0-9a-f]{8})\]$", line)
+            if match and self.hub.markers:
+                hit = self.hub._lookup_ref(match[2])
+                if hit:
+                    self.hub.markers.note((hit[0], hit[2]), match[1])
+            return
         for pattern, kind, level, fmt in EVENT_RULES:
             m = pattern.search(line)
             if m:
@@ -871,7 +879,7 @@ class Session:
                     # Only the stream the engine named, never a guess: an unknown ref (the map is cleared past 5000)
                     # blocks and marks nothing. The engine has already moved off the stream either way.
                     m = REF.search(line)
-                    hit = self.hub._refs.get(m.group(1)) if m else None
+                    hit = self.hub._lookup_ref(m.group(1)) if m else None
                     if not hit:
                         break
                     key = (hit[0], hit[2])
@@ -919,7 +927,7 @@ class Session:
             elif re.search(r"\b(failed|is not answering)\b", line):
                 # A failure during the provider's proxy errors is the line's hiccup, and a stream left for short
                 # connections still delivers: try it last for a while, but do not count it in Smart Standby.
-                hit = self.hub._refs.get(m.group(1))
+                hit = self.hub._lookup_ref(m.group(1))
                 self.hub._note_bad(m.group(1), self, charge=not any(
                     p in line for p in ("during provider proxy errors", "after short connections", "(AV1 video is not supported)"))
                     and not (refused and hit and self.hub._tuner(hit[0])))
@@ -1516,6 +1524,11 @@ class Hub:
         self._writers_lock = threading.Lock()
         self._writers = set()
         self.history_dir = None         # default: <data dir>/cache/history
+        self.markers = None
+        self._refs_lock = threading.Lock()  # _remember runs both inside and outside the hub lock
+        self._bridge_refs = {}          # engine ref -> stop address for a reported failover
+        self._bridge_users = collections.Counter()  # sessions, including engines still being killed
+        self._bridge_stops = {}         # stop address -> event for a concurrent retune
         self._refs = {}                 # engine log ref -> (provider_id, line_id, stream_id)
         self._ref_routes = {}           # engine log ref of a backup URL -> that route, so a failover is followed
         self._bad = {}                  # (provider_id, stream_id) -> [retry after (monotonic), strikes]
@@ -1975,6 +1988,35 @@ class Hub:
                 if session.share.store_id:
                     self._hls_ads[session.uuid] = (time.monotonic(), session.instance, session.share.store_id, session.share.ads)
                 self._sessions.remove(session)
+        self._change_bridge(session, None)
+
+    def _change_bridge(self, session, target):
+        """Release only the last local user of a tune. Never hold the hub lock across HTTP."""
+        from app.providers import fastchannels
+        with self._lock:
+            old = session.bridge_stop
+            if old == target or (target and session not in self._sessions):
+                return
+            session.bridge_stop = target
+            pending = self._bridge_stops.get(target)
+            if target:
+                self._bridge_users[target] += 1
+            if old:
+                self._bridge_users[old] -= 1
+                if self._bridge_users[old]:
+                    old = None
+                else:
+                    del self._bridge_users[old]
+                    done = self._bridge_stops[old] = threading.Event()
+        if old:
+            try:
+                fastchannels.stop_bridge(old, session.engine_ua)
+            finally:
+                with self._lock:
+                    self._bridge_stops.pop(old, None)
+                    done.set()
+        if pending:
+            pending.wait(2)  # let the previous stop reach the bridge before opening the same tune
 
     def live_egress(self, provider_id):
         """The SOCKS address a provider's playing stream is using, or None when it has no live stream.
@@ -2030,12 +2072,29 @@ class Hub:
 
     # -- what the hub learns from engines ------------------------------------------
 
-    def _remember(self, url, provider_id, line_id, stream_id):
-        if len(self._refs) > 5000:
-            for ref in list(self._refs)[:2500]:   # evict the oldest half, never live sessions' refs wholesale
-                self._refs.pop(ref, None)   # two tunes may prune at once
-        for ref in url_refs(url):
-            self._refs[ref] = (provider_id, line_id, str(stream_id))
+    def _remember(self, url, provider_id, line_id, stream_id, line=None, route=None):
+        from app.providers import fastchannels
+        target = fastchannels.bridge_stop_url(line, url)
+        refs = url_refs(url)
+        with self._refs_lock:
+            if len(self._refs) > 5000:
+                for ref in list(self._refs)[:2500]:
+                    self._bridge_refs.pop(ref, None)
+                    self._ref_routes.pop(ref, None)
+                    del self._refs[ref]
+            for ref in refs:
+                self._refs[ref] = (provider_id, line_id, str(stream_id))
+                if target:
+                    self._bridge_refs[ref] = target
+                else:
+                    self._bridge_refs.pop(ref, None)
+                if route is not None:
+                    self._ref_routes[ref] = route
+        return target
+
+    def _lookup_ref(self, ref):
+        with self._refs_lock:
+            return self._refs.get(ref)
 
     def _is_bad(self, provider_id, stream_id):
         entry = self._bad.get((provider_id, str(stream_id)))
@@ -2043,7 +2102,7 @@ class Hub:
 
     def _note_bad(self, ref, session=None, charge=True):
         """An engine gave up on a stream: try it last everywhere for a while (60 s, doubling to 10 min)."""
-        hit = self._refs.get(ref)
+        hit = self._lookup_ref(ref)
         if hit is None:
             return
         key = (hit[0], hit[2])
@@ -2439,7 +2498,7 @@ class Hub:
         stream and leaves disabled streams out, so "stream 1 of 2" is not the channel's first stream)."""
         text = line if text is None else text
         m = REF.search(line)
-        hit = self._refs.get(m.group(1)) if m else None
+        hit = self._lookup_ref(m.group(1)) if m else None
         if hit is None:
             return text
         return re.sub(r"\b([Ss])tream \d+ of \d+\b", lambda m: "%stream %s" % (m.group(1), hit[2]), text, count=1)
@@ -2499,7 +2558,10 @@ class Hub:
 
     def _follow(self, session, ref):
         """The engine switched streams: hold the line it now uses, and show which stream it is."""
-        hit = self._refs.get(ref)
+        with self._refs_lock:
+            hit = self._refs.get(ref)
+            target = self._bridge_refs.get(ref)
+            route = self._ref_routes.get(ref)
         if hit is None:
             return
         pid, lid, sid = hit
@@ -2508,7 +2570,8 @@ class Hub:
         # URL), so the hub follows: live_egress must report where this provider is really reached from now.
         # Only the HLS engine re-points per backup; the MPEG-TS engine keeps its tuned route for every stream, so
         # its session's route does not change with a failover.
-        route = self._ref_routes.get(ref) if str(getattr(session, "fmt", "") or "").lower() != "ts" else None
+        if str(getattr(session, "fmt", "") or "").lower() == "ts":
+            route = None
         marked = self._path((pid, sid))
         with self._lock:
             # The stream and its route change together, under the lock live_egress reads them with, so no reader
@@ -2537,6 +2600,7 @@ class Hub:
             except Exception:  # noqa: BLE001 - a probe that is not stopped only costs one request
                 pass
         channel = channel_of(self._config(), id=session.channel_id)
+        self._change_bridge(session, target)
         playing = self._path((pid, sid))
         for i, st in enumerate((channel or {}).get("streams") or []):
             if (str(st.get("provider")), str(st.get("stream_id"))) == playing:
@@ -2659,7 +2723,8 @@ class Hub:
             session.url = url
             if fmt != session.fmt:
                 session.fmt, session.input_fmt, session.fresh = fmt, {}, True
-        self._remember(url, session.provider_id, session.line_id, sid_)
+        target = self._remember(url, session.provider_id, session.line_id, sid_, new)
+        self._change_bridge(session, target)
         # The new engine starts on the stream that was playing, so a move to another line never rubber-bands.
         with self._lock:
             for key in list(session.extra_slots):
@@ -2950,7 +3015,7 @@ class Hub:
             session.hls_devices = {key: seen for key, seen in session.hls_devices.items() if now - seen <= self.HLS_IDLE}
             session.hls_devices[device] = now
 
-    def clear_ads(self, channel, stream, at, date, device, pts=False):
+    def clear_ads(self, channel, stream, at, date, device, pts=False, skip=False, segment=None):
         """A recording and a live tune can have different clocks. Prefer the session this device joined. pts: `at` is a time
         stamp of the video also for HLS."""
         with self._lock:
@@ -2990,7 +3055,7 @@ class Hub:
         if len(candidates) != 1:
             return []
         shared = candidates.pop()
-        return shared.during(at, date, pts) if stream == "hls" else shared.breaks(at)
+        return shared.during(at, date, pts, skip, segment) if stream == "hls" else shared.breaks(at, skip)
 
     def viewed(self, engine_id, instance=None):
         """The channels behind the one session with this engine, the session's own first; [] when no session or more than
@@ -3159,7 +3224,8 @@ class Hub:
                 if not session.url:
                     self._release(session)
                     continue  # this line can't serve the stream (pattern, missing stream); try the next
-                self._remember(session.url, provider.get("id"), line.get("id"), stream.get("stream_id"))
+                target = self._remember(session.url, provider.get("id"), line.get("id"), stream.get("stream_id"), line)
+                self._change_bridge(session, target)
                 try:
                     from app.providers import stream_format
                     session.fmt = stream_format(provider, stream) or session.fmt
@@ -3246,7 +3312,8 @@ class Hub:
                 watch.reason = "stopped"
                 self._release(watch)
                 continue
-            self._remember(watch.url, provider.get("id"), line.get("id"), stream_id)
+            target = self._remember(watch.url, provider.get("id"), line.get("id"), stream_id, line)
+            self._change_bridge(watch, target)
             try:
                 from app.providers import stream_format
                 watch.fmt = stream_format(provider, stream) or watch.fmt
@@ -3506,16 +3573,11 @@ class Hub:
                 log.warning("backup URL for stream %s on %s failed: %s", stream_id, provider.get("id"), exc)
                 continue
             if url:
-                self._remember(url, provider.get("id"), line.get("id"), stream_id)
+                self._remember(url, provider.get("id"), line.get("id"), stream_id, line, route=route)
                 # The exit THIS stream would leave by (decided under the lock above), sent with every URL: an
                 # absent route would leave the engine on whatever route it last used, which after a failover can
                 # be another provider's.
                 out.append((url, route))
-                for ref in url_refs(url):
-                    if len(self._ref_routes) > 5000:
-                        for old_ref in list(self._ref_routes)[:2500]:
-                            self._ref_routes.pop(old_ref, None)
-                    self._ref_routes[ref] = route
         return out
 
     def passthrough_locked(self, channel_id, instance=None):
@@ -3532,7 +3594,7 @@ class Hub:
         providers = self._providers(self._config())
         with self._lock:
             for s in self._engines_locked(channel_id, instance):
-                home = next((self._refs[r] for r in url_refs(s.url) if r in self._refs),
+                home = next((hit for r in url_refs(s.url) if (hit := self._lookup_ref(r))),
                             (s.provider_id, None, s.stream_id))     # _remember forgets the oldest addresses
                 if (home[0], home[2]) != s.cur_key \
                         and self._source_full_locked(providers.get(home[0]), {"stream_id": home[2]}, s):
@@ -4047,12 +4109,13 @@ class Hub:
             if (s.hand_picked or expect_disabled is not None) and s.recovery:
                 s.recovery.manual(s.cur_key)
             proc = s.proc
-        self._remember(url, provider_id, line.get("id"), stream_id)
+        target = self._remember(url, provider_id, line.get("id"), stream_id, line)
         if self.signals is not None and cur:
             self.signals.restart_of(*cur)
         log.info("[%s] %s", s.name, msg)
         if proc is not None:
             s._kill(proc, close_stdout=False)   # the copy loop restarts the engine on the new stream
+        self._change_bridge(s, target)
         with self._lock:
             for key in s.drop_after_kill:
                 self._drop_locked(s, key)

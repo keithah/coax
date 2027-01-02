@@ -58,7 +58,7 @@ def desired(cfg):
         groups = lineup.get("collections") or []
         if not lineup.get("dvr") or not groups:
             continue
-        listed = output.grouped(cfg, lineup["id"])   # its own group, and its TV lineup's when numbered from it
+        listed = output.dvr_rows(cfg, output.grouped(cfg, lineup["id"]))   # its own group, and its TV lineup's when numbered from it
         for name in groups:
             entries = out.setdefault(name, [])
             for ch, names in listed:
@@ -79,7 +79,7 @@ def games(cfg, out):
         return
     entries = out.setdefault(channels.GROUP, [])
     for lineup in lineups:
-        for ch, _number, _name in output.games(cfg, lineup):
+        for ch, _number, _name in output.dvr_rows(cfg, output.games(cfg, lineup)):
             e = output.tvg_id(ch)
             if e not in entries:
                 entries.append(e)

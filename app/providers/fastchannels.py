@@ -401,6 +401,35 @@ def playlist_url(line):
     return address if line.get("playlist") else address.rstrip("/") + BRIDGE_PLAYLIST
 
 
+def bridge_stop_url(line, url):
+    """Only the configured bridge origin may receive a stop. A playlist can list arbitrary hosts."""
+    if not line or not is_bridge(line.get("id")):
+        return None
+    try:
+        base, play = urlsplit(line.get("server") or ""), urlsplit(url)
+        if play.scheme not in ("http", "https") or not play.hostname or play.username is not None:
+            return None
+        if (base.scheme, base.hostname, base.port) != (play.scheme, play.hostname, play.port):
+            return None
+    except ValueError:
+        return None
+    match = re.fullmatch(r"/fc/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.:-]+)/playlist[.]m3u8", play.path)
+    if match:
+        return "%s://%s/t/fc-%s-%s/stop" % (play.scheme, play.netloc.lower(), *match.groups())
+
+
+def stop_bridge(target, user_agent):
+    """The bridge checks the client address and User-Agent. Leave other clients' tunes alone."""
+    try:
+        response = requests.post(target, headers={"User-Agent": user_agent}, allow_redirects=False,
+                                 timeout=(0.5, 1))
+        if response.status_code not in (200, 404, 409):
+            log.warning("Bridge stop returned HTTP %s", response.status_code)
+    except requests.RequestException as exc:
+        # The bridge drops the slot before waiting for its worker. Never retry against a later tune.
+        log.warning("Bridge stop did not answer (%s)", type(exc).__name__)
+
+
 def bridge_settings(provider):
     return tuple((line["id"], playlist_url(line), line.get("bridge_format", "auto"))
                  for line in _active_bridges(provider))

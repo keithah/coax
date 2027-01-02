@@ -1,10 +1,15 @@
 """Recordings of a source whose Widevine stream is a DASH one: app.recordings.dash, and the recorder on it."""
 import base64
+import errno
+import json
+import struct
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from app import drmrelay
-from app.recordings import dash, hls, recorder
+from app.recordings import backfill, dash, emsg, hls, recorder, store
+from tests.test_admarks import splice_insert
 from tests.test_recordings_recorder import CDN, CHANNEL, ENTRY, PROVIDER, TOKEN, RecorderCase, Source, both, reader_of
 
 UUID = bytes.fromhex("edef8ba979d64acea3c827dcd51d21ed")
@@ -58,6 +63,48 @@ def advert(start, count):
         start, group("video", [("low", 900000, "avc1.4d401f", 'height="350"')], template), group("audio", [("s", 96000, "mp4a.40.2", "")], template))
 
 
+def box(kind, body):
+    return struct.pack(">I4s", len(body) + 8, kind) + body
+
+
+def message(version, ticks, duration=5000, scale=1000, payload=None):
+    scheme = b"urn:scte:scte35:2013:bin\0value\0"
+    header = (scheme + struct.pack(">4I", scale, ticks, duration, 12) if version == 0 else
+              struct.pack(">IQII", scale, ticks, duration, 12) + scheme)
+    return box(b"emsg", bytes([version, 0, 0, 0]) + header + (payload or splice_insert(0, 5)))
+
+
+class InbandTests(unittest.TestCase):
+    def test_repeated_observations_do_not_exhaust_the_event_limit(self):
+        cue = {"start": 1, "cue": [True, 30, "insert", 7], "canceled": []}
+        rows = [{"at": i * 4, "zero": 0, "duration": 4, "file": str(i), "emsg": [cue]} for i in range(4097)]
+        self.assertEqual(len(emsg.ranges(rows)), 8)
+        rows[-1]["mpd"] = [dict(cue, cue=[True, 2, "insert", 7])]
+        self.assertEqual(emsg.ranges(rows), {"0": [[1, 3]]})
+
+    def test_different_clocks_sparse_cues_and_repeated_countdown(self):
+        rows = [{"at": 101 + i * 4, "zero": 80, "duration": 4, "file": str(i)} for i in range(3)]
+        rows[0]["emsg"] = emsg.events(message(0, 3250) * 2, rows[0])
+        self.assertEqual(len(rows[0]["emsg"]), 1)
+        self.assertEqual(emsg.ranges(rows), {"0": [[3.25, 4]], "1": [[0, 4]], "2": [[0, .25]]})
+        rows[1]["emsg"] = emsg.events(message(1, 24250) + message(0, 0), rows[1])
+        self.assertEqual(emsg.ranges(rows), {"0": [[3.25, 4]], "1": [[0, 4]], "2": [[0, .25]]})
+        rows[2]["emsg"] = emsg.events(message(1, 29100, 0, payload=splice_insert(0, out=False)), rows[2])
+        self.assertAlmostEqual(emsg.ranges(rows)["2"][0][1], .1)
+
+    def test_ignore_media_bytes_bad_boxes_bad_crc_and_conflicting_duration(self):
+        row = {"at": 100, "zero": 90, "duration": 4, "file": "v0"}
+        good = message(1, 11000, 0xffffffff)
+        for bad in (good[:-1], box(b"mdat", good), box(b"emsg", b"x"), message(2, 0), message(0, 0, scale=0),
+                    good[:-1] + bytes([good[-1] ^ 1]), message(1, 9000000), message(0, 0, payload=b"<bad>")):
+            self.assertEqual(emsg.events(bad, row), [])
+        row["emsg"] = emsg.events(message(0, 0, 20000), row)
+        self.assertEqual(emsg.ranges([row]), {})
+        extended = struct.pack(">I4sQ", 1, b"emsg", len(good) + 8) + good[8:]
+        row["emsg"] = emsg.events(box(b"mdat", good) + extended, row)
+        self.assertEqual(emsg.ranges([row]), {"v0": [[1, 4]]})
+
+
 class ManifestTests(unittest.TestCase):
     def test_tracks(self):
         dolby = group("audio", [("ac", 384000, "ec-3", "")], "")
@@ -74,6 +121,14 @@ class ManifestTests(unittest.TestCase):
     def segments(self, text, track="v0", now=100):
         base = "https://h/a/m.mpd"
         return dash.playlist(text, base, next(t["url"] for t in dash.tracks(text, base) if t["id"] == track), now)
+
+    def test_event_stream_on_its_own_clock(self):
+        cue = ('<EventStream schemeIdUri="urn:scte:scte35:2014:xml" timescale="1000" presentationTimeOffset="1000">'
+               '<Event presentationTime="3000" duration="3500"><SpliceInsert outOfNetworkIndicator="true"/>'
+               '</Event></EventStream>')
+        text = mpd(program(2, 3, start=8).replace("</Period>", cue + "</Period>"))
+        self.assertEqual([s.get("ads") for s in self.segments(text)[1]], [[[2, 4]], [[0, 1.5]], None])
+        self.assertTrue(all("ads" not in s for s in self.segments(text.replace('timescale="1000"', 'timescale="0"'))[1]))
 
     def test_segments_over_an_advert(self):
         text = mpd(program(0, 2), advert(8, 2), program(4, 1, start=16))
@@ -231,6 +286,89 @@ class DashRecordingTests(RecorderCase):
             with open(self.store.path(rec_id, row["file"]), "rb") as handle:
                 out.append(handle.read().decode())
         return out
+
+    def test_large_manifest_history_keeps_late_corrections_and_cancellations(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        start = self.rows(rec_id)[0]["at"]
+        events = [{"start": start + i * 10, "cue": [True, 4, "insert", i + 1], "canceled": []}
+                  for i in range(4097)]
+        self.store.add_mpd(rec_id, "v0", events)
+        self.store.add_mpd(rec_id, "v0", [dict(events[0], cue=[True, 2, "insert", 1])])
+        rows = self.rows(rec_id)
+        rows.append({"file": "late", "at": events[-1]["start"], "duration": 4, "zero": 0})
+        spans = emsg.ranges(rows)
+        self.assertEqual(spans[rows[0]["file"]], [[0, 2]])
+        self.assertEqual(spans["late"], [[0, 4]])
+        self.store.add_mpd(rec_id, "v0", [{"start": start + 50000, "cue": None, "canceled": [["insert", 1]]}])
+        self.assertNotIn(rows[0]["file"], emsg.ranges(self.rows(rec_id)))
+
+    def test_same_segments_with_corrected_mpd_after_reopen(self):
+        event = ('<EventStream schemeIdUri="urn:scte:scte35:2014:xml">'
+                 '<Event presentationTime="989" duration="6"><SpliceInsert spliceEventId="7" outOfNetworkIndicator="true"/>'
+                 '</Event></EventStream>')
+        self.source.text = mpd(program(244, 6).replace("</Period>", event + "</Period>"))
+        rec_id = self.begin()[0]["id"]
+        self.poll(rec_id)
+        files = self.files(rec_id)
+        self.source.text = self.source.text.replace('duration="6"', 'duration="3"')
+        self.wait(rec_id, 4)
+        self.assertEqual(self.files(rec_id), files)
+        reopened = store.Store(self.root)
+        self.assertEqual(hls.ads(reopened.get(rec_id), lambda key: reopened.ad_rows(rec_id, key)),
+                         [{"start": 1, "end": 4, "by": "source", "skip": True}])
+
+    def test_record_and_recover_inband_without_rewriting_segments_or_rows(self):
+        call = self.source.__call__
+
+        def fetch(url, provider, binary, deadline=None):
+            status, body, address = call(url, provider, binary)
+            if binary and body in (b"hd-247.mp4", b"sd-247.mp4"):
+                body = message(0, 1000)
+            return status, body, address
+
+        self.recorders.fetch = fetch
+        rec_id = self.start()
+        self.poll(rec_id)
+        rec = self.store.get(rec_id)
+        expected = [{"start": 1, "end": 6, "by": "source", "skip": True}]
+        self.assertEqual(hls.ads(rec, lambda key: self.store.ad_rows(rec_id, key)), expected)
+        with self.assertRaises(ValueError):
+            backfill.recover(self.store, rec_id)
+        rec = self.store.update(rec_id, state="done")
+        folder = Path(self.root, rec_id)
+        for key in ("v0", "v1"):
+            rows = self.rows(rec_id, key)
+            for row in rows:
+                row.pop("emsg", None)
+            (folder / (key + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in rows))
+        original = {p: p.read_bytes() for p in folder.iterdir()}
+        self.assertEqual(self.store.ads(rec), [])
+        with mock.patch("os.link", side_effect=OSError(errno.EOPNOTSUPP, "no hard links")):
+            self.assertEqual(backfill.recover(self.store, rec_id), 4)
+        sidecar = folder / "emsg.json"
+        self.assertEqual(sidecar.stat().st_mode & 0o077, 0)
+        sidecar.write_text(json.dumps(json.loads(sidecar.read_bytes()), indent=2))
+        modified = sidecar.stat().st_mtime_ns
+        self.assertEqual(backfill.recover(self.store, rec_id), 4)
+        self.assertEqual(sidecar.stat().st_mtime_ns, modified)
+        self.assertEqual(self.store.ads(rec), expected)
+        with mock.patch.object(self.store, "ad_rows", side_effect=AssertionError):
+            self.assertEqual(self.store.ads(rec), expected)
+        self.assertEqual({p: p.read_bytes() for p in original}, original)
+        sidecar.write_bytes(b"{}")
+        with self.assertRaises(FileExistsError):
+            backfill.recover(self.store, rec_id)
+
+    def test_dash_break_survives_recording_on_both_variants(self):
+        event = ('<EventStream schemeIdUri="urn:scte:scte35:2014:xml">'
+                 '<Event presentationTime="989" duration="5"><SpliceInsert outOfNetworkIndicator="true"/>'
+                 '</Event></EventStream>')
+        self.source.text = mpd(program(244, 6).replace("</Period>", event + "</Period>"))
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertEqual(hls.ads(self.store.get(rec_id), lambda key: self.rows(rec_id, key)),
+                         [{"start": 1, "end": 6, "by": "source", "skip": True}])
 
     def test_slow_shared_probe_leaves_time_to_try_dash(self):
         manifest = self.source.manifest

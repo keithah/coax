@@ -30,7 +30,7 @@ def entries(config, allowed=None):
     channel once."""
     seen, out = set(), []
     for lineup in config.get("lineups") or []:
-        for ch, number, name in output.numbered(config, lineup.get("id")):
+        for ch, number, name in output.dvr_rows(config, output.numbered(config, lineup.get("id"))):
             if stream_id(ch) not in seen:
                 seen.add(stream_id(ch))
                 out.append((ch, number, name))

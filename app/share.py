@@ -206,7 +206,7 @@ class Share:
                 self.cond.notify_all()
         return chunk
 
-    def breaks(self, at):
+    def breaks(self, at, allow_skip=False):
         """Scan only on an app's request. Never hold up the stream while reading the pictures."""
         with self._ad_lock:
             with self.cond:
@@ -224,7 +224,7 @@ class Share:
                     data = data[skip:]
                 if data:
                     self.ads.pictures.feed(data)
-            return self.ads.during(at)
+            return self.ads.during(at, skip=allow_skip)
 
     def clock(self, viewer):
         """The newest decode time this viewer has been sent, or None. Sound and picture are up to a second apart, so the last

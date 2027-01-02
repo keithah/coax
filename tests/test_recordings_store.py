@@ -1,11 +1,12 @@
 """The recordings file store (app.recordings.store) in a temp folder."""
+import errno
 import os
 import tempfile
 import unittest
 from collections import namedtuple
 from unittest import mock
 
-from app.recordings import store
+from app.recordings import backfill, store
 
 Usage = namedtuple("Usage", "total used free")
 ROW = {"file": "v0-1.m4s", "duration": 4.0, "keys": ['#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://made-up"'],
@@ -33,6 +34,223 @@ class StoreTests(unittest.TestCase):
 
     def kept(self):
         return {rec["id"] for rec in self.store.all()}
+
+    def test_backfill_missing_segment_never_publishes_partial_history(self):
+        rec_id = self.done(10)
+        self.store.update(rec_id, tracks=[{"id": "v0", "kind": "video"}])
+        self.store.append(rec_id, "v0", dict(ROW, at=0, zero=0))
+        self.store.write(rec_id, ROW["file"], b"")
+        self.store.append(rec_id, "v0", dict(ROW, file="missing.m4s", at=4, zero=0))
+        cue = {"start": 0, "cue": [True, 3, "insert", 7], "canceled": []}
+        with mock.patch.object(backfill.emsg, "events", return_value=[cue]), self.assertRaisesRegex(ValueError, "missing segment"):
+            backfill.recover(self.store, rec_id)
+        self.assertFalse(os.path.exists(os.path.join(self.root, rec_id, "emsg.json")))
+
+    def test_legacy_anonymous_spans_retract_only_overlaps(self):
+        rec_id = self.new()["id"]
+        self.store.append(rec_id, "v0", dict(ROW, at=100, ads=[[0, 1], [1, 3], [3, 4]]))
+        store._write_json(os.path.join(self.root, rec_id, "v0-ads.json"), [[101, 102, "id", 103]])
+        self.assertEqual(sorted(self.store.ad_rows(rec_id, "v0")[0]["ads"]), [[0, 1], [1, 2], [3, 4]])
+
+    def test_large_track_does_not_evict_other_growing_tracks(self):
+        rec_id = self.new()["id"]
+        for key in ("v0", "v1"):
+            self.store.append(rec_id, key, ROW)
+            self.store.rows(rec_id, key, growing=True)
+        self.store.append(rec_id, "v1", dict(ROW, extra="a" * (8 << 20)))
+        with mock.patch.object(self.store, "_parse_rows", wraps=self.store._parse_rows) as parse:
+            self.assertEqual(len(self.store.rows(rec_id, "v1", growing=True)), 2)
+            self.assertEqual(self.store.rows(rec_id, "v0", growing=True), [ROW])
+            self.assertEqual(parse.call_count, 1)
+        self.assertEqual(len(self.store._growing), 1)
+
+    def test_track_activation_invalidates_cached_intersection(self):
+        rec_id = self.done(10)
+        tracks = [dict(id="v0", kind="video", url="a"), dict(id="v1", kind="video", url="")]
+        rec = self.store.update(rec_id, tracks=tracks)
+        self.store.append(rec_id, "v0", dict(ROW, ads=[[0, 3]]))
+        self.store.append(rec_id, "v1", dict(ROW, ads=[[0, 2]]))
+        self.assertEqual(self.store.ads(rec)[0]["end"], 3)
+        rec["tracks"][1]["url"] = "b"
+        self.assertEqual(self.store.ads(rec)[0]["end"], 2)
+
+    def test_json_readers_only_treat_missing_paths_as_absent(self):
+        path = os.path.join(self.root, "data.json")
+        store._write_json(path, [])
+        child = os.path.join(path, "child")
+        self.assertIsNone(store._read_json(child))
+        self.assertEqual(store._ad_metadata(child, store._date_entry), [])
+        with mock.patch("builtins.open", side_effect=PermissionError(errno.EACCES, "open failed")):
+            self.assertRaises(PermissionError, store._read_json, path)
+            self.assertRaises(PermissionError, store._ad_metadata, path, store._date_entry)
+        with mock.patch.object(store.json, "load", side_effect=OSError(errno.EIO, "read failed")):
+            self.assertRaises(OSError, store._read_json, path)
+            self.assertRaises(OSError, store._ad_metadata, path, store._date_entry)
+
+    def test_optional_metadata_warns_once_per_bad_version_without_contents_or_root(self):
+        rec_id = self.new()["id"]
+        path = os.path.join(self.root, rec_id, "v0-ads.json")
+        with self.assertNoLogs(store.log):
+            self.assertEqual(store._ad_metadata(path, store._date_entry), [])
+        with self.assertLogs(store.log, "WARNING") as logs:
+            for bad in (None, "secret", [1, 10 ** 500], [0, True], [1, float("inf")]):
+                store._write_json(path, [[0, 2], bad])
+                for _ in range(2):
+                    self.assertEqual(store._ad_metadata(path, store._date_entry), [])
+            store._write_json(path, None)
+            self.assertEqual(store._ad_metadata(path, store._date_entry), [])
+        self.assertEqual(len(logs.output), 6)
+        for line in logs.output:
+            self.assertIn(rec_id, line)
+            self.assertIn("v0-ads.json", line)
+            self.assertNotIn(self.root, line)
+            self.assertNotIn("secret", line)
+
+    def test_optional_metadata_keeps_history_across_refreshes(self):
+        rec_id = self.new()["id"]
+        path = os.path.join(self.root, rec_id, "v0-ads.json")
+        store._write_json(path, [[0, 5]])
+        self.store.add_dates(rec_id, "v0", {("a", 0): 4})
+        self.store.add_dates(rec_id, "v0", {("b", 6): 10})
+        dates = store._ad_metadata(path, store._date_entry)
+        self.assertEqual([(a, b, latest) for a, b, _, latest in dates], [(0, 4, 5), (6, 10, 10)])
+        cue = dict(start=0, duration=5.5, cue=[True, 5, 0x30, "x"], canceled=[])
+        stop = dict(start=4, cue=None, stops=[0x30], canceled=[["segment", "x"], ["insert", 7]])
+        self.store.add_mpd(rec_id, "v0", [cue])
+        self.store.add_mpd(rec_id, "v0", [cue, stop])
+        path = os.path.join(self.root, rec_id, "v0-mpd.json")
+        self.assertEqual(store._ad_metadata(path, store._mpd_entry), [cue, stop])
+        for bad in (dict(start=0, canceled=[]), dict(start=0, cue=None), dict(cue, duration=True),
+                    dict(cue, cue=[1, 5, "insert", 7]), dict(stop, canceled=[["bad", 1]])):
+            store._write_json(path, [cue, bad])
+            with self.assertLogs(store.log, "WARNING"):
+                self.assertEqual(store._ad_metadata(path, store._mpd_entry), [])
+
+    def test_optional_metadata_writers_propagate_disk_errors(self):
+        rec_id = self.new()["id"]
+        for suffix, write, data in (("ads", self.store.add_dates, {("a", 0): 2}),
+                                    ("mpd", self.store.add_mpd, [dict(start=0, cue=None, canceled=[])])):
+            os.mkdir(os.path.join(self.root, rec_id, "v0-" + suffix + ".json"))
+            with self.assertRaises(IsADirectoryError):
+                write(rec_id, "v0", data)
+
+    def test_optional_metadata_is_recreated_after_corruption(self):
+        self.enterContext(self.assertLogs(store.log, "WARNING"))
+        rec_id = self.new()["id"]
+        self.store.append(rec_id, "v0", dict(ROW, at=0))
+        self.store.append(rec_id, "v1", dict(ROW, at=0, zero=0))
+        cue = {"start": 0, "cue": [True, 3, "insert", 7], "canceled": []}
+        for bad in (b"[", b"42", b"{}", b"[[1]]", b'[[0,1,{},3]]', b'[{"cue": [], "start": 0}]'):
+            for name in ("v0-ads.json", "v1-mpd.json"):
+                with open(os.path.join(self.root, rec_id, name), "wb") as handle:
+                    handle.write(bad)
+            self.assertNotIn("ads", self.store.ad_rows(rec_id, "v0")[0])
+            self.assertNotIn("mpd", self.store.rows(rec_id, "v1")[0])
+            self.store.add_dates(rec_id, "v0", {("a", 0): 2})
+            self.store.add_mpd(rec_id, "v1", [cue])
+            self.assertEqual(self.store.ad_rows(rec_id, "v0")[0]["ads"], [[0, 2]])
+            self.assertEqual(self.store.rows(rec_id, "v1")[0]["mpd"], [cue])
+
+    def test_backfill_syncs_both_publication_paths_and_never_replaces(self):
+        path = os.path.join(self.tmp, "emsg.json")
+        with mock.patch.object(backfill, "_fsync_dir") as sync:
+            backfill._publish(path, b"{}")
+            sync.assert_called_once_with(self.tmp)
+            os.unlink(path)
+            sync.reset_mock()
+            with mock.patch("os.link", side_effect=OSError(errno.EPERM, "no links")):
+                backfill._publish(path, b"{}")
+                with self.assertRaises(FileExistsError):
+                    backfill._publish(path, b"[]")
+            sync.assert_called_once_with(self.tmp)
+        with open(path, "rb") as handle:
+            self.assertEqual(handle.read(), b"{}")
+
+    def test_no_publication_when_share_lacks_exclusive_rename_and_links(self):
+        path = os.path.join(self.root, "emsg.json")
+        with mock.patch("os.link", side_effect=OSError(errno.ENOSYS, "no links")), \
+                mock.patch.object(backfill, "_rename_exclusive", side_effect=OSError(errno.ENOSYS, "no rename")), \
+                self.assertRaises(OSError):
+            backfill._publish(path, b"{}")
+        self.assertEqual(os.listdir(self.root), [])
+
+    def test_backfill_does_not_count_manifest_or_previously_decoded_cues(self):
+        rec_id = self.done(10)
+        self.store.update(rec_id, tracks=[{"id": "v0", "kind": "video"}])
+        cue = {"start": 0, "cue": [True, 3, "insert", 7], "canceled": []}
+        self.store.add_mpd(rec_id, "v0", [cue])
+        self.store.append(rec_id, "v0", dict(ROW, at=0, zero=0))
+        self.store.write(rec_id, ROW["file"], b"")
+        self.assertEqual(backfill.recover(self.store, rec_id), 0)
+        self.assertFalse(os.path.exists(os.path.join(self.root, rec_id, "emsg.json")))
+        with mock.patch.object(backfill.emsg, "events", return_value=[cue]):
+            self.assertEqual(backfill.recover(self.store, rec_id), 0)
+        self.assertTrue(os.path.isfile(os.path.join(self.root, rec_id, "emsg.json")))
+
+    def test_growing_timeline_reads_once_until_an_outside_write(self):
+        rec_id = self.new()["id"]
+        rec = self.store.update(rec_id, tracks=[{"id": "v0", "kind": "video"}])
+        row = dict(ROW, at=0, ads=[[0, 4]])
+        self.store.append(rec_id, "v0", row)
+        with mock.patch.object(self.store, "_parse_rows", wraps=self.store._parse_rows) as parse:
+            self.assertEqual(self.store.ads(rec), [])  # newest row still held back
+            with mock.patch.object(self.store, "ad_rows", side_effect=AssertionError):
+                self.assertEqual(self.store.ads(rec), [])
+            self.store.append(rec_id, "v0", dict(ROW, at=4))
+            self.assertFalse(self.store.ads(rec)[0]["skip"])
+            self.store.add_dates(rec_id, "v0", {("a", 4): 8})
+            self.store.append(rec_id, "v0", dict(ROW, at=8))
+            self.assertEqual(self.store.ads(rec)[0]["end"], 8)
+            self.store.add_dates(rec_id, "v0", {("a", 4): 6})
+            self.assertEqual(self.store.ads(rec)[0]["end"], 6)
+            self.assertEqual(parse.call_count, 1)
+            store.Store(self.root).append(rec_id, "v0", dict(row, at=12))
+            self.assertEqual(len(self.store.ads(rec)), 1)
+            self.assertEqual(parse.call_count, 2)
+            self.assertEqual(self.store.ads(self.store.update(rec_id, state="done"))[-1]["end"], 16)
+
+    def test_growing_projection_replaces_only_changed_rows(self):
+        rec_id = self.new()["id"]
+        for at in (0, 4):
+            self.store.append(rec_id, "v0", dict(ROW, at=at))
+        original = self.store.rows(rec_id, "v0", growing=True)
+        self.store.add_dates(rec_id, "v0", {("a", 4): 7})
+        projected = self.store.ad_rows(rec_id, "v0", growing=True)
+        self.assertIs(projected[0], original[0])
+        self.assertEqual(projected[1]["ads"], [[0, 3]])
+        self.assertNotIn("ads", original[1])
+        self.store.add_dates(rec_id, "v0", {("a", 4): 5})
+        self.assertEqual(self.store.ad_rows(rec_id, "v0", growing=True)[1]["ads"], [[0, 1]])
+        self.assertEqual(projected[1]["ads"], [[0, 3]])
+
+    def test_timeline_hits_refresh_eviction_order(self):
+        records = [self.new() for _ in range(33)]
+        for rec in records[:-1]:
+            self.store.ads(rec)
+        self.store.ads(records[0])
+        self.store.ads(records[-1])
+        with mock.patch.object(store.hls, "ads", return_value=[]) as build:
+            self.store.ads(records[0])
+            build.assert_not_called()
+            self.store.ads(records[1])
+            build.assert_called_once()
+
+    def test_finished_timeline_rechecks_rows_and_track_sidecars(self):
+        for dash in (False, True):
+            rec_id = self.done(10)
+            rec = self.store.update(rec_id, state="stopped", tracks=[{"id": "v0", "kind": "video"}])
+            self.assertEqual(self.store.ads(rec), [])
+            row = dict(ROW, at=0, ads=[[0, 1]])
+            if dash:
+                row["zero"] = 0
+            self.store.append(rec_id, "v0", row)
+            self.assertEqual(self.store.ads(rec)[0]["end"], 1)
+            if dash:
+                cue = {"start": 0, "cue": [True, 3, "insert", 7], "canceled": []}
+                self.store.add_mpd(rec_id, "v0", [cue])
+            else:
+                self.store.add_dates(rec_id, "v0", {("a", 0): 3})
+            self.assertEqual(self.store.ads(rec)[0]["end"], 3)
 
     def test_prune_by_age_spares_what_is_recording(self):
         day = 86400

@@ -338,7 +338,10 @@ function renderView() {
   // The frame may stay while lineups/groups change elsewhere: rebuild both pickers' options
   // (keeping the current selection) so a new lineup or group is offered without a full reload.
   const lineupSel = $("#lineupFilter", root);
-  if (lineupSel) lineupSel.innerHTML = `<option value="">All lineups</option>` + S.lineups.map((l) => `<option value="${esc(l.id)}" ${l.id === S.lineup ? "selected" : ""}>${esc(l.name || l.id)}</option>`).join("");
+  if (lineupSel) {
+    lineupSel.hidden = S.lineups.filter((l) => l.enabled !== false).length < 2;
+    lineupSel.innerHTML = `<option value="">All lineups</option>` + S.lineups.map((l) => `<option value="${esc(l.id)}" ${l.id === S.lineup ? "selected" : ""}>${esc(l.name || l.id)}</option>`).join("");
+  }
   const groupSel = $("#groupFilter", root);
   if (groupSel) { const want = S.group || ""; groupSel.innerHTML = groupOpts(); groupSel.value = want; }
   if (cs) {
@@ -595,7 +598,7 @@ function normalizeFilters() {
   }
   if (S.filter === "missing" && !scope().some((c) => c.missing_streams)) S.filter = "all";
   if (S.group && !S.channels.some((c) => (c.group || "") === S.group)) S.group = "";
-  if (S.lineup && !S.lineups.some((l) => l.id === S.lineup)) S.lineup = "";
+  if (S.lineup && (S.lineups.filter((l) => l.enabled !== false).length < 2 || !S.lineups.some((l) => l.id === S.lineup))) S.lineup = "";
 }
 function clearFilters() {
   S.filter = "all"; S.q = ""; S.lineup = ""; S.group = ""; S.tab = "dvr";
@@ -632,7 +635,7 @@ function renderFrameInner() {
         </div>
         <span class="spacer"></span>
         <label class="sr-only" for="lineupFilter">Lineup</label>
-        <select class="input input-sm" id="lineupFilter" style="width:auto;min-width:130px">${`<option value="">All lineups</option>${lineupOpts}`}</select>
+        <select class="input input-sm" id="lineupFilter" ${S.lineups.filter((l) => l.enabled !== false).length < 2 ? "hidden" : ""} style="width:auto;min-width:130px">${`<option value="">All lineups</option>${lineupOpts}`}</select>
         <label class="sr-only" for="sortSel">Order</label>
         <select class="input input-sm" id="sortSel" style="width:auto" title="Display order">${sortOpts()}</select>
         <div class="seg lv-mode" role="group" aria-label="List or grid">

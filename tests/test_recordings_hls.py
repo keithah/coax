@@ -236,6 +236,43 @@ class HlsTest(unittest.TestCase):
         self.assertEqual(hls.key_ids(b"tenc" + bytes(10)), [])
 
 
+class AdTimelineTest(unittest.TestCase):
+    def test_video_gaps_and_trims_follow_the_playback_clock(self):
+        tracks = [{"kind": "video", "id": "v0"}, {"kind": "audio", "id": "a0"}]
+        rec = {"state": "done", "tracks": tracks}
+        rows = {"v0": [{"at": 0, "duration": 4}, {"at": 3, "duration": 4, "discontinuity": True, "ads": [[1, 4]]},
+                       {"at": 11, "duration": 4, "discontinuity": True, "ads": [[1, 3]]}],
+                "a0": [{"at": 7, "duration": 2}]}
+        first = {"start": 4, "end": 7, "by": "source", "skip": True}
+        self.assertEqual(hls.ads(rec, rows.get), [first, dict(first, start=10, end=12)])
+        rows["a0"] = []
+        self.assertEqual(hls.ads(rec, rows.get), [first, dict(first, start=8, end=10)])
+        rec["state"] = "recording"
+        self.assertEqual(hls.ads(rec, rows.get), [dict(first, skip=False)])
+
+    def test_growing_break_waits_for_video_after_it_on_every_variant(self):
+        rec = {"state": "recording", "tracks": [{"kind": "video", "id": key} for key in ("a", "b")]}
+        rows = {"a": [{"duration": 10, "ads": [[1, 8]]}], "b": [{"duration": 4, "ads": [[1, 4]]}]}
+        band = {"start": 1, "end": 4, "by": "source", "skip": False}
+        self.assertEqual(hls.ads(rec, rows.get), [band])
+        rows["b"].append({"duration": 4, "discontinuity": False, "ads": [[0, 4]]})
+        self.assertEqual(hls.ads(rec, rows.get), [dict(band, end=8)])
+        rec["state"] = "done"
+        self.assertEqual(hls.ads(rec, rows.get), [dict(band, end=8, skip=True)])
+        rec["state"] = "recording"
+        rows["b"].append({"duration": 2, "discontinuity": False})
+        self.assertEqual(hls.ads(rec, rows.get), [dict(band, end=8, skip=True)])
+
+    def test_only_the_time_all_video_tracks_mark_is_safe(self):
+        tracks = [{"kind": "video", "id": key} for key in ("v0", "v1")]
+        rec = {"state": "done", "tracks": tracks}
+        rows = {"v0": [{"duration": 4, "ads": [[0, 2], [3, 4]]}], "v1": [{"duration": 4}]}
+        self.assertEqual(hls.ads(rec, rows.get), [])
+        rows["v1"][0]["ads"] = [[1, 4]]
+        self.assertEqual(hls.ads(rec, rows.get), [{"start": 1, "end": 2, "by": "source", "skip": True},
+                                                 {"start": 3, "end": 4, "by": "source", "skip": True}])
+
+
 if __name__ == "__main__":
     unittest.main()
 

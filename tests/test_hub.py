@@ -2525,6 +2525,7 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
     def setUp(self):
         from app.providers import fastchannels
         self.fastchannels = fastchannels
+        self.enterContext(mock.patch.object(fastchannels.requests, "post", return_value=mock.Mock(status_code=200)))
         fc = dict(provider("p9", 0), type="fastchannels")
         fc["lines"].append({"id": "bridge", "name": "DRM bridge", "server": "http://bridge.local:8765",
                             "username": "", "password": "", "max_streams": 1})
@@ -2535,6 +2536,106 @@ class FastChannelsBridgeLineTest(unittest.TestCase):
         fastchannels._bridged["p9"] = fastchannels.BridgeRoutes(urls, {})
         self.addCleanup(fastchannels._bridged.pop, "p9", None)
         self.h, _ = make(self.cfg)
+
+    def bridge_urls(self):
+        routes = self.fastchannels._bridged["p9"]
+        self.h._stream_url = lambda p, line, sid: routes.get(sid) or fake_stream_url(p, line, sid)
+        self.h._recorded = lambda *args: False
+
+    @mock.patch("app.providers.fastchannels.requests.post")
+    def test_last_viewer_stops_only_its_bridge_tune(self, post):
+        post.return_value.status_code = 200
+        self.bridge_urls()
+        one, _ = self.h.view("uuid-1", "ip", "ua")
+        one.session.had_video = True
+        one.session.share.pulled = time.monotonic()
+        two, _ = self.h.view("uuid-1", "ip", "ua")
+        self.assertIs(one.session, two.session)
+        one.close()
+        post.assert_not_called()
+        two.close()
+        two.close()
+        post.assert_called_once_with("http://bridge.local:8765/t/fc-s-x/stop",
+                                     headers={"User-Agent": hubmod.USER_AGENT}, allow_redirects=False,
+                                     timeout=(0.5, 1))
+
+    @mock.patch("app.providers.fastchannels.stop_bridge")
+    def test_independent_sessions_share_one_bridge_tune(self, stop):
+        self.bridge_urls()
+        self.cfg["providers"][0]["lines"][-1]["max_streams"] = 2
+        a, b = [self.h.open("uuid-1", "ip", "ua") for _ in range(2)]
+        a.close()
+        stop.assert_not_called()
+        b.close()
+        stop.assert_called_once()
+
+    def test_retune_waits_for_stop_without_holding_the_hub_lock(self):
+        self.bridge_urls()
+        old = self.h.open("uuid-1", "ip", "ua")
+        entered, release = threading.Event(), threading.Event()
+
+        def stop(*args):
+            entered.set()
+            release.wait(3)
+
+        with mock.patch.object(self.fastchannels, "stop_bridge", side_effect=stop):
+            closer = threading.Thread(target=old.close)
+            closer.start()
+            self.assertTrue(entered.wait(1))
+            opened = []
+            retune = threading.Thread(target=lambda: opened.append(self.h.open("uuid-1", "ip", "ua")))
+            retune.start()
+            try:
+                self.assertTrue(wait_for(lambda: bool(self.h._bridge_users), 1))
+                self.assertFalse(opened)
+                self.assertTrue(self.h._lock.acquire(timeout=0.5))
+                self.h._lock.release()
+            finally:
+                release.set()
+                closer.join(2)
+                retune.join(2)
+            opened[0].close()
+
+    def test_simultaneous_closes_send_one_stop_even_when_it_times_out(self):
+        self.bridge_urls()
+        self.cfg["providers"][0]["lines"][-1]["max_streams"] = 2
+        sessions = [self.h.open("uuid-1", "ip", "ua") for _ in range(2)]
+        barrier = threading.Barrier(2)
+        def leave(session):
+            barrier.wait(timeout=2)
+            session.close()
+
+        with mock.patch.object(self.fastchannels.requests, "post", side_effect=self.fastchannels.requests.Timeout) as post:
+            with self.assertLogs("coax.providers", level="WARNING"):
+                threads = [threading.Thread(target=leave, args=(s,)) for s in sessions]
+                for thread in threads:
+                    thread.start()
+                for thread in threads:
+                    thread.join(3)
+            post.assert_called_once()
+        self.assertFalse(self.h._bridge_stops)
+        self.assertFalse(self.h._bridge_users)
+        self.assertFalse(self.h.status())
+
+    @mock.patch("app.providers.fastchannels.stop_bridge")
+    def test_only_a_reported_failover_changes_the_bridge_tune(self, stop):
+        self.bridge_urls()
+        self.cfg["channels"].append(channel(5, [("p9", "x"), ("p9", "y")]))
+        self.cfg["providers"][0]["lines"][-1]["max_streams"] = 2
+        a = self.h.open("uuid-5", "ip", "ua")
+        self.h.backup_streams(5)
+        stop.assert_not_called()
+        ref = next(r for r, hit in self.h._refs.items() if hit[2] == "y")
+        self.h._follow(a, ref)
+        stop.assert_called_once_with("http://bridge.local:8765/t/fc-s-x/stop", hubmod.USER_AGENT)
+        a.close()
+        self.assertEqual(stop.call_args.args[0], "http://bridge.local:8765/t/fc-s-y/stop")
+
+    def test_bridge_stop_only_on_configured_origin(self):
+        line = self.cfg["providers"][0]["lines"][-1]
+        for url in ("http://other/fc/s/x/playlist.m3u8", "http://bridge.local:8765/t/d-123/live",
+                    "http://bridge.local:8765/fc/a/b%2fc/playlist.m3u8", "http://bridge.local/fc/s/x/playlist.m3u8"):
+            self.assertIsNone(self.fastchannels.bridge_stop_url(line, url))
 
     def test_tune_by_id_uses_bridge_format_without_catalog(self):
         from unittest.mock import patch

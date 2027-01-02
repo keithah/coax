@@ -275,6 +275,8 @@ def build_plan(config, extra=None, routes=None, tv_excluded=None):
     fallback = None
     own = set()         # (provider id, xmltv id) some channel's own guide needs
     bonus = set()       # ... and those only a station's FastChannels programs need
+    from app import pvr
+    states = {}
     for lineup in config.get("lineups") or []:
         deps = lineup_providers.setdefault(str(lineup.get("id")), set())
         excluded = output.tv_only_exclusions(config, lineup)
@@ -287,6 +289,8 @@ def build_plan(config, extra=None, routes=None, tv_excluded=None):
                 ch = channels.get(int(cid))
             except (TypeError, ValueError):
                 continue
+            if ch and pvr.drm_only(config, ch, states):
+                excluded.add(str(ch["id"]))
             if not ch or not ch.get("enabled", True) or str(ch["id"]) in excluded:
                 continue
             g = ch.get("guide") or {}
@@ -1162,7 +1166,7 @@ def _countdown(seconds):
     return "%dm" % minutes
 
 
-def game_entries(config, lineup_id, now=None):
+def game_entries(config, lineup_id, now=None, *, for_apps=False):
     """XMLTV channel and program elements of the live game channels a lineup lists (output.games): (channels,
     programs). From the channel's start, 24 hours ahead, to the game an Upcoming program (it says when the game
     starts, in coax's zone, and that the stream opens then: a source may answer 503 until the start), then the game
@@ -1175,7 +1179,11 @@ def game_entries(config, lineup_id, now=None):
     zone = events._zone(config)
     when = lambda t: datetime.datetime.fromtimestamp(t, datetime.timezone.utc)  # noqa: E731
     chans, programs = [], []
+    from app import pvr
+    states = {}
     for ch in games.channels(config, now):
+        if not for_apps and pvr.drm_only(config, ch, states):
+            continue
         g, cid, logo = ch["game"], "game-%d" % ch["game_number"], ch.get("logo") or ""
         elem = ET.Element("channel", {"id": "coax-" + cid})
         events._text(elem, "display-name", ch.get("name") or "")
@@ -1299,10 +1307,12 @@ def _rewrite_events(config, lineup_id, path):
     from app.guide import output
     lineup = output.find_lineup(config, lineup_id) or {}
     by_id = {str(ch.get("id")): ch for ch in config.get("channels") or []}
+    from app import pvr
+    states = {}
     drop = {f"coax-{cid}" for cid in output.tv_only_exclusions(config, lineup)}
     for cid in lineup.get("channels") or []:
         ch = by_id.get(str(cid))
-        if ch is not None and _is_event_channel(config, ch):
+        if ch is not None and (_is_event_channel(config, ch) or pvr.drm_only(config, ch, states)):
             drop.add(f"coax-{ch.get('id')}")
     writer = _LineupWriter(os.path.dirname(path), lineup_id)
     try:

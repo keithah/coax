@@ -633,7 +633,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
     # back. A slot or team channel (output.source_only) and a channel in a TV-lineup only group its TV lineup does
     # not carry are in no output, so neither is a member here.
     members = [] if lineup.get("enabled", True) is False else [
-        ch["id"] for ch in output.listed_channels(cfg, lineup_id)]
+        ch["id"] for ch in output.dvr_channels(cfg, output.listed_channels(cfg, lineup_id))]
     listed = set(members)
     guide_fields = []
     for cid in sorted(members, key=str):   # a playlist sort alone needs no guide rebuild
@@ -698,7 +698,7 @@ def _snapshot(cfg, lineup_id, m3u_func):
                    tuple((p.get("key"), p.get("start"), p.get("title"), p.get("info", {}).get("desc"),
                           p.get("info", {}).get("image")) for p in ch["game"].get("parts") or []),
                    ch["game"]["info"].get("desc") or "", ch["game"]["info"].get("image") or ch.get("logo") or "")
-                  for ch, _n, name in output.games(cfg, lineup))
+                  for ch, _n, name in output.dvr_rows(cfg, output.games(cfg, lineup)))
     numbers = {cid: n for cid, n in _numbers(text, start).items() if not cid.startswith("coax-game-")} if built else None
     if numbers is not None and "hls" in parts:
         # One number space over both parts (numbers are computed over the whole lineup, then partitioned):

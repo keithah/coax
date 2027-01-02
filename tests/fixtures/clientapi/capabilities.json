@@ -12,6 +12,7 @@
   "notifications": 30, "ads": 5,
   "hls_everywhere": false,
   "abr": false,
+  "ad_policy": {"live": "player", "replay": "offer"},
   "quality": {
     "now": "home",
     "home": null,

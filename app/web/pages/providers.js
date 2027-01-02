@@ -275,7 +275,8 @@ function blankLine(i, type) { return { name: `Line ${i}`, username: "", password
 function bridgeRefreshNeeded(previous, next) {
   if (!previous || !next?.bridges) return false;
   const old = previous.bridges || [];
-  return previous.server !== next.server || (previous.external_token || "") !== next.external_token || !!previous.external_mixed !== next.external_mixed || old.length !== next.bridges.length ||
+  return previous.server !== next.server || (previous.external_token || "") !== (next.external_token || "") ||
+    (!!next.external_token && !!previous.external_mixed !== !!next.external_mixed) || old.length !== next.bridges.length ||
     old.some((row, i) => row.url !== next.bridges[i].url || row.format !== next.bridges[i].format);
 }
 
@@ -439,7 +440,8 @@ function editModal(p) {
       invalidate("providers");
       toast(p ? "Provider saved" : "Provider added", b.name, "ok");
       await load();
-      if (bridgeRefreshNeeded(p, saved)) {
+      // The saved response masks both old and new tokens. Compare the submitted value to catch rotations.
+      if (bridgeRefreshNeeded(p, b)) {
         try {
           const result = await api.refreshProvider(p.id);
           if (gen !== pageGen) return;

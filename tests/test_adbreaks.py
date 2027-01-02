@@ -1,12 +1,13 @@
 """Where the ads are in clear and protected plays (POST /client/v1/ads, app/adbreaks.py)."""
+import base64
 import json
 import os
 import unittest
 from unittest import mock
 
-from app import adbreaks, audit, hlscut, hub, renditions, share
+from app import adbreaks, admarkers, audit, hlscut, hub, renditions, share
 from app.guide import output
-from tests.test_admarks import VIDEO, cue, packet, picture, tables
+from tests.test_admarks import VIDEO, cue, packet, picture, splice_insert, tables
 from tests.test_auth_server import remote
 from tests.test_captionlog import batch
 from tests.test_drm_relay import CDN, FP, MPD, RelayCase
@@ -35,15 +36,38 @@ class PlaylistTests(unittest.TestCase):
     def of(self, text, marks=None):
         return after(adbreaks.of_hls(marks or adbreaks.admarks.Marks(), text))
 
+    def test_rounded_cue_uses_the_earlier_segment_boundary(self):
+        text = playlist(7, {0: "#EXT-X-CUE-OUT:30"}).replace("5.000,", "5.970,")
+        timed = set()
+        [[_, end]] = adbreaks.of_hls(adbreaks.admarks.Marks(), text, timed=timed)
+        self.assertAlmostEqual(end - NOON, 29.85, places=3)
+        self.assertIn(round(end, 3), timed)
+
+    def test_marker_types_once_per_feed(self):
+        seen = []
+        marks = adbreaks.admarks.Marks(observe=seen.append)
+        self.of(playlist(10, {0: "#EXT-X-CUE-OUT:10", 2: "#EXT-X-CUE-IN", 3: SPLICE % CUES[0]}), marks)
+        marks.put(tables() + picture(100) + cue(104, 30) + picture(104))
+        marks.put(tables() + picture(108, more=adbreaks.admarks._sei("quiet-11", None)))
+        self.assertEqual(seen, ["hls-cue", "hls-scte35", "ts-scte35"])
+        marks.put(tables() + picture(110, more=adbreaks.admarks._sei("one", 24)))
+        self.assertEqual(seen[-1], "sei")
+
     def test_ads_that_follow_at_once_are_one_break(self):
         text = playlist(60, {4: SPLICE % CUES[0], 31: SPLICE % CUES[1], 43: SPLICE % CUES[2]})
         [[start, end]] = self.of(text)
         self.assertEqual((start, round(end)), (20, 230))
 
     def test_a_break_that_is_still_on(self):
-        date = '#EXT-X-DATERANGE:ID="%s",CLASS="com.apple.hls.interstitial",START-DATE="2026-12-29T12:00:22.000Z"%s,X-RESUME-OFFSET=1'
+        date = '#EXT-X-DATERANGE:ID="%s",CLASS="com.apple.hls.interstitial",START-DATE="2026-12-29T12:00:22.000Z"%s'
         self.assertEqual(self.of(playlist(6, {4: date % ("a", ",PLANNED-DURATION=60")})), [[22, 82]])
         self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"})), [[20, None]])
+
+    def test_interstitial_cannot_skip_past_primary_resume(self):
+        tag = ('#EXT-X-DATERANGE:ID="a",CLASS="com.apple.hls.interstitial",'
+               'START-DATE="2026-12-29T12:00:20Z",DURATION=18')
+        for offset in (",X-RESUME-OFFSET=6", '\n#EXT-X-DATERANGE:ID="a",X-RESUME-OFFSET=6'):
+            self.assertEqual(self.of(playlist(10, {4: tag + offset})), [[20, 26]])
 
     def test_its_first_tag_has_left_the_playlist(self):
         marks = adbreaks.admarks.Marks()
@@ -66,6 +90,13 @@ class TalkTests(unittest.TestCase):
         return (on[0], on[-1]) if on else None
 
     TALK = [[at, at + 3, "SOMETHING WAS SAID HERE IN THE PROGRAM NUMBER %d" % at] for at in range(0, 100, 4)]
+
+    def test_hint_history_limit_keeps_the_full_speech_count(self):
+        talk = adbreaks.Talk()
+        with mock.patch.object(adbreaks.captions, "TEXT_LIMIT", 7):
+            talk.hear(5, [[1, 2, "WELCOME"], [3, 4, "BACK"]], 5)
+            self.assertEqual(talk.text, "ME BACK")
+            self.assertEqual(talk.count, len(" WELCOME BACK"))
 
     def test_a_silence_after_talk(self):
         self.assertEqual(self.play(200, self.TALK + [[180, None, "WELCOME BACK"]]), (130, 175))
@@ -264,6 +295,40 @@ class PictureClockTests(unittest.TestCase):
         self.assertEqual(clear.during(0, clear.dates[1]), [{"start": 0.08, "end": 3.08, "by": "source"}])
         self.assertEqual(clear.during(161, pts=True), [{"start": 160.04, "end": 163.04, "by": "source"}])
 
+    def test_undated_hls_uses_only_the_segment_on_screen(self):
+        clear = adbreaks.Clear()
+        clear.window([[101, 6], [102, 4]])
+        clear.sent(101, tables() + picture(100, more=adbreaks.admarks._sei("a", 17)))
+        self.assertEqual(clear.during(50, segment=(101, 2.5), skip=True),
+                         [{"start": 47.5, "end": 64.5, "by": "source", "skip": True}])
+        clear.window([[101, 6], [102, 4, 1]])
+        [ad] = clear.during(50, segment=(101, 2.5), skip=True)
+        self.assertNotIn("skip", ad)
+        clear.sent(102, tables() + picture(100))
+        for discontinuity in (0, 1):
+            clear.window([[101, 6], [102, 4, discontinuity]])
+            [ad] = clear.during(50, segment=(101, 2.5), skip=True)
+            self.assertNotIn("skip", ad)
+        for anchor in ((102, 1), (101, 6), (101, -1), (103, 0)):
+            self.assertEqual(clear.during(50, segment=anchor, skip=True), [])
+
+    def test_continuous_ts_skip_cannot_cross_a_later_clock(self):
+        clear = adbreaks.Clear()
+        clear.pictures.feed(tables() + picture(1000, more=adbreaks.admarks._sei("a", 30))
+                            + picture(1005, key=False) + picture(1006, key=False) + picture(0) + picture(1))
+        [ad] = clear.during(1005, skip=True)
+        self.assertNotIn("skip", ad)
+
+    def test_pts_skip_cannot_cross_a_later_clock(self):
+        clear = adbreaks.Clear()
+        clear.window([[101, 6], [102, 4, 1]])
+        clear.sent(101, tables() + picture(100, more=adbreaks.admarks._sei("a", 17)))
+        [ad] = clear.during(102.5, pts=True, skip=True)
+        self.assertNotIn("skip", ad)
+        clear.sent(102, tables() + picture(0))
+        [ad] = clear.during(102.5, pts=True, skip=True)
+        self.assertNotIn("skip", ad)
+
     def test_all_clocks_of_one_hls_segment_keep_their_marks(self):
         clear = adbreaks.Clear()
         clear.dates[1] = NOON
@@ -355,6 +420,7 @@ class AdsTests(RelayCase):
     def setUp(self):
         super().setUp()
         self.app.hub = hub.Hub(self.store.get)
+        self.app.hub.markers = self.app.ads.history
         self.asked, self.media = [], playlist(60, {4: SPLICE % CUES[0], 31: SPLICE % CUES[1], 43: SPLICE % CUES[2]})
         self.clock = 1000.0
         mock.patch.object(renditions, "read", self.read).start()
@@ -385,6 +451,7 @@ class AdsTests(RelayCase):
         session.share.viewers.append(other)
         expected = [{"start": 104, "end": 134, "by": "source"}]
         self.assertEqual(self.ads(stream="ts", at=101), expected)
+        self.assertEqual(self.ads(stream="ts", at=111, skip=True), [dict(expected[0], skip=True)])
         self.assertEqual(self.app.hub.clear_ads("3", "ts", 120, None, "tablet"), expected)
         other.dropped = True
         viewer.dropped = True
@@ -433,6 +500,10 @@ class AdsTests(RelayCase):
             playlist = output.variant_playlist({"segs": [[1, 10], [2, 10]]}, "?t=test", clock)
         self.assertIn("#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00.000+00:00", playlist)
         self.assertEqual(self.ads(stream="hls", at=111, date=None), [])
+        anchor = {"seq": 1, "offset": 1}
+        self.assertEqual(self.ads(stream="hls", at=2, date=None, segment=anchor), [{"start": 1, "end": 11, "by": "source"}])
+        self.assertEqual(self.ads(stream="hls", at=2, date=NOON, segment=anchor), 400)
+        self.assertEqual(self.ads(stream="hls", at=2, date=None, segment={"seq": True, "offset": 0}), 400)
         self.assertEqual(self.ads(stream="hls", at=2, date=NOON + 1), [{"start": 1, "end": 11, "by": "source"}])
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=True), [{"start": 110, "end": 120, "by": "source"}])
         self.assertEqual(self.ads(stream="hls", at=111, date=None, pts=False), [])
@@ -581,6 +652,132 @@ class AdsTests(RelayCase):
         self.assertEqual(clear.during(14), [])
         clear.pictures.feed(picture(4))
         self.assertEqual(clear.during(1), [{"start": -2, "end": 4, "by": "captions"}])
+
+    def test_dash_on_player_clock_never_uses_hls_wall_time_or_embedded_pts(self):
+        # Peacock's two packaging clocks differ, even for the same SCTE payload and video tfdt.
+        start = 45957175.1238
+        data = base64.b64encode(splice_insert(49000, 165)).decode()
+        cue = {"start": start, "data": data, "duration": 165}
+        out = {"start": 45957175.124, "end": 45957340.122, "by": "source", "skip": True}
+        stop = {"start": 45957340.121967, "data": base64.b64encode(splice_insert(49165, out=False)).decode()}
+        for date in (None, NOON, NOON - 11.02):
+            self.assertEqual(self.ads(stream="widevine", at=start + 25, date=date, skip=True,
+                                      dash=[cue, stop, cue]), [out])
+        self.assertEqual(self.ads(stream="widevine", at=start + 25, date=None, skip=True, dash=[]), [])
+        self.assertEqual(self.asked, [])
+
+    def test_invalid_skip_and_unusable_dash_are_ignored(self):
+        cue = {"start": 500, "duration": 25, "out": True}
+        for stream in ("fairplay", "ts", "hls"):
+            self.assertEqual(self.ads(stream=stream, dash=[cue], skip=True), [])
+        for bad in (cue, [cue] * 17, [None, {}, dict(cue, start=True), dict(cue, start="500")]):
+            self.assertEqual(self.ads(stream="widevine", dash=bad, skip=True), [])
+        for bad in (1, "true", {}, None):
+            self.assertEqual(self.ads(stream="widevine", dash=[cue], skip=bad),
+                             [{"start": 500, "end": 525, "by": "source"}])
+
+    def test_unreadable_nested_dash_cue_does_not_hide_next_cue(self):
+        with mock.patch.object(adbreaks, "_dash_splice", side_effect=RecursionError):
+            self.assertEqual(self.ads(stream="widevine", dash=[{"start": 499, "data": "<x/>"},
+                                                               {"start": 500, "duration": 25, "out": True}]),
+                             [{"start": 500, "end": 525, "by": "source"}])
+
+    def test_direct_dash_reports_do_not_establish_shared_history(self):
+        history = self.app.ads.history
+        feed = ("fc1", "9")
+        self.app.ads.sent("phone", 3, {}, CDN, feed=feed, direct_dash=True)
+        event = {"start": 0, "duration": 30, "out": True}
+        for viewer, uid in (("tablet", 3), ("phone", 4), ("phone", 3)):
+            self.app.ads.during(viewer, uid, batch(stream="widevine", lines=[]), None, True, [event])
+            self.assertEqual(bool(history.rows), viewer == "phone" and uid == 3)
+        self.assertIn((*feed, "player-dash-scte35"), history.rows)
+        history.flush()
+        self.assertFalse(admarkers.History(self.app.store.data_dir).known(feed))
+        self.assertEqual(self.asked, [])
+
+    def test_dash_descriptors_keep_the_outer_break_and_prefer_a_new_start(self):
+        def descriptor(kind, seconds=0):
+            return f'<SegmentationDescriptor segmentationTypeId="{kind}" segmentationDuration="{seconds * 90000}"/>'
+
+        spot = descriptor(48, 10)
+        for descriptors in (spot + descriptor(49), descriptor(49) + spot, spot + descriptor(16)):
+            cues = [{"start": 5, "data": "<Signal>" + descriptors + "</Signal>"}]
+            self.assertEqual(adbreaks.dash_breaks(cues, 7, True),
+                             [{"start": 5, "end": 15, "by": "source", "skip": True}])
+        cues = [{"start": 0, "data": descriptor(52, 60)}, {"start": 5, "data": spot},
+                {"start": 15, "data": descriptor(49)}, {"start": 55, "data": descriptor(53)}]
+        self.assertEqual(adbreaks.dash_breaks(cues, 7, True),
+                         [{"start": 0, "end": 55, "by": "source", "skip": True}])
+
+    def test_canceled_dash_break_is_not_a_target_in_either_order(self):
+        start = {"start": 100, "data": base64.b64encode(splice_insert(0, 30, ident=7)).decode()}
+        cancel = {"start": 101, "data": '<SpliceInsert spliceEventId="7" spliceEventCancelIndicator="true"/>'}
+        other = {"start": 200, "data": base64.b64encode(splice_insert(0, 30, ident=8)).decode()}
+        for events in ([start, cancel, other], [cancel, other, start]):
+            self.assertEqual(adbreaks.dash_breaks(events, 102, True),
+                             [{"start": 200, "end": 230, "by": "source", "skip": True}])
+
+    def test_dash_cancellation_and_another_start_can_share_one_signal(self):
+        start = '<SegmentationDescriptor segmentationEventId="%s" segmentationTypeId="52"/>'
+        cancel = '<SegmentationDescriptor segmentationEventId="7" segmentationEventCancelIndicator="true"/>'
+        first = {"start": 100, "duration": 30, "data": start % 7}
+        for tags in (cancel + start % 8, start % 8 + cancel):
+            second = {"start": 180, "duration": 20, "data": "<Signal>" + tags + "</Signal>"}
+            self.assertEqual(adbreaks.dash_breaks([first, second], 101, True),
+                             [{"start": 180, "end": 200, "by": "source", "skip": True}])
+
+    def test_dash_xml_and_in_band_require_a_real_break(self):
+        data = base64.b64encode(splice_insert(0, 30)).decode()
+        for event in ({"data": "<scte:Signal><scte:Binary>%s</scte:Binary></scte:Signal>" % data},
+                      {"data": '<SpliceInsert outOfNetworkIndicator="true"><BreakDuration duration="2700000"/></SpliceInsert>'},
+                      {"data": '<SegmentationDescriptor segmentationTypeId="48" segmentationDuration="2700000"/>'},
+                      {"data": '<SegmentationDescriptor><SegmentationUpid segmentationTypeId="52"/></SegmentationDescriptor>',
+                       "duration": 30},
+                      {"data": '<SegmentationDescriptor><SegmentationTypeID segmentationType="52"/></SegmentationDescriptor>',
+                       "duration": 30},
+                      {"out": True, "duration": 30}):
+            self.assertEqual(adbreaks.dash_breaks([dict(event, start=1)], 4, True),
+                             [{"start": 1, "end": 31, "by": "source", "skip": True}])
+        for event in ({"out": True}, {"out": False, "duration": 30}, {"data": data, "duration": 42},
+                      {"data": data[:-4]}, {"data": "<Signal>"}, {"data": "<!DOCTYPE foo>"},
+                      {"data": '<SegmentationDescriptor segmentationTypeId="16"/>', "duration": 30}):
+            self.assertEqual(adbreaks.dash_breaks([dict(event, start=1)], 4, True), [])
+
+    def test_skip_requires_current_timing_even_on_a_known_feed(self):
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT:30"})
+        self.drm("/3/fairplay/manifest")
+        [ad] = self.ads(at=80, date=NOON + 30, skip=True)
+        self.assertEqual(ad, {"start": 70, "end": 100, "by": "source", "skip": True})
+        self.app.ads.history.flush()
+        history = admarkers.History(self.app.store.data_dir)
+        self.assertTrue(history.known(("fc1", "9")))
+        self.assertFalse(history.known(("fc2", "9")))
+        self.app.ads = adbreaks.Ads(history)
+        self.media = playlist(12)
+        self.assertEqual(self.ads(date=NOON + 30, skip=True), [])
+
+    def test_skip_never_uses_a_caption_timeout_or_an_open_cue(self):
+        self.media = playlist(12, {4: "#EXT-X-CUE-OUT"})
+        self.drm("/3/fairplay/manifest")
+        [ad] = self.ads(date=NOON + 30, skip=True)
+        self.assertIsNone(ad["end"])
+        self.assertNotIn("skip", ad)
+        for name in ("quiet-7", "cue"):
+            clear = adbreaks.Clear()
+            clear.pictures.feed(tables() + picture(30, more=adbreaks.admarks._sei(name, None)) + picture(40))
+            [ad] = clear.during(31, skip=True)
+            self.assertNotIn("skip", ad)
+
+    def test_engine_marker_uses_backup_reference(self):
+        self.app.hub._refs["11223344"] = ("other", "line", "9")
+        session = mock.Mock(hub=self.app.hub, cur_key=("fc1", "9"))
+        with self.assertLogs("coax.server", level="INFO") as logs:
+            for _ in range(2):
+                hub.Session._watch(session, "[tsloop stream] ad marker ts-scte35 [ref 11223344]")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Ad marker ts-scte35 on provider other stream 9", logs.output[0])
+        self.assertTrue(self.app.ads.history.known(("other", "9")))
+        self.assertFalse(self.app.ads.history.known(("fc1", "9")))
 
     def test_the_sources_own_word_on_the_players_clock(self):
         self.assertEqual(self.ask("GET", "/capabilities", self.token)[1]["ads"], adbreaks.EVERY)

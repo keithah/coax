@@ -1,5 +1,6 @@
 """The marks on a channel's announced ads (app/engine/admarks.py)."""
 import base64
+import copy
 import json
 import re
 import shutil
@@ -8,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ENGINE = Path(__file__).resolve().parent.parent / "app" / "engine"
 sys.path.insert(0, str(ENGINE))
@@ -187,6 +189,30 @@ class ScteTests(unittest.TestCase):
             self.assertEqual(body.replace(sei, b"")[14:], es)
             counts = [out[i + 3] & 15 for i in range(0, len(out), 188) if (out[i + 1] & 31) << 8 | out[i + 2] == VIDEO]
             self.assertEqual(counts, [k % 16 for k in range(len(counts))])
+
+    def test_transcode_observes_input_without_making_an_output_timeline(self):
+        seen = []
+        m = admarks.Marks(observe=seen.append)
+        stream = tables() + cue(100, 30) + picture(101)
+        m.scan(stream)
+        self.assertEqual(seen, ["ts-scte35"])
+        m.scan(admarks.Marks().put(stream))
+        self.assertEqual(seen, ["ts-scte35", "sei"])
+        self.assertFalse(m.ads)
+        self.assertFalse(getattr(m, "held", b""))
+
+    def test_transcode_skips_ordinary_packets_but_finds_late_split_cue(self):
+        m = admarks.Marks()
+        m.note("hls-cue")
+        padding = packet(0x1fff, b"x" * 184, start=False) * 5000
+        self.assertEqual(list(m._scan_offsets(padding + picture(101))), [len(padding)])
+        m.scan(tables())
+        m._head = lambda *args: self.fail("assembled an unmarked picture")
+        m.scan(picture(101) + padding)
+        cue_bytes = splice_insert(104, 30)
+        m.scan(packet(CUES, b"\0" + cue_bytes[:7]))
+        m.scan(padding + packet(CUES, cue_bytes[7:], start=False) + padding)
+        self.assertEqual(m.seen, {"hls-cue", "ts-scte35"})
 
     def test_a_keyframe_that_only_a_recovery_point_tells(self):
         for more, is_key in ((b"\x06\x04\x02ab\x06\x01\x84\x80", True), (b"\x06\x04\x02\x06\x06\x80", False)):
@@ -493,6 +519,184 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(self.read(head + out + back + "a\nb\nc")[1], {0: [], 1: [None], 2: [None]}, "at the top it says nothing of when")
         later = head.replace("12:00Z", "12:12Z")
         self.assertEqual(self.read(later + out + back + "c\nd")[1], {0: [None], 1: [None]}, "nor once the start has left the playlist")
+
+    def test_checkpoint_keeps_date_ranges_with_missing_or_blank_ids(self):
+        head = "#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n"
+        tag = '#EXT-X-DATERANGE:%sSTART-DATE="2026-12-27T19:12:00Z",SCTE35-OUT=0xFC30,DURATION=12\n'
+        for field, ident in (("", ""), ('ID=" ",', " ")):
+            with self.subTest(field=field):
+                m, _ = self.read(head + tag % field + "a\nb")
+                self.assertEqual(m.of[0], [(0, 12, ident)])
+                again = admarks.Marks(json.loads(json.dumps(m.keep())))
+                self.assertEqual(again.of, m.of)
+
+    def test_checkpoint_skips_bad_ids_without_losing_adjacent_breaks(self):
+        kept = admarks.Marks().keep()
+        kept[1:4] = [2, ["cue-2", 6, 3], {'"old"': [0, 12, True, None, False, None]}]
+        bad = [[0, 90, ident] for ident in ([], {}, None, 1, True)]
+        kept[0] = {"0": [[0, 12, "old"], *bad], "1": bad, "2": [*bad, [0, 6, "cue-2", "cue"]]}
+        m = admarks.Marks(kept)
+        self.assertEqual((m.last, m.open), (2, ["cue-2", 6, 3]))
+        self.assertEqual(m._ad(0, 0, m.of[0]), ("old", None))
+        self.assertIsNone(m._ad(0, 0, m.of[1]))
+        self.assertEqual(m._ad(0, 0, m.of[2]), ("cue-2", 6))
+
+    def test_checkpoint_skips_bad_segments_without_losing_other_state(self):
+        kept = admarks.Marks().keep()
+        kept[1:6] = [7, ["cue-7", 6, 3], {"r": [0, 12, True, None, False, None, None, None]},
+                     [[0, 90000, "splice", "insert"]], [10, 11, 12]]
+        entries = [[0, 6, "cue-7", "cue"]]
+        bad = {key: entries for key in ("invalid", "1.5", "9" * 5000, -1, 2**64, True, 3.5, None)}
+        bad.update({"2": None, 3: 42, 4: {}, 5: "abc"})
+        for segments in (None, [], "bad", 3, {**bad, "7": entries}):
+            kept[0] = segments
+            before = copy.deepcopy(kept)
+            m = admarks.Marks(kept)
+            self.assertEqual([m.last, m.open, m.ranges, m.ads, [m.pmt, m.video, m.cues]], before[1:6])
+            self.assertEqual(kept, before)
+            if isinstance(segments, dict):
+                self.assertEqual(m.of, {7: [(0, 6, "cue-7", "cue")]})
+                self.assertEqual(m._ad(0, 1.5, m.of[7]), ("cue-7", 4.5))
+            else:
+                self.assertEqual(m.of, {})
+
+    def test_checkpoint_skips_bad_offsets_and_unknown_entry_shapes(self):
+        kept = admarks.Marks().keep()
+        bad = [None, 1, {}, "abc", [], [0, 6], [0, 6, "x", "cue", 1], [None, 6, "x"],
+               [0, None, "x", "planned"], [0, 90, "x", "unknown"], [0, 90, "x", []]]
+        for value in ("12", {}, [], True, float("nan"), float("inf"), -float("inf"), 10**300, -10**300, 10**500):
+            bad.extend([[value, 90, "x"], [0, value, "x"], [0, value, "x", "planned"]])
+        kept[0] = {0: [*bad, (-1.5, 8, "timed"), *bad], 1: ((0, 3.5, "estimate", "planned"),),
+                   2: [[0, None, "open", "cue"]]}
+        m = admarks.Marks(kept)
+        self.assertEqual(m.of[0], [(-1.5, 8, "timed")])
+        self.assertEqual(m._ad(0, 1, m.of[0]), ("timed", 7))
+        self.assertEqual(m._ad(0, 1, m.of[1]), ("estimate", None))
+        self.assertEqual(m._ad(0, 1, m.of[2]), ("open", None))
+
+    def test_checkpoint_preserves_late_start_in_long_segment(self):
+        text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:00:00Z\n'
+                '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:31:00Z",DURATION=30,SCTE35-OUT=0xFC30\na')
+        m, _ = self.read(text, each=2000)
+        kept = json.loads(json.dumps(m.keep()))
+        beyond = admarks.WRAP / (2 * admarks.TICKS) + 1
+        kept[0]["0"].extend([[beyond, None, "late"], [0, beyond, "long"]])
+        again = admarks.Marks(kept)
+        self.assertEqual(again.of, m.of)
+        self.assertEqual(again._ad(0, 1861, again.of[0]), ("a", 29))
+
+    def test_checkpoint_preserves_earliest_and_latest_hls_start_dates(self):
+        for date, seconds in (("0001-01-01T00:00:00Z", -62135596800), ("9999-12-31T23:59:59Z", 253402300799)):
+            with self.subTest(date=date):
+                m, _ = self.read(f'#EXT-X-PROGRAM-DATE-TIME:{date}\n'
+                                 f'#EXT-X-DATERANGE:ID="r",START-DATE="{date}",DURATION=12,SCTE35-OUT=0xFC30\na\nb\nc')
+                self.assertEqual(m.ranges['"r"'][0], seconds)
+                again = admarks.Marks(json.loads(json.dumps(m.keep())))
+                self.assertEqual(again.ranges, m.ranges)
+                for state in (m, again):
+                    self.assertEqual(state.of, {0: [(0, 12, "r")], 1: [(-6, 6, "r")], 2: []})
+                    self.assertEqual(state._ad(0, 1, state.of[1]), ("r", 5))
+                    self.assertIsNone(state._ad(0, 6, state.of[1]))
+
+    def test_checkpoint_bounds_caption_clock_and_range_fields(self):
+        self.check_range_bounds(captions.CHECKPOINT_SECONDS)
+        with mock.patch.object(captions, "CHECKPOINT_SECONDS", 10):
+            self.check_range_bounds(10)
+
+    def check_range_bounds(self, limit):
+        for field in (0, 1, 5, 6, 7):
+            low = -limit if field == 0 else 0
+            for seconds, valid in ((low - 1, False), (low, True), (limit, True), (limit + 1, False)):
+                with self.subTest(limit=limit, field=field, seconds=seconds):
+                    kept = admarks.Marks().keep()
+                    row = [0, None, True, None, False, None, None, None]
+                    row[field] = seconds
+                    kept[3] = {"r": row}
+                    self.assertEqual(admarks.Marks(kept).ranges, kept[3] if valid else {})
+
+        for now, last, valid in ((-limit - 1, None, False), (-limit, None, True), (0, None, True),
+                                 (limit, None, True), (limit + 1, None, False), (1, -1, False),
+                                 (1, 0, True), (1, limit, True), (1, limit + 1, False)):
+            with self.subTest(limit=limit, now=now, last=last):
+                kept = admarks.Marks().keep()
+                kept[7] = [now, last, "hi", 2]
+                self.assertEqual(admarks.Marks(kept).quiet.keep(), kept[7] if valid else captions.Quiet().keep())
+
+    def test_checkpoint_preserves_full_caption_history(self):
+        m = admarks.Marks()
+        for _ in range(captions.TEXT_LIMIT // 2 + 5):
+            m.quiet.put(1, b"hi")
+        kept = json.loads(json.dumps(m.keep()))
+        self.assertEqual(len(m.quiet.text), captions.TEXT_LIMIT)
+        self.assertEqual(admarks.Marks(kept).quiet.keep(), m.quiet.keep())
+        kept[7][2] += "x"
+        self.assertEqual(admarks.Marks(kept).quiet.keep(), captions.Quiet().keep())
+
+    def test_checkpoint_fields_fail_independently(self):
+        valid = [{7: [(0, 6, "a")]}, 7, ["a", 6, 3], {"r": [0, 12, True, None, False, None, None, None]},
+                 [[0, 90000, "7", "insert"]], [PMT, VIDEO, CUES], True, [-2, 0, "hi", 2], 0]
+        defaults = admarks.Marks().keep()
+        bad = ("bad", {}, [], True, -1, 1.5, float("nan"), float("inf"), 10**300)
+        for field, values in (
+                (1, (*bad, 2**64)),
+                (2, (*bad, ["a"], [[], 1, 0], ["a", {}, 0], ["a", None, 361], ["a", 1, -1], ["a", 1800, 1])),
+                (3, bad), (4, bad), (5, (*bad, [1, 2])), (6, ("yes", 1, {}, [])),
+                (7, (*bad, [1, 2, 3], [{}, 0, "", 0], [0, [], "", 0], [0, None, {}, 0], [0, 0, "", -1])),
+                (8, (*bad, admarks.WRAP))):
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    kept, expected = copy.deepcopy(valid), copy.deepcopy(valid)
+                    kept[field], expected[field] = value, defaults[field]
+                    m = admarks.Marks(kept)
+                    self.assertEqual(m.keep(), expected)
+                    m.put(tables() + picture(0), 7)
+                    self.read("b", m, 8)
+
+    def test_checkpoint_skips_only_damaged_rows_and_pids(self):
+        r = [0, 12, True, None, False, None, None, None]
+        a = [0, 90000, "7", "insert"]
+        ranges = {1: r, "bad": 4, "short": r[:5], "good": tuple(r), "old": r[:6]}
+        ads = [None, {}, "1234", a[:3], tuple(a), [0, 90000, "9", "out"], [0, None, "8", 0x22]]
+        for i, value in enumerate((10**300, -1, 1, {}, [], "1", float("nan"), True)):
+            ranges[str(i)] = r[:i] + [value] + r[i+1:]
+        for i, value in enumerate((admarks.WRAP, {}, 2, [])):
+            ads.append(a[:i] + [value] + a[i+1:])
+        for pid in (False, 0, -1, 8191, 8192, "1", [], {}):
+            kept = [{1: [[0, 12, "old"]]}, 1, None, ranges, ads, [PMT, pid, CUES], False, None, None]
+            before = copy.deepcopy(kept)
+            m = admarks.Marks(kept)
+            self.assertEqual(m.keep()[3:6], [{"good": r, "old": [0, None, True, None, False, None, None, 12]},
+                                            [a, [0, None, "8", 0x22]], [PMT, None, CUES]])
+            self.assertEqual(m.of[1], [(0, 12, "old", "planned")])
+            m._splice((True, 0, 3, "7", "insert"))
+            m.ranges["good"][1] = 5
+            self.assertEqual(kept, before)
+
+    def test_checkpoint_round_trip_across_clock_wrap_and_joined_breaks(self):
+        text = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:00:00Z\n'
+                '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-27T19:00:00Z",DURATION=1800,SCTE35-OUT=0xFC30\n'
+                '#EXT-X-DATERANGE:ID="b",START-DATE="2026-12-27T19:30:00Z",DURATION=30,SCTE35-OUT=0xFC30\n'
+                '#EXT-X-CUE-OUT\na')
+        m, _ = self.read(text, first=2**64 - 1)
+        self.assertIn((0, 1830, "a"), m.of[m.last])
+        start = admarks.WRAP / admarks.TICKS - 1
+        m.put(tables() + cue(start, 6) + picture(start), 0)
+        self.assertGreater(m.ads[0][0], m.ads[0][1])
+        m.quiet.put(-1, b"hi")
+        again = admarks.Marks(json.loads(json.dumps(m.keep())))
+        self.assertEqual(again.keep(), m.keep())
+        self.assertEqual(again._ad(0, 0, []), ("7", 5))
+
+    def test_checkpoint_migrates_only_legacy_timed_entries(self):
+        kept = admarks.Marks().keep()
+        old = [0, 12, True, None, False, None]
+        kept[3] = {'"a"': old, "b": old + [9], "c": old + [None, None]}
+        kept[0] = {"0": [[0, 12, "a"], [0, 12, "c"]], "1": [[0, 6, "b"], [0, None, "a"], [0, 6, "a", "cue"]]}
+        m = admarks.Marks(kept)
+        self.assertEqual(m.of, {0: [(0, 12, "a", "planned"), (0, 12, "c")],
+                                1: [(0, 6, "b", "planned"), (0, None, "a"), (0, 6, "a", "cue")]})
+        self.assertEqual(m.ranges["b"], [0, None, True, None, False, None, 9, 12])
+        self.assertEqual(admarks.Marks(json.loads(json.dumps(m.keep()))).of, m.of)
 
     def test_a_date_range_that_ends_before_its_planned_length(self):
         head, out, back = ("#EXT-X-PROGRAM-DATE-TIME:2026-12-27T19:12:00Z\n",

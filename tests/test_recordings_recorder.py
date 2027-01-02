@@ -9,7 +9,7 @@ from collections import namedtuple
 from datetime import datetime, timezone
 from unittest import mock
 
-from app import drmrelay
+from app import admarkers, drmrelay
 from app.recordings import hls, recorder, store
 
 Usage = namedtuple("Usage", "total used free")
@@ -194,6 +194,63 @@ class SharedCopyTests(RecorderCase):
         """What the source is a copy for, None for no copy."""
         found = recorder.source_copy(PROVIDER, ENTRY, self.source, self.source)
         return found and found[1]
+
+    def test_only_confirmed_date_range_duration_is_saved(self):
+        tag = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00Z\n'
+               '#EXT-X-DATERANGE:ID="a",CLASS="com.apple.hls.interstitial",START-DATE="2026-12-29T12:00:13Z",')
+        self.source.extra = tag + "PLANNED-DURATION=8"
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertFalse(any("ads" in row for row in self.rows(rec_id)))
+        self.source.extra = tag.replace("12:00:13", "12:00:21").replace('ID="a"', 'ID="b"') + "DURATION=6"
+        self.poll(rec_id, slide=1)
+        self.assertEqual(self.rows(rec_id)[-1]["ads"], [[1, 4]])
+
+    def test_late_end_after_the_break_left_the_playlist(self):
+        self.source.extra = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:00Z\n'
+                             '#EXT-X-DATERANGE:ID="a",START-DATE="2026-12-29T12:00:13Z",'
+                             'SCTE35-OUT=0xFC,PLANNED-DURATION=258')
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertFalse(any("ads" in row for row in self.store.ad_rows(rec_id, "v0")))
+        original = self.rows(rec_id)
+        self.source.extra = ('#EXT-X-PROGRAM-DATE-TIME:2026-12-29T12:00:24Z\n'
+                             '#EXT-X-DATERANGE:ID="a",END-DATE="2026-12-29T12:00:21Z"')
+        with mock.patch.object(self.store, "rows", side_effect=AssertionError("read history")):
+            self.poll(rec_id, slide=6)
+        self.assertEqual(self.rows(rec_id)[:3], original)
+        self.assertFalse(any("ads" in row for row in self.store.ad_rows(rec_id, "a0")))
+        self.recorders.stop(rec_id, "done")
+        reopened = store.Store(self.root)
+        self.assertEqual(hls.ads(reopened.get(rec_id), lambda key: reopened.ad_rows(rec_id, key)),
+                         [{"start": 1, "end": 9, "by": "source", "skip": True}])
+
+    def test_late_dates_cannot_mark_undated_video(self):
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.source.extra = ('#EXT-X-DATERANGE:ID="a",START-DATE="1970-01-01T00:16:40Z",'
+                             'SCTE35-OUT=0xFC,DURATION=10')
+        self.poll(rec_id)
+        self.assertFalse(any("ads" in row for row in self.store.ad_rows(rec_id, "v0")))
+
+    def test_bad_ad_metadata_cannot_interrupt_the_video(self):
+        self.source.extra = "#EXT-X-CUE-OUT:invalid\n#EXT-X-DATERANGE:START-DATE=oops,SCTE35-OUT=bad"
+        rec_id = self.start()
+        self.poll(rec_id)
+        self.assertEqual(len(self.rows(rec_id)), 3)
+        self.assertFalse(any("ads" in row for row in self.rows(rec_id)))
+
+    def test_recording_alone_reports_markers_for_its_stream(self):
+        history = self.recorders.history = admarkers.History(self.root)
+        media = self.source.media
+        self.source.media = lambda track: media(track).replace("#EXTINF:", "#EXT-X-CUE-OUT:4\n#EXTINF:")
+        with mock.patch.object(history, "manifest", wraps=history.manifest) as parse:
+            rec_id = self.start()
+            self.poll(rec_id)
+            first = parse.call_count
+            self.poll(rec_id)
+            self.assertEqual(parse.call_count, first)
+        self.assertIn(("fc1", "s1", "hls-cue"), history.rows)
 
     def test_both_systems_on_fmp4(self):
         self.assertEqual(recorder.source_copy(PROVIDER, ENTRY, self.source, self.source),

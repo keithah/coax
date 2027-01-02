@@ -10,6 +10,8 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from urllib.parse import urljoin
 
+from app import adbreaks
+
 WIDEVINE = "urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"
 MP4 = "urn:mpeg:dash:mp4protection:2011"
 METHODS = {"cenc": "SAMPLE-AES-CTR", "cbcs": "SAMPLE-AES"}
@@ -283,15 +285,45 @@ def _times(rep, stated, timeline, now, start, depth):
             for i in range(max(0, count - WINDOW, oldest if end <= now else min(oldest, count - 1)), count)]
 
 
+def _events(periods, began):
+    """EventStream has its own offset and timescale, independent of SegmentTemplate."""
+    events = []
+    try:
+        for period in periods:
+            for stream in _all(period.element, "EventStream"):
+                if not stream.get("schemeIdUri", "").lower().startswith("urn:scte:scte35:"):
+                    continue
+                scale = int(stream.get("timescale", "1"))
+                offset = int(stream.get("presentationTimeOffset", "0"))
+                if scale <= 0:
+                    return []
+                for event in _all(stream, "Event"):
+                    if len(events) >= 256:
+                        return []
+                    start = period.start + (int(event.get("presentationTime", "0")) - offset) / scale
+                    data = event.get("messageData") or (ET.tostring(event, encoding="unicode") if len(event) else event.text)
+                    events.append({"start": began + start, "duration": int(event.get("duration", "0")) / scale,
+                                   "data": data, "id": event.get("id")})
+        return adbreaks.dash_events(events)
+    except (ValueError, ArithmeticError, RecursionError, LookupError, TypeError):
+        return []   # malformed optional metadata cannot interrupt the recording
+
+
 @_careful
-def playlist(text, base, wanted, now):
+def playlist(text, base, wanted, now, events=None):
     """(target duration, segments) of a track named by tracks(), as hls.segments() gives them, each with "at": when it
     starts, a unix time, and "zero": when the source's own clock was 0, which changes where that starts over. ValueError for a form coax cannot record."""
     root = _root(text)
     if root.get("type") != "dynamic" or not root.get("availabilityStartTime"):
         raise ValueError("not a live manifest")
     began, out, depth = timestamp(root.get("availabilityStartTime")), [], _seconds(root.get("timeShiftBufferDepth"))
-    for period in _periods(root):
+    periods = _periods(root)
+    cues = _events(periods, began) if wanted.startswith("video ") else []
+    if events is not None:
+        # A recorder can hear a correction even when there is no new segment.
+        events.extend(cues)
+    breaks = adbreaks.dash_ranges(cues, tolerance=0) if events is None else []
+    for period in periods:
         rep = _same(_reps(period, _base(root, base)), wanted)
         if rep is None:
             continue
@@ -317,9 +349,16 @@ def playlist(text, base, wanted, now):
             hole = bool(out) and at > out[-1]["at"] + out[-1]["duration"] + length / scale / 2
             out.append({"url": _fill(stated["media"], rep, number, time), "duration": length / scale, "keys": keys,
                         "map": init, "discontinuity": turn and bool(out) or hole, "at": at, "zero": zero})
+            if breaks:
+                spans = [[max(0, start - at), min(length / scale, end - at)] for start, end in breaks
+                         if start < at + length / scale and end > at]
+                if spans:
+                    out[-1]["ads"] = spans
             turn = False
         if len(out) > MOST:
             raise ValueError("a segment timeline coax does not know")
+    if events is None and cues and out:
+        out[0]["mpd"] = cues
     return max((math.ceil(segment["duration"]) for segment in out), default=0), out
 
 
