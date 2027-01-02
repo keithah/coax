@@ -100,6 +100,75 @@ setTimeout(() => {
             self.assertIn(hashlib.sha256(f.read()).hexdigest(), source("../vendor/README.md"))
 
 
+@unittest.skipUnless(os.environ.get("COAX_TEST_CHROME"), "set COAX_TEST_CHROME for browser checks")
+class StatusRecoveryTests(unittest.TestCase):
+    def test_live_and_saved_totals_follow_status_polls(self):
+        from playwright.sync_api import sync_playwright
+
+        js = source("status.js")
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=os.environ["COAX_TEST_CHROME"])
+            for width, theme in ((320, "dark"), (1200, "light")):
+                page = browser.new_page(viewport={"width": width, "height": 720})
+                page.set_content(f'<main data-theme="{theme}"><div id="kpis"></div><div id="sessions"></div><div id="lines"></div></main>')
+                page.add_style_tag(content=source("../app.css"))
+                page.add_script_tag(content=ui_esc() + """
+                    const root = document.body, $ = s => document.querySelector(s);
+                    const dvrPlays = [], fdrag = null, requests = [];
+                    const history = new Map(), lastBytes = new Map();
+                    let pollBusy = false, pollGen = 1, failed, shown;
+                    const pollDvr = () => {}, drawRefresh = pollDvr;
+                    let now = 1000; Date.now = () => now;
+                    const fmtInt = String, fmtRate = String, fmtDuration = String, icon = String;
+                    const cardInner = recoveryHtml, SPARK_N = 40, viewerRows = () => [];
+                    const totals = {covered_stalls:0, covered_seconds:0, minimum_reserve_seconds:0,
+                                    reserve_exhaustions:0, failovers:0, recoveries:0};
+                    const lines = [{provider:"FC", line:"Bridge", bridge_activity:{clients:{Plex:1}}}];
+                    const api = {status: () => ({lines, sessions:[{channel_id:7, recovery:totals}]}),
+                        recovery: () => new Promise(ok => requests.push(ok))};
+                    function answer(i) { requests[i]([{t:1, complete:true, recovery:totals}]); }
+                """ + js[js.index("async function poll()"):js.index("function drmCardInner")]
+                    + js[js.index("function recoveryText"):js.index("function tcBadge")]
+                    + js[js.index("function bridgeActivity"):js.index("function drawRefresh")])
+                page.evaluate("poll()")
+                summary = page.locator("summary")
+                summary.press("Enter")
+                page.wait_for_function("requests.length === 1")
+                page.evaluate("answer(0)")
+                live, saved = page.locator("details > div"), page.locator("details section")
+                for area in (live, saved):
+                    for text in ("0 stalls covered", "0 s covered", "Lowest observed reserve 0 s",
+                                 "0 reserve exhaustions", "0 failovers", "0 recoveries"):
+                        self.assertIn(text, area.inner_text())
+                page.evaluate("totals.failovers = 1; lines[0].bridge_activity.clients.Plex = 2; poll()")
+                self.assertIn("1 failover", live.inner_text())
+                self.assertIn("0 failovers", saved.inner_text())
+                self.assertIn("2 direct", page.locator("#lines").inner_text())
+                self.assertEqual(page.evaluate("requests.length"), 1)
+                page.evaluate("now += 60000; poll()")  # Refresh even when the card does not change.
+                page.evaluate("poll()")  # A pending read must not start another.
+                self.assertEqual(page.evaluate("requests.length"), 2)
+                self.assertIn("Complete", saved.inner_text())
+                summary.press("Enter")
+                page.wait_for_function("!document.querySelector('details section').request")
+                summary.press("Enter")
+                page.wait_for_function("requests.length === 3")
+                page.evaluate("""Object.assign(totals, {covered_stalls:null, covered_seconds:3661.5,
+                    minimum_reserve_seconds:null, recoveries:1}); answer(2)""")
+                page.evaluate("requests[1]([])")
+                page.evaluate("poll()")
+                for area in (live, saved):
+                    self.assertIn("1 h 1 min 1.5 s covered", area.inner_text())
+                    self.assertIn("1 recovery", area.inner_text())
+                    self.assertNotIn("stalls", area.inner_text())
+                    self.assertNotIn("Lowest", area.inner_text())
+                self.assertTrue(summary.evaluate("s => s === document.activeElement && s.parentElement.open"))
+                self.assertTrue(page.locator("details").evaluate("d => d.scrollWidth <= d.clientWidth"))
+                self.assertTrue(page.evaluate("document.body.scrollWidth <= innerWidth"))
+                page.close()
+            browser.close()
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class UiPageTests(unittest.TestCase):
     def test_malformed_logo_does_not_break_the_channel_list(self):
@@ -811,6 +880,21 @@ console.log(JSON.stringify([...kept,focus]));
         self.assertIn("Reading catalog", html)
         self.assertNotIn("undefined streams", html)
 
+    def test_skipped_address_warning_on_refresh_and_test(self):
+        src = source("providers.js")
+        helper = re.search(r"^function skippedAddresses\(.*?^}\n", src, re.S | re.M).group(0)
+        test = re.search(r"^function showTest\(.*?^}\n", src, re.S | re.M).group(0)
+        self.PROVIDER_STUBS += helper
+        p = self.fc_provider(type="m3u", refresh={"skipped_invalid": 3})
+        self.assertIn("Skipped 3 invalid stream addresses", self.provider_card(p))
+        p["refresh"] = {}
+        self.assertNotIn("Skipped", self.provider_card(p))
+        message = run(self.PROVIDER_STUBS + test + """
+const toast = (_, text) => console.log(JSON.stringify(text));
+showTest({ok:true, streams:4, skipped_invalid:1});
+""")
+        self.assertIn("Skipped 1 invalid stream address", message)
+
     def test_provider_address_hides_credentials_and_query(self):
         fn = re.search(r"^const redact = .*?^};", source("providers.js"), re.S | re.M).group(0)
         self.assertEqual(run(fn + 'console.log(JSON.stringify(redact("http://user:pass@host:80/feed?token=secret")))'),
@@ -1021,6 +1105,14 @@ const out = { calls, before, refused, hint, toasts };"""
         self.assertIn("Choose a time zone", got["toasts"][0][1])
         self.assertEqual(got["calls"][1]["groups"], ["Pass", "News"])
         self.assertEqual(got["calls"][1]["event_groups"], {"Pass": {"kind": "slots", "zone": "America/New_York"}})
+
+    def test_backup_confidence_respects_review_flag(self):
+        fn = re.search(r"^function highBackup\(.*?^}\n", source("channels.js"), re.S | re.M).group(0)
+        got = run("""
+const HIGH = 85, pct = x => Math.round(x * 100);
+%s
+console.log(JSON.stringify([{score: .849, sure: false}, {score: .849}, {score: 1, sure: true}].map(highBackup)));""" % fn)
+        self.assertEqual(got, [False, True, True])
 
     def test_held_suggestions_of_an_event_channel_are_dropped(self):
         fn = re.search(r"^function settleHeld\(.*?^}\n", source("channels.js"), re.S | re.M).group(0)

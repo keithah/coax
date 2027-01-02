@@ -968,7 +968,16 @@ function currentGuide(c) {
 }
 // Held Auto-match backups to check (the list's Streams cell and, under To review, a grid row's name cell).
 function pendHtml(p) {
-  return (p?.backups || []).map((s, i) => `<label class="bchip pending ${s.checked ? "on" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(`Suggested · ${providerName(S.providers, s.provider)} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`)}" data-pop-always>${checkHtml(s.checked, `data-bcheck="${i}" aria-label="Accept backup ${esc(s.name)}"`)}<span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(providerName(S.providers, s.provider))}</span><span class="num small">${pct(s.score)}%</span></label>`).join("");
+  return (p?.backups || []).map((s, i) => {
+    const reason = s.sure === false ? s.reason : "";
+    const provider = providerName(S.providers, s.provider);
+    const sub = `Suggested · ${provider} · ${pct(s.score)}%${s.reason ? " · " + s.reason : ""}`;
+    const label = `Accept backup ${s.name || s.stream_id}${reason ? ", " + reason : ""}`;
+    return `<label class="bchip pending ${s.checked ? "on" : ""}${reason ? " review" : ""}" data-pop="${esc(s.name || s.stream_id)}" data-pop-sub="${esc(sub)}" data-pop-always>
+      ${checkHtml(s.checked, `data-bcheck="${i}" aria-label="${esc(label)}"`)}
+      <span class="ellip">${esc(s.name || s.stream_id)}</span><span class="prov">${esc(provider)}</span><span class="num small">${pct(s.score)}%</span>
+      ${reason ? `<span class="small review-reason">${esc(reason)}</span>` : ""}</label>`;
+  }).join("");
 }
 // Provider pills in failover order, the name of the stream that plays first, and held Auto-match backups to check.
 function streamsCell(c, p) {
@@ -1838,7 +1847,7 @@ function applyAutoMatch(ids, res) {
     const prev = S.pending.get(id);
     const gErr = !!(r.guide_error || r.guide_status === "error");
     // A failed step keeps what was already held for review instead of wiping it.
-    const backups = r.backups_error ? (prev?.backups || []) : (r.backups || []).filter((b) => !ownKeys.has(refKey(b))).map((b) => ({ ...b, checked: pct(b.score) >= HIGH }));
+    const backups = r.backups_error ? (prev?.backups || []) : (r.backups || []).filter((b) => !ownKeys.has(refKey(b))).map((b) => ({ ...b, checked: highBackup(b) }));
     const status = skip ? "" : (r.guide_status || "");
     const sure = status ? status === "matched" : cands.length > 0 && pct(cands[0].score ?? cands[0].confidence) >= HIGH;
     const guide = gErr && prev?.guide ? prev.guide : { cands, idx: 0, status, checked: cands.length > 0 && sure };
@@ -1867,7 +1876,7 @@ function checkHigh() {
       const cand = p.guide.cands[p.guide.idx];
       p.guide.checked = !!c && !hasGuide(c) && !leftAsIs(c) && (p.guide.status ? p.guide.status === "matched" && p.guide.idx === 0 : pct(cand.score ?? cand.confidence) >= HIGH);
     }
-    (p.backups || []).forEach((b) => (b.checked = pct(b.score) >= HIGH));
+    (p.backups || []).forEach((b) => (b.checked = highBackup(b)));
   }
   renderFrame();
 }
@@ -1881,14 +1890,32 @@ async function acceptChecked() {
   try { return await saveChecked(); } finally { accepting = false; if (S) refreshPendingBar(); }
 }
 let accepting = false;   // one Save at a time; the page redraws during a save, so the button alone cannot guard it
+function highBackup(b) {
+  return b.sure !== false && pct(b.score) >= HIGH;
+}
+
 async function saveChecked() {
   // Fresh channel data first (reload settles the held suggestions against it), so a guide saved on another
   // device is never replaced by a held suggestion. A reload superseded by a newer one (a background
   // follow reconcile) returns null without failing: run it once more rather than silently cancel.
-  const st0 = S;
+  const st0 = S, reviewed = draft;
+  // A failed write also clears busy. Applying an older revision could discard local checks on conflict.
+  function ready() {
+    if (S !== st0 || draft !== reviewed) return false;
+    if (reviewed.loaded && reviewed.sent === draftKey(pendingJson(), reviewed.job)) return true;
+    toast("Save stopped", "Your choices are still here. Try saving again when the server is available.", "warn");
+    return false;
+  }
+  saveDraft();
+  while (reviewed.busy) await reviewed.writing;
+  if (!ready()) return;
   let ok = await reload();
   if (ok === null && S === st0) ok = await reload();
   if (!ok) return;
+  // Settling against the fresh channels can itself queue a new draft revision.
+  while (reviewed.busy) await reviewed.writing;
+  if (!ready()) return;
+  const rev = reviewed.rev;
   const out = [];
   const sentGuide = new Map();   // channel id -> the guide candidate sent, to clear exactly what was saved
   for (const [id, p] of S.pending) {
@@ -1906,18 +1933,43 @@ async function saveChecked() {
   }
   if (!out.length) return;
   const st = S;
-  const saved = [];
-  let failed = [];
+  const saved = [], failed = [];
+  async function staleReview(err) {
+    if (S !== st) return;
+    const reason = err.message || "Suggestions changed. Review the latest choices before saving.";
+    if (saved.length || failed.length) {
+      const remaining = out.slice(saved.length + failed.length);
+      const name = x => chById(x.id)?.name || "#" + x.id;
+      const summary = (items, describe) => items.slice(0, 3).map(describe).join(", ")
+        + (items.length > 3 ? ` and ${items.length - 3} more` : "");
+      const details = [reason];
+      if (saved.length) details.push(`Saved: ${summary(saved, name)}.`);
+      if (failed.length) details.push(`Failed: ${summary(failed, f => name(f.x) + " (" + (f.err?.message || "unknown error") + ")")}.`);
+      details.push(`Remaining: ${summary(remaining, name)}.`);
+      toast(`${saved.length} saved, ${failed.length} failed, ${remaining.length} remaining`,
+        details.join(" "), "warn", 15000);
+    } else {
+      toast("Save stopped", reason, "warn");
+    }
+    if (!await reload() || S !== st) return;
+    await loadDraft();
+    if (S !== st) return;
+    renderFrame();
+  }
   try {
-    await api.applyChannels(out);
+    await api.applyChannels(out, rev);
     saved.push(...out);
   } catch (e) {
+    if (e?.status === 409) return staleReview(e);
     // The all-at-once save failed: save channel by channel so one bad channel can't block the rest.
     for (const x of out) {
       try {
-        await api.applyChannels([x]);
+        await api.applyChannels([x], rev);
         saved.push(x);
-      } catch (err) { failed.push({ x, err }); }
+      } catch (err) {
+        if (err?.status === 409) return staleReview(err);
+        failed.push({ x, err });
+      }
     }
   }
   // What was saved leaves the holding area; unchecked suggestions on the same channels stay to review later.
@@ -1952,8 +2004,12 @@ async function discardPending() {
 }
 
 async function offerUnsaved() {
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem("coax.unsaved") || "null"); } catch { saved = null; }
+  const st = S;
+  let saved, original;
+  try {
+    original = localStorage.getItem("coax.unsaved");
+    saved = JSON.parse(original);
+  } catch { saved = null; }
   if (!saved?.entries?.length) return;
   const ok = await confirmDialog({
     title: "Unsaved changes found",
@@ -1961,8 +2017,8 @@ async function offerUnsaved() {
     confirm: "Save them",
   });
   if (!ok) { try { localStorage.removeItem("coax.unsaved"); } catch {} return; }
-  let n = 0, dropped = 0;
-  const left = [];
+  let n = 0, dropped = 0, review = 0;
+  const left = [], conflicts = [];
   for (const x of saved.entries) {
     try {
       if (x.add_streams || x.guide) await api.applyChannels([x]);
@@ -1972,13 +2028,56 @@ async function offerUnsaved() {
       // Only the permanent keep-one refusal drops its entry; other 400s (a game-held number, a
       // source clash) can clear later, so those stay saved for the next visit's replay.
       if (err?.status === 400 && err?.body?.code === "keep_one_enabled") dropped++;
+      else if (err?.status === 409 && x.add_streams?.length) conflicts.push(x);
       else if (err?.status !== 404) left.push(x);
     }
   }
-  try { left.length ? localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left })) : localStorage.removeItem("coax.unsaved"); } catch {}
+  // Offline changes predate review revisions. Move held backups back to the
+  // checkboxes, never replay them as though the current draft had been reviewed.
+  if (conflicts.length) {
+    const before = draft;
+    if (st && S === st && await reload() && S === st) await loadDraft();
+    const restored = draft, remainingEntries = [];
+    for (const x of conflicts) {
+      const held = st && S === st && restored !== before ? S.pending.get(Number(x.id))?.backups : null;
+      const remaining = x.add_streams.filter((ref) => {
+        const item = held?.find((b) => refKey(b) === refKey(ref));
+        if (!item) return true;
+        item.checked = false;
+        review++;
+        return false;
+      });
+      if (remaining.length || x.guide) remainingEntries.push({ ...x, add_streams: remaining });
+    }
+    if (review) {
+      // Keep the offline copy until the server has this unchecked revision.
+      // A failed write also clears busy, and a conflict can replace the draft.
+      const key = draftKey(pendingJson(), restored.job);
+      saveDraft();
+      while (restored.busy) await restored.writing;
+      if (S !== st || draft !== restored || restored.sent !== key) {
+        review = 0;
+        left.push(...conflicts);
+      } else {
+        left.push(...remainingEntries);
+        showReview();
+        renderFrame();
+      }
+    } else left.push(...conflicts);
+  }
+  try {
+    if (localStorage.getItem("coax.unsaved") === original) {
+      if (left.length) localStorage.setItem("coax.unsaved", JSON.stringify({ at: saved.at, entries: left }));
+      else localStorage.removeItem("coax.unsaved");
+    }
+  } catch {}
+  if (S !== st) return;
   const counts = [n ? `${n} saved` : null, dropped ? `${dropped} discarded` : null,
                   left.length ? `${left.length} still not saved` : null].filter(Boolean).join(", ");
-  toast(left.length ? "Changes not saved" : dropped ? "Some changes discarded" : "Saved",
+  if (review) {
+    toast("Review restored backups", "Check the backups you want and press Save." +
+      (left.length ? " Other unsaved changes will be offered again next time." : ""), "warn");
+  } else toast(left.length ? "Changes not saved" : dropped ? "Some changes discarded" : "Saved",
         left.length ? `They will be offered again next time. (${counts})`
           : dropped ? `${counts}.`
           : `${n} channel${n === 1 ? "" : "s"} restored`,
@@ -2457,7 +2556,7 @@ function streamsModal(c) {
     foot: `<button class="btn" data-close>Cancel</button><button class="btn btn-primary" data-save>Save streams</button>`,
   });
   const el = m.el;
-  const resultHtml = (s, extra = "") => `<button type="button" class="result"${s.reason ? ` title="${esc(s.reason)}"` : ""} data-add='${esc(JSON.stringify({ provider: s.provider, stream_id: String(s.stream_id), name: s.name, group: s.group }))}'>${logo(s.logo, s.name, "logo-sm")}<span class="r-main"><span class="r-title ellip">${esc(s.name)}</span><br><span class="r-sub">${esc(providerName(S.providers, s.provider))}${s.group ? ` · ${esc(s.group)}` : s.reason ? ` · ${esc(s.reason)}` : ""}</span></span>${extra ? `<span class="badge">${esc(extra)}</span>` : ""}${icon("plus", 'style="width:16px;height:16px;color:var(--accent)"')}</button>`;
+  const resultHtml = (s, extra = "") => `<button type="button" class="result"${s.reason ? ` title="${esc(s.reason)}"` : ""} data-add='${esc(JSON.stringify({ provider: s.provider, stream_id: String(s.stream_id), name: s.name, group: s.group }))}'>${logo(s.logo, s.name, "logo-sm")}<span class="r-main"><span class="r-title ellip">${esc(s.name)}</span><br><span class="r-sub">${esc(providerName(S.providers, s.provider))}${s.group ? ` · ${esc(s.group)}` : ""}${s.reason ? ` · ${esc(s.reason)}` : ""}</span></span>${extra ? `<span class="badge">${esc(extra)}</span>` : ""}${icon("plus", 'style="width:16px;height:16px;color:var(--accent)"')}</button>`;
   const draw = orderList(el, streams, {
     keepOne: true,   // the dialog cannot empty the list (its save would be refused): add a replacement first
     emptyText: "No streams. Add one from the right.",

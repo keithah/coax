@@ -213,6 +213,11 @@ function drawSessions(sessions, direct = [], lines = []) {
       card.dataset.key = key;
       el.appendChild(card);
     }
+    const previous = card.querySelector("details.recovery");
+    if (previous?.open) {
+      const list = previous.querySelector("section");
+      if (list && !list.request && list.refreshAt <= Date.now()) loadRecovery.call(previous);
+    }
     if (card._html === inner || (fdrag && fdrag.card === card)) continue;
     const expanded = card.querySelector(".stream-details")?.open;
     const det = card.querySelector("details.events");
@@ -223,6 +228,12 @@ function drawSessions(sessions, direct = [], lines = []) {
     const pic = card.querySelector(".dvr-art img");
     card.innerHTML = inner;
     card._html = inner;
+    const recovery = card.querySelector("details.recovery");
+    if (recovery && previous && recovery.dataset.channel === previous.dataset.channel) {
+      previous.querySelector("summary").textContent = recovery.querySelector("summary").textContent;
+      previous.querySelector("div").textContent = recovery.querySelector("div").textContent;
+      recovery.replaceWith(previous);
+    } else if (recovery) recovery.ontoggle = loadRecovery;
     const fresh = card.querySelector(".dvr-art img");   // keep the loaded picture: a new element blinks each poll
     if (pic && fresh && pic.getAttribute("src") === fresh.getAttribute("src")) fresh.replaceWith(pic);
     const stream = card.querySelector(".stream-details");
@@ -252,6 +263,7 @@ function focusOf(card) {
   const a = document.activeElement;
   if (!a || !card.contains(a)) return null;
   if (a.matches(".stream-details summary")) return { stream: true };
+  if (a.matches("details.recovery summary")) return { recovery: true };
   if (a.matches("details.events ol, details.events summary")) return { eventTag: a.localName };
   if (a.hasAttribute("data-feeds-toggle")) return { toggle: true };
   if (a.matches(".dvr-device-link")) return { deviceLink: a.hash };
@@ -266,6 +278,7 @@ function focusOf(card) {
 function refocus(card, f) {
   if (!f) return;
   if (f.stream) return card.querySelector(".stream-details summary")?.focus({ preventScroll: true });
+  if (f.recovery) return card.querySelector("details.recovery summary")?.focus({ preventScroll: true });
   if (f.eventTag) return card.querySelector(`details.events ${f.eventTag}`)?.focus({ preventScroll: true });
   if (f.toggle) return card.querySelector("[data-feeds-toggle]")?.focus({ preventScroll: true });
   if (f.deviceLink) return card.querySelector(`a[href="${CSS.escape(f.deviceLink)}"]`)?.focus({ preventScroll: true });
@@ -404,8 +417,63 @@ function cardInner(x, key, plays = [], direct = []) {
         ${fmtHtml(x)}
         ${feedsHtml(x)}
       </details>
+      ${x.recovery ? recoveryHtml(x) : ""}
       ${eventsHtml(x)}
       <div class="faint small" style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><span>${fmtBytes(x.bytes)} sent</span>${x.restarts ? `<span style="color:var(--warn)">${x.restarts} restart${x.restarts === 1 ? "" : "s"}</span>` : ""}<span style="margin-left:auto">${stopChannelButton(x, viewers.length, direct.length)}</span></div>`;
+  }
+}
+function recoveryText(r, more) {
+  const parts = [];
+  const count = (n, word, plural = word + "s") => n + " " + (n === 1 ? word : plural);
+  const duration = seconds => {
+    const tenths = Math.round(seconds * 10);
+    if (!tenths) return seconds ? "<0.1 s" : "0 s";
+    const h = Math.floor(tenths / 36000), m = Math.floor(tenths / 600) % 60;
+    const sec = (tenths % 600) / 10;
+    return [h && h + " h", m && m + " min", sec && sec + " s"].filter(Boolean).join(" ");
+  };
+  if (r.covered_stalls != null) parts.push(count(r.covered_stalls, "stall") + " covered" +
+    (more || r.covered_seconds == null ? "" : ` (${duration(r.covered_seconds)})`));
+  if (r.covered_seconds != null && (more || r.covered_stalls == null)) parts.push(duration(r.covered_seconds) + " covered");
+  if (r.failovers != null) parts.push(count(r.failovers, "failover"));
+  if (r.minimum_reserve_seconds != null) parts.push(`Lowest observed reserve ${duration(r.minimum_reserve_seconds)}`);
+  if (more) {
+    if (r.reserve_exhaustions != null) parts.push(count(r.reserve_exhaustions, "reserve exhaustion"));
+    if (r.recoveries != null) parts.push(count(r.recoveries, "recovery", "recoveries"));
+  }
+  return parts.join(" · ");
+}
+function recoveryHtml(x) {
+  return `<details class="small recovery" data-channel="${esc(x.channel_id)}" style="overflow-wrap:anywhere">
+    <summary style="cursor:pointer">${esc(recoveryText(x.recovery, false) || "Stream recovery")}</summary>
+    <strong>Current session</strong>
+    <div>${esc(recoveryText(x.recovery, true) || "No measurements yet.")}</div>
+    ${x.game ? "" : '<strong>Channel recovery history</strong><section aria-live="polite"></section>'}
+  </details>`;
+}
+async function loadRecovery() {
+  const list = this.querySelector("section");
+  if (!list) return;
+  if (!this.open) { list.request = null; return; }
+  const request = list.request = {};
+  const current = () => this.isConnected && this.open && list.request === request;
+  if (!list.textContent) list.textContent = "Loading…";
+  try {
+    const rows = await api.recovery(this.dataset.channel);
+    if (!current()) return;
+    const html = rows.map(({ t, complete, recovery }) => {
+      const text = [new Date(t * 1000).toLocaleString(), complete ? "Complete" : "Incomplete",
+        recoveryText(recovery, true)].filter(Boolean).join(" · ");
+      return `<p>${esc(text)}</p>`;
+    }).join("") || "No saved sessions yet.";
+    if (list.innerHTML !== html) list.innerHTML = html;
+  } catch {
+    if (current()) list.textContent = "Could not load channel history.";
+  } finally {
+    if (list.request === request) {
+      list.request = null;
+      list.refreshAt = Date.now() + 60_000;  // Live totals update every poll. Saved sessions change less often.
+    }
   }
 }
 function tcBadge(x) {

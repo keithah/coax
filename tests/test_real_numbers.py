@@ -437,8 +437,8 @@ class MatchTheLineupTest(unittest.TestCase):
                             "reason": ""}
         stations = [{"number": "2", "name": "FOX", "ids": [("1", "KTVU")]},
                     {"number": "400", "name": "FS1", "ids": [("2", "FS1")]}]
-        with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c, limit=0: [hit(ch["name"] == "FS1")]):
-            got = backups.for_lineup(stations, {"p1": {"streams": []}})
+        with mock.patch.object(backups, "suggest", side_effect=lambda ch, _c, limit=0, *, index=None: [hit(ch["name"] == "FS1")]):
+            got = backups.for_lineup(stations, {"p1": {"streams": [{"stream_id": "9", "name": "FS1"}]}})
         self.assertEqual([(f["name"], len(f["sure"]), len(f["doubt"])) for f in got], [("FS1", 1, 0)])
 
     def test_an_east_stream_never_gets_the_lineups_pacific_station(self):

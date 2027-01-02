@@ -8,6 +8,7 @@ change goes through update(), which works on a deep copy, validates it, saves it
 (the hub, the engine helpers, the guide) can therefore hold on to a snapshot without locking.
 """
 
+import contextlib
 import copy
 import json
 import logging
@@ -1180,9 +1181,12 @@ class ConfigStore:
         return mask(self.get())
 
     # -- writing
-    def update(self, mutate):
-        """Run mutate(cfg_copy) under the lock, then validate, save and swap in. Returns mutate's result."""
-        with self._lock:
+    def update(self, mutate, *, guard=None):
+        """Run mutate(cfg_copy) under the lock, then validate, save and swap in. Returns mutate's result.
+
+        An optional guard protects external inputs through commit, never through change notifications.
+        """
+        with (guard if guard is not None else contextlib.nullcontext()), self._lock:
             cfg = copy.deepcopy(self.get())
             result = mutate(cfg)
             cfg = fill_defaults(cfg)

@@ -47,6 +47,7 @@
 # (/dev/dri for Intel or AMD, the NVIDIA runtime for NVIDIA); the README
 # shows how. Without one it falls back to the CPU.
 # ======================================================================
+from datetime import datetime
 import os, sys, time, json, signal, re, select, shutil, hashlib, threading, collections, subprocess as sp, urllib.parse as up
 
 def load_settings(path=None):
@@ -97,6 +98,7 @@ try:
 except ImportError:
     print("[hlsloop] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import inputclock  # noqa: E402
 import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -205,6 +207,7 @@ def log(m):
             sys.stderr.flush()
     except Exception:
         pass
+INPUT = inputclock.InputClock(log)
 ff = None
 sig = None
 cmap = None
@@ -341,6 +344,16 @@ def note(b):
         if e[3] is not None and e[4] is not None:
             return
 
+def takeover_time(end, codec):
+    from math import ceil
+
+    # end counts playlist seconds. The old encoder flushes a final padded frame
+    # and the next encoder timestamps its priming samples before its input.
+    # Allow one output frame plus the encoder delay at 48 kHz, rounded up
+    # to the millisecond used by -output_ts_offset. Move both tracks together.
+    frame, delay = (1536, 256) if codec == "ac3" else (1024, 1024)
+    return ceil(end * 1000 + (frame + delay) / 48) / 1000
+
 def eofs(vk, av):
     e = EI.get(ff.pid) if ff else None
     if not e or e[2] is None or e[3] is None:
@@ -364,22 +377,23 @@ def ffcmd():
     fld = TC_FPS > 40
     bm = "send_field" if fld else "send_frame"
     vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%s:flags=fast_bilinear" % (fr, TC_HEIGHT)
-    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g]
+    # A hand switch can cut a GOP before the B-frames following its last reference picture arrive.
+    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g, "-bf", "0"]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
         # deinterlace_vaapi gives both frames of a pair the same captions, and doubled ones are unreadable: keep the first's.
         cc_ = "sidedata=mode=delete:type=A53_CC:enable='mod(n,2)'," if VIEWER and fld else ""
-        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
-        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc":
-        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     else:
         vc = ["-vf", vf + ",format=yuv420p", "-c:v", "libx264", "-preset", "veryfast"] + rc
     # Audio (see aslots): the feeder gives ffmpeg one fixed input per exact audio format and sends the provider's
@@ -690,6 +704,7 @@ def pump():
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            INPUT.sent(p)
             if VIEWER:
                 qw = mono() - qw
                 VIEWER.sent(mono(), qw, qa, qz)
@@ -712,7 +727,7 @@ def gone():
     except Exception:
         return False
 
-def put(b):
+def put(b, revision=None):
     if SEGSTORE:
         return   # HLS serving: bytes were stored at fetch time; nothing reaches a remuxer
     if b:
@@ -733,6 +748,7 @@ def put(b):
     if TRANSCODE:
         note(b)
     try:
+        INPUT.feeding(ff, revision)
         ff.stdin.write(b)
         ff.stdin.flush()
     except Exception as e:
@@ -743,6 +759,7 @@ def put(b):
             b = FEED.psi(fresh=False) + b   # the same bytes again: only the tables, no new start
             NB[0] = len(b)
         try:
+            INPUT.feeding(ff, revision)
             ff.stdin.write(b)
             ff.stdin.flush()
         except Exception:
@@ -1204,7 +1221,42 @@ rpart = None
 dep = 0.0
 wlead = 0.0
 xgap = None
+switch_state = None
+written_date = None  # program date at the same boundary, when supplied
+written_end = None   # provider video time after the last whole or part-sent segment
 sl = threading.Lock()
+
+def manual_depth(state, edge_time, target):
+    # A direct HLS writer publishes segments without a transport clock.
+    if state.get("oend") is None and not state.get("segs"):
+        return None
+    # Only the unsent queue can be replaced. The player already has its lead.
+    queued = max(0.0, state.get("res", 0.0) - max(state.get("lead", 0.0), 0.0))
+    # The display reserve rounds to tenths, enough to hide the first frame
+    # sent from a segment. Qs tracks the remaining part at writer precision.
+    queued = max(0.0, state.get("unsent", queued))
+    if not state.get("final") and "loaded" in state:
+        # A periodic save can precede the last write. Allow for playback up
+        # to the restart, never for time spent fetching the new playlist.
+        queued = max(0.0, queued - max(0.0, state["loaded"] - state["t"]))
+    age = state.get("input_age")
+    # Measure to the replacement edge observation, including restart time.
+    # A missing input clock (e.g. backpressure) gives no evidence of a stall.
+    if age is None:
+        return queued
+    elapsed = max(0.0, edge_time - state["t"])
+    elapsed += max(0.0, age)
+    # The edge advances by publications, not continuously. A fraction of
+    # a publication period must not round a part-sent segment back in.
+    return queued + (min(DEADT, elapsed) // target) * target
+
+def switch_origin(state, now):
+    # A replacement which never delivered has no queue of its own to measure.
+    # Keep the original snapshot (including its first load time) through it.
+    if state.get("pending"):
+        return state["pending"]
+    fields = ("oend", "res", "lead", "unsent", "final", "t", "input_age", "written_end", "written_date")
+    return dict({k: state[k] for k in fields if k in state}, segs=bool(state.get("segs")), loaded=now)
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -1262,6 +1314,8 @@ try:
         pk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        if os.environ.get("COAX_NEWSTREAM"):
+            switch_state = switch_origin(j, time.time())
         resumed_store = (j.get("segs") or [], bool(j.get("init")), j.get("outseq"), j.get("dseq"), j.get("ssrc"), j.get("sx"), j.get("brk"), j.get("from"), j.get("ns"))
         if RST and not os.environ.get("COAX_NEWSTREAM") and j.get("src") != src:
             resumed_ads[0] = src
@@ -1291,22 +1345,25 @@ if SEGSTORE:
 
 MARKS = [resumed_ads[0], admarks.Marks(resumed_ads[1]), None]    # the stream whose ads are read, its admarks.Marks, and the last error
 
-def save():
+def save(final=False):
     try:
         part = wpart            # the writer changes it meanwhile
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
+                accepted = INPUT.previous
+                # INPUT.pause also clears previous. Only carry the old queue until first input.
+                pending = switch_state if not ns else None
+                json.dump({"pending": pending, "written_end": written_end, "written_date": written_date, "unsent": Qs[0], "final": final, "input_age": None if accepted is None else mono() - accepted, "res": round(Qs[0] + max(wlead, 0.0), 1), "last": wlast, "part": part and [part[0], MARKS[1].plain(*part)], "ads": MARKS[1].keep() if MARKS[0] == cur else None, "hasseq": hasseq, "seen": list(seen), "off": off, "oend": oend, "cur": cur, "src": src, "dep": dep, "lead": wlead, "xb": xb, "pk": pk, "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "drm": {u: round(mono() - t, 1) for u, t in list(DRMS.items())}, "store_id": store_id[0], "store_mono": time.monotonic(), "segs": list(store_win), "from": store_first(), "ns": list(store_ns.items()), "init": store_init[0], "outseq": store_next[0], "dseq": store_dseq[0], "ssrc": store_src[0], "sx": store_sx[0], "brk": [store_brk[0], store_brk[2], dict(store_nos)] if store_brk[0] is not None else None, "mst": [*store_mst[0][1:], store_brk[1]] if store_mst[0] and store_mst[0][0] == cur and store_brk[2] in (None, cur) and store_brk[1] is not None else None, "tgt": tgt, "behind": store_behind() if SEGSTORE else None, "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
 
 def beat():
     while run:
+        INPUT.report_reserve()
         save()
         time.sleep(1)
-bt = threading.Thread(target=beat, daemon=True)
-bt.start()
+
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 def same_line(a, b):
@@ -1533,6 +1590,7 @@ def handoff(why, depth=None, fl=None, failback=False, take=None):
             stalled = True   # a failed failback confirmation leaves the healthy backup playing, unstalled,
             got = mono()     # and must not touch got (video really did arrive from the backup just now)
         return
+    INPUT.switch()
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     inc("sw")
     was = stalled
@@ -1604,7 +1662,7 @@ def stop(*a):
     killall()
     if sl.acquire(timeout=0.5):
         sl.release()
-        save()
+        save(final=True)
     os._exit(0)
 for g in (15, 2, 1):
     signal.signal(g, stop)
@@ -1639,6 +1697,60 @@ Qs = [0.0]
 ql = threading.Lock()
 moff = off
 qend = oend
+
+def switch_window(segs, depth, target):
+    # Count whole segments backwards from this provider's edge. Its timestamps
+    # and sequence numbers may be unrelated to the old provider's.
+    start = len(segs)
+    while start and (segs[start - 1]["d"] or target) <= depth:
+        start -= 1
+        depth -= segs[start]["d"] or target
+    return segs[start:]
+
+def dated_window(segs, queued, target, date):
+    # Compare feeds, never wall time. A delayed feed can be live. Search
+    # beyond the estimated depth, but never recover over a minute extra.
+    if date is None or segs[-1].get("date") is None:
+        return None
+    edge = segs[-1]["date"] + (segs[-1]["d"] or target)
+    remaining = queued + DEADT
+    if not -DEADT <= edge - date <= remaining + 0.1:
+        return None
+    start = len(segs)
+    for segment in reversed(segs):
+        stamp = segment.get("date")
+        if stamp is None:
+            break
+        duration = segment["d"] or target
+        tolerance = min(0.1, duration * 0.05)
+        # An inconsistent timeline cannot prove which video was sent.
+        if duration <= 0 or abs(stamp + duration - edge) > tolerance:
+            return None
+        if duration > remaining:
+            break
+        if stamp >= date - tolerance:
+            start -= 1
+        remaining -= duration
+        edge = stamp
+    return segs[start:]
+
+def switch_skip(candidates, queued, target, boundary, first):
+    # Allow small EXTINF rounding errors, capped at 100 ms. Never project
+    # the probe's clock across a discontinuity.
+    if boundary is not None and first is not None:
+        for i, segment in enumerate(candidates):
+            if segment.get("x") != candidates[0].get("x"):
+                break
+            duration = segment["d"] or target
+            tolerance = min(0.1, duration * 0.05)
+            if abs(dif(first, boundary)) <= tolerance:
+                return i
+            first += duration
+        else:
+            if candidates and abs(dif(first, boundary)) <= tolerance:
+                return len(candidates)
+    # No shared boundary. Replace only whole segments from the unsent queue.
+    return len(candidates) - len(switch_window(candidates, queued, target))
 
 def join(segs):
     global dep
@@ -1998,12 +2110,14 @@ def fmtnote(u, d, dur):
 
 def enq(it):
     with ql:
-        Q.append(it)
+        Q.append((it, INPUT.revision))
         Qs[0] += it[2] if it[0] == "seg" else 0
 
 def writer():
-    global wlast, wpart, oend, off, wlead, wb, tout
+    global wlast, wpart, oend, off, wlead, wb, tout, written_end, written_date
+    takeover = False
     lead = wlead
+    reserve = inputclock.HlsReserve(log)
     t = mono()
     cpr = None
     cpt = mono()
@@ -2022,12 +2136,17 @@ def writer():
                 time.sleep(1)
                 continue
             with ql:
-                it = Q[0] if Q else None
+                it, revision = Q[0] if Q else (None, None)
                 qs = Qs[0]
                 if TRANSCODE:
                     RQ.append((now, qs))
                 if it is None:
                     Qs[0] = 0.0
+            # A short depletion and refill can both fall between stat() polls.
+            if ns:
+                if not SEGSTORE:
+                    INPUT.reserve(now, qs if it is not None else 0.0, lead)
+                reserve.observe(qs if it is not None else 0.0, lead, dep or 3 * tgt)
             if it is None:
                 time.sleep(0.05)
                 continue
@@ -2042,6 +2161,7 @@ def writer():
                     Q.popleft()
                     Qs[0] -= it[2]
                 if store_publish(it[3]) is not None:    # not served (its write failed): the window did not advance
+                    written_date = it[8] + it[2] if it[8] is not None else None
                     lead += it[2]
                 wlast = it[3]
                 wpart = None
@@ -2054,6 +2174,7 @@ def writer():
                     if len(it) > 4:
                         AQ.update(ever=False, n=0, next=0.0)   # a new stream: the silent-audio guard judges it on its own
                         if FEED:
+                            takeover = SV[0]   # a fresh engine (hand switch) has no encoder to drain
                             FEED.reset()   # and its audio tracks and clock are read afresh
                     if it[3] is not None:
                         off = it[3]
@@ -2074,7 +2195,7 @@ def writer():
             cbt = now
             cl = min(max(cbv, TC_LEAD if TRANSCODE else 0.0) + xb, clcap())
             with ql:
-                rmx = any((x[0] == "remux" for x in list(Q)[1:5]))
+                rmx = any((x[0] == "remux" for x, _ in list(Q)[1:5]))
             if rmx and qs > 4.0:
                 cl = max(cl, min(4.0, clcap()))
             if cpr is not None and cl < cpr:
@@ -2088,12 +2209,13 @@ def writer():
                 dp_ = dep or 3 * tgt
                 rstep(now, qs, dp_ * 0.5, dp_ * 0.75, 1.5 * tgt)
             d = it[1]
-            if len(it) < 7:
-                it.extend(tix(d))
+            if it[6] is None:
+                it[6], it[7] = tix(d)
             k = min(65424, max(len(d) // 100 // 188 * 188, 188), len(d) - it[5])
             e = it[5] + k
             cd = (it[2] if e >= len(d) else tpos(it[6], e, it[2])) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * k / max(len(d), 1)
-            cd = max(cd, 0.0)
+            queued = cd = max(cd, 0.0)
+            sent = True
             if VIEWER:
                 qstep(now)
             if RP[0]:
@@ -2103,8 +2225,15 @@ def writer():
                 if k_ is not None:
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
-                    if k_ > it[5] and (not SWP[0]):
-                        put(d[it[5]:k_])
+                    if k_ > it[5]:
+                        # Only bytes sent to an encoder earn output time. A
+                        # switch consumes the prefix from the queue either way.
+                        cp_ = max(tpos(it[6], k_, it[2]) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * (k_ - it[5]) / max(len(d), 1), 0.0)
+                        cd = max(cd - cp_, 0.0)
+                        if not SWP[0]:
+                            put(d[it[5]:k_], revision)
+                            lead += cp_ * SPA
+                            tout += cp_ * SPA
                     w_ = RP[0]
                     av_ = avlead(d, k_) if now - RP[1] < 10 else 0.0
                     q_ = pests(d[k_:k_ + 188])
@@ -2113,25 +2242,37 @@ def writer():
                     if o_ is not None and abs(o_ - (tout + 1.4 - av_)) > 3:
                         o_ = None
                     if o_ is not None:
-                        cp_ = max(tpos(it[6], k_, it[2]) - tpos(it[6], it[5], it[2]) if it[6] else it[2] * (k_ - it[5]) / max(len(d), 1), 0.0)
-                        tout = o_ + av_ - 1.4 - cp_ * SPD
+                        tout = o_ + av_ - 1.4
                         remux(w_, o_)
+                    elif takeover:
+                        # Anchor the earliest track here. Subtracting the new
+                        # feed's audio lead would overlap the previous feed.
+                        start = takeover_time(tout, AOUT[0][0])
+                        remux(w_, start + 1.4)
+                        tout = start + av_   # saved time follows the first picture
+                        takeover = False
                     else:
                         ADJ[0] = av_
                         remux(w_)
                     if VIEWER and FEED.bypass:
                         put(INIT[0])
-                    put(d[k_:e])
-                elif not SWP[0]:
-                    put(d[it[5]:e])
+                    put(d[k_:e], revision)
+                elif SWP[0]:
+                    sent = False
+                    cd = 0.0
+                else:
+                    put(d[it[5]:e], revision)
             else:
-                put(d[it[5]:e])
+                put(d[it[5]:e], revision)
+            if sent:
+                written_end = it[7] + it[2] if it[7] is not None else None
+                written_date = it[8] + it[2] if it[8] is not None else None
             it[5] += k
             wpart = [it[3], it[5]]
             lead += cd * SPA
             tout += cd * SPA
             with ql:
-                Qs[0] -= cd
+                Qs[0] -= queued
             if it[4] is not None and it[5] < len(d):
                 # Output end so far, part of a segment included: a hand switch continues the timeline from here.
                 oend = partend(it, it[5])
@@ -2163,6 +2304,8 @@ if os.environ.get("COAX_OUT_END"):
     tout = oend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
+# The first heartbeat writes state. Restore the output clock and initialize the queue first.
+threading.Thread(target=beat, daemon=True).start()
 remux()
 threading.Thread(target=pump, daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
@@ -2242,6 +2385,7 @@ while not gone():
         pe = {}
         dur = 0.0
         px = ""
+        program_date = None
         for x in L:
             pkey, px = px.startswith("#EXT-X-KEY:"), x
             if x.startswith("#EXT-X-MEDIA-SEQUENCE:"):
@@ -2251,6 +2395,13 @@ while not gone():
                 brk += int(x[30:])
             elif x == "#EXT-X-DISCONTINUITY":
                 brk += 1
+                program_date = None
+            elif x.startswith("#EXT-X-PROGRAM-DATE-TIME:"):
+                try:
+                    stamp = datetime.fromisoformat(x.split(":", 1)[1].strip())
+                    program_date = stamp.timestamp() if stamp.tzinfo else None
+                except (ValueError, OverflowError, OSError):
+                    program_date = None
             elif x.startswith("#EXT-X-TARGETDURATION:"):
                 tgt = max(float(x[22:]), 1)
             elif x.startswith("#EXT-X-KEY:"):
@@ -2276,7 +2427,9 @@ while not gone():
                     of = int(of) if of else pe.get(pth, 0)
                     pe[pth] = of + ln
                     b = (ln, of)
-                segs.append(dict(n=seq, s=seq, u=u, p=pth + ("@%d" % b[1] if b else ""), k=key, m=mp, b=b, d=dur, x=brk))
+                segs.append(dict(n=seq, s=seq, u=u, p=pth + ("@%d" % b[1] if b else ""), k=key, m=mp, b=b, d=dur, x=brk, date=program_date))
+                if program_date is not None:
+                    program_date = program_date + dur if dur > 0 else None
                 seq += 1
                 br = None
                 dur = 0.0
@@ -2314,8 +2467,20 @@ while not gone():
         e0 = None
         dead = 0
         w = min(max(tgt / 2, 1), 5)
+        depth = None
         if last is None:
-            new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
+            depth = manual_depth(switch_state, time.time(), tgt) if switch_state and not ns else None
+            if depth is not None:
+                queued = manual_depth(dict(switch_state, input_age=None), time.time(), tgt)
+                new = dated_window(segs, queued, tgt, switch_state.get("written_date"))
+                if new is None:
+                    # Probe the newest when even that segment may overlap.
+                    new = switch_window(segs, depth, tgt) or segs[-1:]
+                else:
+                    # An empty dated window waits for the next publication.
+                    depth = None
+            else:
+                new = join(segs) if gap is None else segs[-max(1, min(len(segs), int(-(-gap // max(tgt, 1))))):]
             lag = None
         elif segs[-1]["n"] < last:
             if not {q["p"].rsplit("/", 1)[-1] for q in segs} & {x.rsplit("/", 1)[-1] for x in seen} or last - segs[-1]["n"] > 50 or (lag is not None and mono() - lag > 4 * tgt):
@@ -2370,6 +2535,7 @@ while not gone():
             w = min(w, max(tgt / 10, 0.5))
         bat = sum((q["d"] or tgt) for q in new)
         if Qs[0] > QMAX:
+            INPUT.pause()
             # The writer is not keeping up (a wedged encoder or a stalled DVR socket): stop fetching more segments
             # instead of growing the queue without bound at stream bitrate. Playback speed resumes as the queue drains.
             if QMAX not in warned:
@@ -2385,8 +2551,13 @@ while not gone():
             # as the stall. Only video arriving well ahead of the time since the last new segment is a burst.
             log("catching up %d segments: the provider sent %.0fs of video at once after %.0fs" % (len(new), bat, since))
             inc("cu")
-        for q in new:
+        skip = 0
+        for index, q in enumerate(new):
             n = q["n"]
+            if index < skip:
+                last = n
+                seen.append(q["p"])
+                continue
             d = None
             rb = mono()
             for t in range(2):
@@ -2404,6 +2575,16 @@ while not gone():
                     if getattr(getattr(e, "response", None), "status_code", 0) in BUSY:
                         rb = mono() + 2
                         time.sleep(2)
+            if depth is not None and not index:
+                boundary = switch_state.get("written_end")
+                first = tix(d)[1] if d and boundary is not None else None
+                skip = switch_skip(new, queued, tgt, boundary, first)
+                if skip:
+                    # Record even a fully overlapping playlist. The ordinary
+                    # stale-feed timer still runs while we wait for publication.
+                    last = n
+                    seen.append(q["p"])
+                    continue
             if d is None:
                 if n in bad and sum((o["n"] > n for o in new)) >= 2:
                     log("skipped segment %d" % n)
@@ -2476,7 +2657,8 @@ while not gone():
             adapt(d)
             store_fetched(q, cur)
             store_hold(n, q["d"] or tgt, d, cur, q["x"])   # before it is queued: the writer serves it from the store
-            enq(["seg", d, q["d"] or tgt, n, p0, o])
+            INPUT.accepted(mono(), cushlim(), Qs[0])
+            enq(["seg", d, q["d"] or tgt, n, p0, o, None, None, q.get("date")])
             fmtnote(cur, d, q["d"] or tgt)
             dq.append((mono(), q["d"] or tgt))
             ns += 1

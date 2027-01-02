@@ -746,6 +746,9 @@ tr.has-pending td:first-child { box-shadow: inset 3px 0 0 var(--copper); }
 .bchip .prov { font-size: 10.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .bchip.missing { border-color: color-mix(in srgb, var(--bad) 50%, transparent); color: var(--bad); }
 .bchip.pending { border-style: dashed; border-color: color-mix(in srgb, var(--copper) 55%, transparent); background: var(--copper-soft); cursor: pointer; padding-left: 5px; }
+.bchip.pending.review { height: auto; min-height: 26px; flex-wrap: wrap; padding-block: 4px; row-gap: 2px; }
+.bchip.pending.review .ellip { flex: 1 1 0; }
+.bchip.pending .review-reason { flex-basis: 100%; white-space: normal; overflow-wrap: anywhere; }
 .bchip.pending .check, .bchip.pending .check input { width: 15px; height: 15px; }
 .bchip.pending.on { border-style: solid; border-color: color-mix(in srgb, var(--accent) 60%, transparent); background: var(--accent-soft); }
 .lchip { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--info-soft); color: var(--info); }

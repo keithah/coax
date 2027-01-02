@@ -49,6 +49,11 @@ def cache_path(provider_id):
     return os.path.join(data_dir(), "cache", "catalog-%s.json" % safe)
 
 
+def refresh_timestamp():
+    """Sortable UTC start time shared by manual and scheduled refresh results."""
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="microseconds")
+
+
 def now_iso():
     return datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat()
 
@@ -200,7 +205,9 @@ def refresh(provider, get_config=None):
                 new_routes = fastchannels.publish_routes(provider_id, pending,
                                                          lambda: atomic_write_json(cache_path(provider_id), catalog))
         else:
-            atomic_write_json(cache_path(provider_id), catalog)
+            # A channel save can rely on the feed evidence in this catalog until it commits.
+            with publication_lock:
+                atomic_write_json(cache_path(provider_id), catalog)
 
     report = diff(previous, catalog, provider.get("groups") or [])
     log.info("provider %s refreshed: %d streams in %d groups, %d added, %d removed, %d updated",
@@ -208,6 +215,8 @@ def refresh(provider, get_config=None):
              len(report["added"]), len(report["removed"]), report["updated"])
     result = dict(catalog)
     result.update(report)
+    if fresh.get("skipped_invalid"):
+        result["skipped_invalid"] = fresh["skipped_invalid"]
     if new_routes:
         result["new_bridged"] = new_routes   # their DRM blocks are lifted (App.on_refresh)
     return result
