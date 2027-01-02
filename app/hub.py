@@ -1928,7 +1928,7 @@ class Hub:
                     if isinstance(holder, WatchSession) and not holder.claimed:
                         if full and holder not in playing:
                             continue
-                    elif not (key == target and isinstance(holder, LineHold) and not full):
+                    elif not (isinstance(holder, LineHold) and not full):
                         continue
                     if not self._provider_full_locked(provider, holder):
                         victim = holder

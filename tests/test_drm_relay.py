@@ -2088,6 +2088,24 @@ class StatusTests(RelayCase):
             build.assert_called_once()
         watch.stop.assert_called_once_with("taken")
 
+    def test_bridge_can_reclaim_provider_capacity_from_a_probe_on_another_line(self):
+        self.limit_one()
+        self.bridge_fc()
+        hub = self.app.hub
+        provider = next(p for p in self.store.get()["providers"] if p["id"] == "fc1")
+        provider["max_streams"] = 1
+        hold = hubmod.LineHold(provider, {"id": "other"}, "probe", mock.Mock())
+        hub._hold_locked(hold, ("fc1", "other"))
+        ref = {"stream_id": "9"}
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (True, hold))
+        hold.stop.assert_not_called()
+        # Freeing provider capacity alone cannot clear a full destination line.
+        line = next(l for l in provider["lines"] if l["id"] == "bridge")
+        line["max_streams"] = 1
+        hub._hold_locked(object(), ("fc1", "bridge"))
+        provider["max_streams"] = 2
+        self.assertEqual(hub._bridge_room_locked(provider, ref, None), (False, None))
+
     def test_bridge_rechecks_target_before_taking_provider_slot(self):
         self.limit_one()
         self.bridge_fc()
