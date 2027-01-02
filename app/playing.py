@@ -122,6 +122,9 @@ class Plays:
 
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
+        if self._busy and not self._retrying:
+            self._busy = {k: r for k, r in self._busy.items() if self._plays.get(k) is r}
+            self._start_writer()
 
     def note(self, user, device, ip, target, name, report, recording_title=None, reported_id=None, defer=None):
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
@@ -248,30 +251,37 @@ class Plays:
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
         except (OSError, sqlite3.Error) as exc:
             code = getattr(exc, "sqlite_errorcode", 0) or 0
-            if retry_write and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                self._retry_busy(key, row)
+            if (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                self._retry_busy(key, row, retry_write)
             with self._lock:
                 if time.monotonic() < self._warn_after:
                     return
                 self._warn_after = time.monotonic() + 300
             logging.getLogger("coax.playing").warning("Cannot save device-history.db: %s", exc)
 
-    def _retry_busy(self, key, row):
-        # The last report may be the only one. Retry off the request thread while
-        # the play is still retained. A newer report always carries its totals.
+    def _start_writer(self):
+        """Called with the playback lock held. Keep queued writes if threads are exhausted."""
+        if self._busy and not self._retrying:
+            try:
+                threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
+            except (RuntimeError, OSError):
+                return
+            self._retrying = True
+
+    def _retry_busy(self, key, row, retry_write):
+        # The last report may be the only one. A newer report always carries its totals.
         with self._lock:
             if self._plays.get(key) is not row or row["seen"] + PLAY_FOR <= time.monotonic():
                 return
             self._busy[key] = row
+            if not retry_write:
+                # The inline attempt also failed. The next Status, history or play
+                # request can restart the worker while the row is still retained.
+                return
+            self._start_writer()
             if self._retrying:
                 return
-            try:
-                threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
-            except (RuntimeError, OSError):
-                self._busy.pop(key, None)
-            else:
-                self._retrying = True
-                return
+            self._busy.pop(key, None)
         # A worker could not start. Make one bounded attempt without the lock,
         # even if this was the final report and no other player is active.
         self._remember(key, row, row.get("recording_title"), retry_write=False)
@@ -343,6 +353,8 @@ class Plays:
                         log.warning("Cannot save pending device removals: %s", error)
 
     def history(self, device, now, days):
+        with self._lock:
+            self._start_writer()
         if not self.history_path or not os.path.exists(self.history_path):
             return []
         try:

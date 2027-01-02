@@ -317,6 +317,23 @@ class HistoryTests(unittest.TestCase):
             row, = plays.history(device, time.time(), 1)
             self.assertEqual(row["watched_s"], 60)
 
+    def test_history_request_recovers_a_busy_final_write_after_worker_start_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            busy = sqlite3.OperationalError("busy")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            with mock.patch.object(sqlite3, "connect", side_effect=busy) as connect, \
+                    mock.patch("threading.Thread.start", side_effect=RuntimeError("no threads")), \
+                    self.assertLogs("coax.playing", "WARNING"):
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
+            self.assertEqual(connect.call_count, 2)
+            deadline = time.monotonic() + 5
+            while not plays.history(device, time.time(), 1) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
+
     def test_failed_worker_start_does_not_disable_future_retries(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
@@ -344,7 +361,8 @@ class HistoryTests(unittest.TestCase):
                 with mock.patch.object(plays, "_retry_busy") as retry, self.assertLogs("coax.playing", "WARNING"):
                     plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
                 retry.assert_called_once()
-                key, row = retry.call_args.args
+                key, row, retry_write = retry.call_args.args
+                self.assertTrue(retry_write)
                 self.assertFalse(row["totals"][3])
             finally:
                 db.close()
@@ -569,6 +587,16 @@ class HistoryTests(unittest.TestCase):
             row, = plays.history(device, time.time(), 1)
             self.assertFalse(row["title"])
             self.assertEqual(row["watched_s"], 30)
+
+    def test_live_play_is_hidden_until_the_silence_deadline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            with mock.patch.object(time, "time", return_value=5000), mock.patch.object(time, "monotonic", return_value=50):
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report(elapsed=60), str))
+            self.assertEqual(plays.history(device, 5000 + playing.PLAY_FOR - 1, 1), [])
+            row, = plays.history(device, 5000 + playing.PLAY_FOR, 1)
+            self.assertEqual(row["watched_s"], 60)
 
     def test_clock_adjustment_does_not_inflate_a_continuous_play(self):
         device = {"id": "one", "name": "TV"}
