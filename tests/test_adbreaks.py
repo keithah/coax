@@ -952,6 +952,45 @@ class AdsTests(RelayCase):
             self.assertFalse(stream.advancing(join))
             self.assertFalse(stream.joining())
 
+    def test_timed_join_matches_direct_countdown_but_starts_near_peer_after_burst(self):
+        mark = adbreaks.admarks._sei
+        for case in ("same", "adjacent", "reused", "gap", "reset", "missing", "stale", "conflict"):
+            with self.subTest(case=case), mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+                peer, join = [share.Viewer(stream.session, {}, "ip", "app") for _ in range(2)]
+                frames = [picture(702.81 + i, more=mark("one", 59.17 - i)) for i in range(13)]
+                # A small initial correction must not add to the direct tolerance.
+                frames[0] = picture(702.81, more=mark("one", 59.47))
+                # The next break starts after the peer but before the only reachable key.
+                if case in ("adjacent", "reused"):
+                    for i in range(2):
+                        frames[i] = picture(702.81 + i, more=mark("old" if case == "adjacent" else "one", 2 - i))
+                if case == "gap":
+                    frames[4] = picture(706.81)
+                if case == "reset":
+                    reset = bytearray(frames[4])
+                    reset[5] |= 0x80
+                    frames[4] = bytes(reset)
+                stream._keep(tables() + b"".join(frames))
+                self.assertTrue(stream.add(peer))
+                stream.bridge_time(viewer=peer, pictures=True, frames=(703.56, dict.fromkeys(range(5), 0)))
+                if case == "missing":
+                    stream.bridge_time(viewer=peer, pictures=True, frames=None)
+                if case == "stale":
+                    now.return_value += 3.1
+                stream._keep(picture(715.68, key=False))
+                # The direct player matches 711.81. Its peer needs 704.81.
+                if case not in ("same", "conflict"):
+                    self.assertFalse(stream.handoff(("mac",), 50.17))
+                    continue
+                self.assertFalse(stream.handoff(("mac",), 30))
+                self.assertTrue(stream.handoff(("mac",), 50.17))
+                self.assertTrue(stream.add(join))
+                stream._keep(picture(715.81, more=mark("one", 48.37 if case == "conflict" else 46.17)))
+                self.assertEqual(stream.align(join, ("mac",)), case == "same")
+                if case == "same":
+                    self.assertEqual(join.at, len(tables() + b"".join(frames[:2])))
+
     def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):
         # The first picture ahead of the timed peer is at 5 s, with 20 s left.
         for end in (None, 25):

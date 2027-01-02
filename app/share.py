@@ -318,6 +318,8 @@ class Share:
         lead = 0
         preferred_depth = None
         candidates = []
+        anchor = None
+        timed_keys = []
         marked = timed = False
         untimed = []
         # Even an unmarked join needs the scanner's PMT to recognize a first mark
@@ -333,6 +335,7 @@ class Share:
                     run = scanner.video_run
                     ad = _AdRun()
                     candidates.clear()
+                    timed_keys.clear()
                     timed = False
                     untimed.clear()
                 latest_pts = pts
@@ -350,12 +353,15 @@ class Share:
                     continue
                 if changed:
                     candidates.clear()
+                    timed_keys.clear()
                     untimed.clear()
                     timed = False
                 if not mark:
                     continue
                 last_mark = pts
-                if mark[1] is not None:
+                if mark[1] is None:
+                    timed_keys.clear()
+                else:
                     timed = True
                     candidates = [c for c in candidates if _matches_direct(left, c[2], pts, mark[1])]
                 # start_point needs the transport's random access indicator, even on an open GOP.
@@ -365,6 +371,7 @@ class Share:
                     untimed.append((base + first + i, pts))
                 elif mark[1] >= 4:
                     candidates.append((abs(mark[1] - left), base + first + i, pts))
+                    timed_keys.append((base + first + i, pts, mark[1]))
             if scanner.announced and not marked:
                 self._remember_mark(feed, feed_start)
                 marked = True
@@ -398,7 +405,16 @@ class Share:
                 with self.cond:
                     now = time.monotonic()
                     edge = latest_pts / marks.TICKS
-                    playing = self._pictures.playing(self.live, now, edge, quality.WR, HISTORY)
+                    # A burst can move a still fresh sample just beyond the live
+                    # window. Extend only the planning projection, never playback.
+                    clock = self._pictures
+                    peers = self.live
+                    horizon = HISTORY + .5
+                    if any(v.engine is None and now - stamp < 8 and v in peers
+                           and clock.playing([v], now, edge, quality.WR, horizon) is None
+                           for v, stamp in clock.recent.items()):
+                        return False
+                    playing = clock.playing(peers, now, edge, quality.WR, horizon)
                 depth = START
                 if playing is not None:
                     # Prefer one second for untimed marks. Keep the window wider than
@@ -409,8 +425,21 @@ class Share:
                     preferred_depth = depth + half_tick
                     min_depth = max(0, peer_depth - STARTUP - half_tick)
                     max_depth = peer_depth - MIN_DIRECT_LEAD + half_tick
+                    direct = min(candidates)
                     candidates = [c for c in candidates
                                   if min_depth <= marks.elapsed(latest_pts, c[2]) <= max_depth]
+                    # If the direct picture is far ahead, verify its countdown
+                    # separately. Require timed keys spanning the peer through
+                    # that anchor, all projecting to the same direct break end.
+                    if (timed_keys and direct[0] <= AD_TOLERANCE
+                            and not any(c[0] <= AD_TOLERANCE for c in candidates)
+                            and marks.elapsed(latest_pts, timed_keys[0][1]) >= peer_depth - half_tick
+                            and all(_matches_direct(left, direct[2], pts, remaining)
+                                    for _, pts, remaining in timed_keys)):
+                        anchor = direct[2]
+                        candidates = [(abs(d - depth), offset, pts) for offset, pts, _ in timed_keys
+                                      if offset < direct[1]
+                                      and min_depth <= (d := marks.elapsed(latest_pts, pts)) <= max_depth]
                 if not timed:
                     candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
                                   for _, offset, pts in candidates]
@@ -463,7 +492,8 @@ class Share:
                 # A first timed mark during align must agree with the direct
                 # player's countdown at the pinned untimed picture.
                 ad.reference = ad.countdown = matched_pts, left
-            scan = scanner, base + first + len(whole), latest_pts, latest_packet, matched_pts if candidates else None, ad, left
+            scan = (scanner, base + first + len(whole), latest_pts, latest_packet,
+                    matched_pts if candidates else None, ad, left, anchor)
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, lead, scan)
         return True
 
@@ -474,7 +504,7 @@ class Share:
         if not plan:
             return False
         expires, at, tables, feed, buffered, start, lead, scan = plan
-        scanner, offset, previous, latest_packet, matched_pts, ad, left = scan
+        scanner, offset, previous, latest_packet, matched_pts, ad, left, anchor = scan
         unmarked = matched_pts is None  # arrivals always pin a picture
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
@@ -522,7 +552,7 @@ class Share:
                 if start is None and (unmarked and mark or changed):
                     return False
                 if start is None and mark and mark[1] is not None and not _matches_direct(
-                        left, matched_pts, pts, mark[1]):
+                        left, matched_pts if anchor is None else anchor, pts, mark[1]):
                     return False
                 previous = pts
                 latest_packet = offset + i
