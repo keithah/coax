@@ -154,7 +154,12 @@ class ReportTests(RelayCase):
         for seconds in (60, 1200):
             self.assertEqual(self.send(report("e", play="playtime-" + str(seconds), elapsed=seconds))[0], 204)
         device = self.app.devices.lookup(self.token)
-        rows = self.app.playing.history(device, time.time(), 1)
+        deadline = time.monotonic() + 5
+        while True:
+            rows = self.app.playing.history(device, time.time(), 1)
+            if any(r["title"] for r in rows) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.01)
         self.assertEqual({r["watched_s"]: r["title"] for r in rows}, {60: "The Game", 1200: None})
 
     def test_the_program_is_read_once(self):

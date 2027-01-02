@@ -3270,12 +3270,7 @@ class Handler(BaseHTTPRequestHandler):
         report["home_user"] = self._home_user()
         if not self.device:
             report["platform"] = authmod.device_platform(self.headers.get("User-Agent", ""), "")
-        # An end may be the first report. Use the guide only when one program covers the play.
-        if (ended and self.device and report["kind"] == "channel" and found and report.get("elapsed", 0) >= 10
-                and self.app.playing.missing_program(*me, report["play"])):
-            program = self._program_now(int(what))
-            if program and program["start"] <= time.time() - report["elapsed"]:
-                recording_title = program["title"]
+        end_time = time.time() if ended and self.device and report["kind"] == "channel" and found else None
         # Commit final totals before acknowledging an end so history is immediately available.
         # A live player need not wait for a disk write on each heartbeat.
         deferred = []
@@ -3288,6 +3283,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self._send_no_content()
         finally:
+            # An end may be the first report. Read the guide after answering, and only
+            # attach a title if one program covers the reported interval.
+            if (end_time and failed is not None and report.get("elapsed", 0) >= 10
+                    and self.app.playing.missing_program(*me, report["play"])):
+                program = self._program_now(int(what))
+                if program and program["start"] <= end_time - report["elapsed"] and end_time < program["end"]:
+                    self.app.playing.set_program(*me, report["play"], target, program, ended=True)
             if report["kind"] == "channel" and not ended and self.app.playing.needs_program(*me, report["play"]):
                 self.app.playing.set_program(*me, report["play"], target, self._program_now(int(what)))
             for save in deferred:

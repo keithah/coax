@@ -354,12 +354,16 @@ class Plays:
             row = self._plays.get((user, device["id"] if device else ip, play))
             return bool(row) and row["state"] != "ended" and time.time() >= (row["program"] or {}).get("until", 0)
 
-    def set_program(self, user, device, ip, play, target, program):
+    def set_program(self, user, device, ip, play, target, program, *, ended=False):
         """program: {"title", "start", "end"}, or None for a guide without one, asked again in 5 minutes."""
         with self._lock:
-            row = self._plays.get((user, device["id"] if device else ip, play))
-            if row and row["target"] == target:
-                row["program"] = dict(program or {}, until=program["end"] if program else time.time() + 300)
+            key = (user, device["id"] if device else ip, play)
+            row = self._plays.get(key)
+            if not row or row["target"] != target or (row["state"] == "ended") != ended:
+                return
+            row["program"] = dict(program or {}, until=program["end"] if program else time.time() + 300)
+        if ended and program and device and self.history_path:
+            self._remember(key, row, row.get("recording_title"))
 
     def rows(self):
         """The plays for the Status page, each with its "target" (kind, id)."""

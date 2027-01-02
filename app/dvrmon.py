@@ -195,6 +195,19 @@ def brand(device, platform, machine_id=""):
     return "other"
 
 
+def _client_id(client):
+    value = client.get("id") or client.get("cid") or client.get("ID")
+    return value if isinstance(value, str) else ""
+
+
+def _with_aliases(clients, edits):
+    result = []
+    for client in clients:
+        cid = _client_id(client)
+        result.append(dict(client, alias=edits[cid]) if cid in edits else client)
+    return result
+
+
 def match_client(name, ip, clients):
     """Use the same client identity as Status, falling back to a unique address when needed."""
     client = viewers.client_names(clients).get(name)
@@ -286,6 +299,7 @@ class Monitor:
         self._lock = threading.Lock()
         self._file_lock = threading.RLock()     # prune() reads under it
         self._halt = threading.Event()
+        self._client_reads = []   # alias writes overlapping each client fetch
         self._cache = {}          # name: (expires, value)
         self._failing = set()     # reads failing now (logged once per streak)
         self._skip = {}           # ip: no device read before this time
@@ -332,7 +346,7 @@ class Monitor:
         if src != self._source:   # another DVR: its channel names, tuners and jobs are not the old one's
             with self._lock:
                 self._cache.clear()
-            self._source = src
+                self._source = src
         try:
             dvr, activity = self.dvr("GET", "/dvr") or {}, self.dvr("GET", "/dvr/activity") or {}
             if not (isinstance(dvr, dict) and isinstance(activity, dict)):   # a login page or another server
@@ -556,7 +570,7 @@ class Monitor:
         names, ids = {}, {}
         for host, c in unique.items():
             alias = c.get("alias") or c.get("Alias")
-            cid = c.get("id") or c.get("cid") or c.get("ID")
+            cid = _client_id(c)
             if isinstance(alias, str) and alias:
                 names[host] = alias
             if isinstance(cid, str) and cid:
@@ -565,10 +579,12 @@ class Monitor:
 
     def renamed(self, cid, alias):
         with self._lock:
-            expires, clients = self._cache.get("clients", (0, []))
-            self._cache["clients"] = (expires, [
-                dict(c, alias=alias) if (c.get("id") or c.get("cid") or c.get("ID")) == cid else c
-                for c in clients])
+            for edits in self._client_reads:
+                edits[cid] = alias
+            if "clients" not in self._cache:
+                return
+            expires, clients = self._cache["clients"]
+            self._cache["clients"] = (expires, _with_aliases(clients, {cid: alias}))
 
     def _cached(self, name):
         with self._lock:
@@ -578,8 +594,19 @@ class Monitor:
         """A cached secondary read; on failure the last value stays and the failure is logged once per streak."""
         with self._lock:
             hit = self._cache.get(name)
-        if hit and now < hit[0]:
-            return hit[1]
+            if hit and now < hit[0]:
+                return hit[1]
+            source, edits = self._source, {}
+            if name == "clients":
+                self._client_reads.append(edits)
+        try:
+            return self._fetch(name, now, hit, source, edits)
+        finally:
+            if name == "clients":
+                with self._lock:
+                    self._client_reads = [e for e in self._client_reads if e is not edits]
+
+    def _fetch(self, name, now, hit, source, edits):
         try:
             value = self.dvr("GET", PATHS[name])
             if not isinstance(value, dict if name == "channels" else list):
@@ -588,6 +615,8 @@ class Monitor:
             if name not in self._failing:
                 self._failing.add(name)
                 log.info("dvrmon: could not read %s: %s", PATHS[name], clean(exc))
+            if name == "clients":
+                return self._cached(name)
             return hit[1] if hit else None
         # One malformed entry must not wedge every later poll on this cached answer: keep dicts only.
         if isinstance(value, list):
@@ -607,8 +636,12 @@ class Monitor:
                     and a["Time"] + a["Duration"] > now]
             expires = min([expires] + ends)
         with self._lock:
-            if name == "clients" and self._cache.get(name) is not hit:
-                return self._cache.get(name, (0, []))[1]  # a rename or DVR change during the read
+            if name == "clients":
+                if source != self._source:
+                    return self._cache.get(name, (0, []))[1]
+                # A rename can complete even during the first read, before we have a cache.
+                if edits:
+                    value = _with_aliases(value, edits)
             self._cache[name] = (expires, value)
         return value
 
