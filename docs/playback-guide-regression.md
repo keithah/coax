@@ -8,6 +8,103 @@ A buffered viewer can be on a different clock from the live engine. A retune can
 
 Run `python3 -m unittest tests.test_adbreaks tests.test_client_api tests.test_hub tests.test_hlsloop_store tests.test_hlscut`. Include failed transfers, repeated timestamps, reordered pictures, late requests, shared viewers and warm restarts. Run `tests.test_quality_ffmpeg` with the image's FFmpeg to check that decoded audio and video continue across a switch.
 
+### Continuity at the tuner
+
+Run the fast packet, clock and shared reader tests on the host. Run the HTTP checks with Jellyfin FFmpeg
+8.1.3 and ffprobe in the coax image. The default image run covers a short pause and five compatible manual
+switches. Each input runs with a backup starting at the fault and again with the full 30-second window.
+The fifth switch holds both HLS playlists at the same live edge until the backup first responds.
+The extended run adds two successive outages per input, a recording and automatic
+failover with software transcoding. Allow several minutes for real reserve depletion and recovery.
+A skipped case leaves that check open. Run from the repository root as a non-root user.
+
+```sh
+python3 -m unittest tests.test_playback_continuity.Fast
+image=ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence --entrypoint python3 "$image" -B -m unittest -v tests.test_playback_continuity
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_EXTENDED=1 --entrypoint python3 "$image" \
+  -B -m unittest -v tests.test_playback_continuity
+```
+
+The local feeds share a 25 fps frame counter. A white bar identifies program video, the next bar
+identifies the source and the remaining bars encode the counter. Audio pulses start on whole seconds.
+Each 60 ms pulse is followed at 80 ms from its start by twelve 30 ms slots. A 15 ms tone
+at the start of a slot marks a set bit. The first ten bits encode the source second, least
+significant bit first, and the eleventh identifies feed B. The last slot always has a tone
+so a cut to silence cannot masquerade as zero bits. Decode only complete words with continuous
+audio timestamps and quiet second halves of all twelve slots. Otherwise a switch can join
+a partial word to the next feed and falsely duplicate an earlier second. Each settled whole-second video frame
+must have exactly one marker for its feed and frame counter divided by 25. This catches
+a one-second shift in either direction even when a neighboring pulse lands on the frame.
+The uninterrupted opening of each tune supplies its own control with the same codec and rate settings.
+After settling, the pulse offset may differ from the control by one frame and one AAC access unit
+(1,920 + 1,024 samples at 48 kHz). Check decoded presentation times separately from packet decode times.
+At deliberate disconnect the encoder can have sent a reference picture ahead of intervening B frames.
+In one TS capture the final decode time was 3,729,600 ticks and the last two displayed frames had
+timestamps 3,733,200 and 3,740,400. Another capture ended at decode time 4,442,400 with reference
+pictures at 4,449,600 and 4,456,800. Allow gaps only in the last one or two backup pairs, starting
+at or beyond the final decode time. The whole affected span must fit within four 25 fps frame
+periods and every counter increment must match the timestamp difference exactly.
+On failure, look under `$out` for the capture directory. Inspect the original HTTP body in `viewer.ts`, `viewer.csv` (monotonic arrival time,
+cumulative bytes, null packets and video starts), `manifest.jsonl` (stages, live segment number,
+reserve, process and session event kinds), `decoder.log` and any completed runs in `offsets.jsonl`.
+The fixture deletes successful captures. Each segment spans 50 frames and the segment number in
+the manifest is the next publication. Automatic failover uses a backup starting at the fault boundary by default.
+Setting `COAX_TEST_OVERLAP=1` gives the original switch and automatic failover tests the full
+window and skips the two dedicated full-window tests to avoid duplicate runs.
+Run `python3 -m unittest tests.test_screen tests.test_hlscut tests.test_drm_relay tests.test_recordings_recorder`
+for screen eligibility, HLS delivery and protected paths.
+
+#### Audio timing on automatic HLS failover
+
+With 720p25 software transcoding, audio DTS previously moved from 2,951,520 to 2,950,080 ticks
+at takeover, a 16 ms reversal. Run from the repository root as a non-root user.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence -e COAX_TEST_EXTENDED=1 --entrypoint python3 \
+  ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
+  -m unittest -v tests.test_playback_continuity.Tuner.test_auto_hls
+```
+
+Check that this extended case runs without skipping. Each track’s unwrapped DTS must stay
+nondecreasing through automatic takeover. The same HTTP response must carry decodable audio
+and video on both sides. After recovery, pulse offset must stay within 2,944 samples of the control.
+Check `recovery.failovers` in `manifest.jsonl` and the failover count in Status. It must rise from zero to one after
+sustained backup output. The first 400 pictures can include buffered video, so the test allows
+up to 30 more seconds for confirmation.
+
+#### Manual switches between overlapping live windows
+
+With both sources offering the full 30-second window, a manual switch previously replayed source time
+from frame 676 to 50 with HLS and from 399 to 350 with TS. Exact frames depend on switch timing.
+Run from the repository root as a non-root user.
+
+```sh
+out=$(mktemp -d)
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/src:ro" -v "$out:/evidence" -w /src \
+  -e COAX_TEST_OUTPUT=/evidence --entrypoint python3 \
+  ghcr.io/keithah/coax@sha256:52e6a2dc84cb47294d03cdf8233310f53fd984d2e50e14d1a5265e0aed966ff2 \
+  -m unittest -v tests.test_playback_continuity.Tuner.test_switch_full_window_hls tests.test_playback_continuity.Tuner.test_switch_full_window_ts \
+  tests.test_playback_continuity.Tuner.test_switch_held_window_hls
+```
+
+Check that all three cases run without skipping and decode both sources on one response per tune.
+When both HLS playlists pause, the newest segment has already played in part. The backup
+must not replay the frames already shown.
+With the full window still available, the decoded frame counter must never go backwards or
+lose runs outside the injected gap. The primary must never reappear after backup video begins.
+Check the same 2,944-sample pulse tolerance and confirm final disconnect releases the slot.
+Manual switches must leave the failover count at zero even after sustained backup output.
+
+The feeds share a program clock so the counter can detect replay. Independent providers can
+deliver the same program at different delays and use unrelated timestamps. These tests cannot
+guarantee a frame-accurate handoff between such feeds.
+
 ## DVR sync and XMLTV
 
 A sync pass reads the current configuration under the DVR lock before each lineup. A shared XMLTV rebuild writes every lineup, so it must include changes already published by another Add or Sync. Edits also schedule a later pass. Pending guide refreshes stay on the list until they succeed.

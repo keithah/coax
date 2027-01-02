@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app.engine import provider_error
+from app.engine.inputclock import InputClock
 
 ENGINE_DIR = Path(__file__).resolve().parent.parent / "app" / "engine"
 ENGINES = ("hlsloop", "tsloop")
@@ -247,6 +248,116 @@ class EngineFilesTest(unittest.TestCase):
                 self.assertIn('re.sub("[^0-9~]", "", os.environ.get("COAX_SESSION", ""))', engine_source(name))
 
 
+class InputClockTest(unittest.TestCase):
+    def test_reserve_needs_output_and_initial_fill_and_follows_handoff(self):
+        records = []
+        clock = InputClock(records.append)
+        first = types.SimpleNamespace(source_revision=0)
+        clock.reserve(1, 10, 0)
+        clock.sent(first)
+        clock.reserve(2, 0, 0)
+        clock.report_reserve()
+        self.assertEqual(records, [])
+        clock.reserve(3, 0.1, 2.5)
+        clock.report_reserve()
+        clock.reserve(4, 0, 0)
+        clock.switch()
+        clock.report_reserve()
+        clock.sent(first)
+        clock.reserve(5, 0, 0)
+        clock.report_reserve()
+        clock.sent(types.SimpleNamespace(source_revision=1))
+        clock.reserve(6, 1, -1)
+        clock.report_reserve()
+        self.assertEqual(records, ["@reserve 0 3.000000 2.600", "@handoff 1",
+                                   "@output 1", "@reserve 1 6.000000 1.000"])
+
+    def test_writer_low_water_reported_only_by_heartbeat(self):
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                records = []
+                clock = InputClock(records.append)
+                clock.sent(types.SimpleNamespace(source_revision=0))
+                ns = dict(INPUT=clock, ns=1, SEGSTORE=False, reserve=mock.Mock(), dep=10,
+                          hc={}, save=mock.Mock(), run=True)
+                ns["time"] = types.SimpleNamespace(sleep=lambda _: ns.update(run=False))
+                beat = extract(name, {"beat"}, ns)["beat"]
+                tree = ast.parse(engine_source(name))
+                writer = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "writer")
+                loop = next(n for n in writer.body if isinstance(n, ast.While))
+                branch = next(n for n in loop.body[0].body if "INPUT.reserve(" in ast.unparse(n))
+                observe = compile(ast.Module(body=[branch], type_ignores=[]), name, "exec")
+
+                def sample(now, queued, lead):
+                    ns.update(now=now, qs=queued, it=True if queued else None, lead=lead)
+                    exec(observe, ns)
+
+                sample(10, 8, 2)
+                sample(10.25, 7, 2.25)
+                sample(10.5, 12, 2)
+                self.assertEqual(records, [])
+                beat()
+                self.assertEqual(records, ["@reserve 0 10.250000 9.250"])
+                ns["run"] = True
+                sample(18, 0, 0.4)
+                sample(18.4, 0, 0)
+                sample(18.6, 12, 0)
+                beat()
+                self.assertEqual(records[1:], ["@reserve 0 18.400000 0.000"])
+                if name == "hlsloop":
+                    ns.update(SEGSTORE=True, run=True)
+                    sample(20, 8, 2)
+                    beat()
+                    self.assertEqual(len(records), 2)
+
+    def test_input_clock_at_queue_cap_and_video_acceptance(self):
+        # Run the fetch loop branches in a one-iteration loop so skipped
+        # segments and a disconnect during backpressure can use continue.
+        def run(nodes, ns):
+            tree = ast.parse("for _ in (0,): pass")
+            tree.body[0].body = nodes
+            exec(compile(tree, name + ".py", "exec"), ns)
+
+        for name in ENGINES:
+            with self.subTest(engine=name):
+                tree = ast.parse(engine_source(name))
+                guards = {ast.unparse(n.test): n for n in ast.walk(tree) if isinstance(n, ast.If)}
+                records = []
+                clock = InputClock(records.append)
+                clock.accepted(1, 4, 10)
+                records.clear()
+                ns = dict(INPUT=clock, Qs=[60], QMAX=60, warned={60}, run=True,
+                          gone=lambda: True, mono=lambda: 20, log=mock.Mock())
+                cap = guards["Qs[0] > QMAX"]
+                run([cap], ns)
+                self.assertEqual(clock.previous, 1)
+                ns["Qs"] = [61]
+                run([cap], ns)
+                self.assertIsNone(clock.previous)
+                ns["Qs"] = [8]
+                if name == "hlsloop":
+                    body = next(n.body for n in ast.walk(tree) if isinstance(n, ast.For)
+                                and ast.unparse(n.iter) == "enumerate(new)")
+                    start = body.index(guards["o is None"])
+                    end = next(i for i, n in enumerate(body) if ast.unparse(n).startswith("fmtnote("))
+                    branch = body[start:end]
+                    ns.update(o=None, n=1, bad=set(), seen=[], q={"p": "part", "d": 4, "x": False},
+                              adapt=mock.Mock(), store_fetched=mock.Mock(), store_hold=mock.Mock(),
+                              cur="a", d=b"video", cushlim=lambda: 4, enq=mock.Mock(), p0=0)
+                else:
+                    branch = [guards["adv > 0"]]
+                    ns.update(adv=0, STALL=4, media=0, stalled=False, cur="a", fbad={})
+                run(branch, ns)
+                self.assertIsNone(clock.previous)
+                ns.update(o=0, adv=1)
+                run(branch, ns)
+                self.assertEqual(clock.previous, 20)
+                self.assertEqual(records, [])
+                ns["mono"] = lambda: 26
+                run(branch, ns)
+                self.assertEqual(records, ["@input 0 2 20.000000 26.000000 8.000"])
+
+
 class DrmKeyTest(unittest.TestCase):
     def test_only_clear_aes128_is_playable(self):
         drm = extract("hlsloop", {"drm"}, base_namespace())["drm"]
@@ -341,6 +452,8 @@ class DrmKeyTest(unittest.TestCase):
             "drms": lambda: set(), "probe": probe, "s": type("S", (), {"proxies": {}})(),
             "probes": probes,
         })
+        ns["INPUT"] = InputClock(ns["log"])
+        ns["INPUT"].accepted(clock[0], threshold=1, queued=0)
         extract("hlsloop", {"ref", "not_drm", "mark", "handoff"}, ns)
         return ns, probes
 
@@ -368,6 +481,9 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("preferred stream recovered", fl=["preferred", "backup"],
                       failback=True, take="preferred")
         self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(ns["INPUT"].revision, 1)
+        self.assertEqual(ns["INPUT"].sequence, 0)
+        self.assertIsNone(ns["INPUT"].previous)
         self.assertEqual(probes, [])                       # take: no second probe here
         self.assertNotIn("backup", ns["fbad"])               # the backup was not marked
         # The main-loop gate reads feeds() first and only fails back to a feed coax still lists.
@@ -397,6 +513,9 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("feed unreachable", fl=["backup", "preferred"])
         self.assertIsNone(ns["rpart"])     # the old stream's: a segment 7 of this one is whole
         self.assertEqual(ns["cur"], "preferred")
+        self.assertEqual(ns["INPUT"].revision, 1)
+        self.assertEqual(ns["INPUT"].sequence, 0)
+        self.assertIsNone(ns["INPUT"].previous)
         self.assertEqual(probes, ["preferred"])
         self.assertIn("backup", ns["fbad"])                  # a real failure is still charged
 
@@ -408,6 +527,8 @@ class DrmKeyTest(unittest.TestCase):
         ns["handoff"]("preferred stream recovered", fl=["preferred", "backup", "third"],
                       failback=True, take="preferred")
         self.assertEqual(ns["cur"], "backup")
+        self.assertEqual(ns["INPUT"].revision, 0)
+        self.assertEqual(ns["INPUT"].previous, ns["mono"]())
         self.assertEqual(probes, [])
         self.assertNotIn("backup", ns["fbad"])
 
@@ -855,6 +976,16 @@ class FfmpegArgsTest(unittest.TestCase):
             self.assertIn("min_hard_comp=0.1", body, name)
             self.assertNotIn("async=1000", body, name)
 
+    def test_software_transcode_avoids_reordered_pictures_on_switch(self):
+        for name in ENGINES:
+            ns = extract(name, {"ffcmd"}, dict(
+                FF="ffmpeg", TRANSCODE=True, hwpick=lambda: "cpu", frs=str,
+                TC_FPS=25, TC_HEIGHT=720, TC_VBITRATE="4M", TC_BUFSIZE="8M",
+                TC_ABITRATE=None, SPA=1., AOUT=[("aac", 2, "stereo")], OFS=[0.], tout=0., ADJ=[0.], FEED=None))
+            cmd = ns["ffcmd"]()
+            self.assertEqual(cmd[cmd.index("-c:v") + 1], "libx264", name)
+            self.assertEqual(cmd[cmd.index("-bf") + 1], "0", name)
+
     def test_cross_engine_handoff_carries_the_output_clock(self):
         # Both XJ branches restore the other engine's offset (and output end), so passthrough keeps one
         # timeline across an HLS<->TS switch instead of resetting it. (RevEngine review)
@@ -1107,11 +1238,11 @@ class HandSwitchOutputEndTest(unittest.TestCase):
 
             def _exit(code):
                 raise Exit(code)
-            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+            ns.update(killall=lambda: calls.append("killall"), save=lambda final=False: calls.append(("save", final)),
                       sl=threading.Lock(), os=type("os", (), {"_exit": staticmethod(_exit)}))
             with self.assertRaises(Exit):
                 ns["stop"](15, None)
-            self.assertEqual(calls, ["killall", "save"], name)
+            self.assertEqual(calls, ["killall", ("save", name == "hlsloop")], name)
 
     def test_stop_never_waits_on_a_state_lock_its_own_thread_holds(self):
         for name in ("hlsloop", "tsloop"):
@@ -1124,7 +1255,7 @@ class HandSwitchOutputEndTest(unittest.TestCase):
             def _exit(code):
                 raise Exit(code)
             sl = threading.Lock()
-            ns.update(killall=lambda: calls.append("killall"), save=lambda: calls.append("save"),
+            ns.update(killall=lambda: calls.append("killall"), save=lambda final=False: calls.append(("save", final)),
                       sl=sl, os=type("os", (), {"_exit": staticmethod(_exit)}))
             with sl:   # the signal arrived while the main thread was saving (a handoff)
                 with self.assertRaises(Exit):

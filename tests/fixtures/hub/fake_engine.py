@@ -27,7 +27,9 @@ parser.add_argument("--junk", type=int, default=0, help="bytes of garbage before
 parser.add_argument("--odd-writes", action="store_true", help="write in sizes that split packets")
 parser.add_argument("--freeze-after", type=float, default=0.0, help="stop writing (but stay alive) after N seconds")
 parser.add_argument("--nulls-only", action="store_true", help="send only MPEG-TS null packets (no video)")
+parser.add_argument("--marker", type=int, default=None, help="16-bit channel and producer mark after the packet counter")
 args = parser.parse_args()
+payload = b"\xff" * 183 if args.marker is None else struct.pack(">H", args.marker) + b"\xff" * 181
 
 if args.ignore_term:
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -53,7 +55,7 @@ try:
         if args.nulls_only:
             data = (b"\x47\x1f\xff\x10" + b"\xff" * 184) * per_tick
         else:
-            data = b"".join(b"\x47" + struct.pack(">I", counter + i) + b"\xff" * 183 for i in range(per_tick))
+            data = b"".join(b"\x47" + struct.pack(">I", counter + i) + payload for i in range(per_tick))
         counter += per_tick
         if args.odd_writes:
             data = pending + data

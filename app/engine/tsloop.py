@@ -96,6 +96,7 @@ try:
 except ImportError:
     print("[tsloop stream] python requests module not found", file=sys.stderr)
     sys.exit(1)
+import inputclock  # noqa: E402
 import provider_error  # noqa: E402
 src, ua = (sys.argv[1], sys.argv[2])
 chid = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -209,6 +210,7 @@ def log(m):
 
 def dif(a, b):
     return (a - b + WR / 2) % WR - WR / 2
+INPUT = inputclock.InputClock(log)
 ff = None
 off = 0.0
 tout = 0.0
@@ -308,22 +310,23 @@ def ffcmd():
     fld = TC_FPS > 40
     bm = "send_field" if fld else "send_frame"
     vf = "bwdif=mode=%s:deint=interlaced," % bm + ("setpts=PTS*%.4f," % SPA if SPA != 1.0 else "") + "fps=%s,scale=-2:%s:flags=fast_bilinear" % (fr, TC_HEIGHT)
-    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g]
+    # A hand switch can cut a GOP before the B-frames following its last reference picture arrive.
+    rc = ["-b:v", TC_VBITRATE, "-maxrate", TC_VBITRATE, "-bufsize", TC_BUFSIZE, "-g", g, "-bf", "0"]
     sp_ = "setpts=PTS*%.4f," % SPA if SPA != 1.0 else ""
     if h == "vaapi" and GPUDEC[0]:
         # Decode, deinterlace, frame rate, scale and encode all on the GPU; frames never touch the CPU.
         b += ["-hwaccel", "vaapi", "-hwaccel_device", "/dev/dri/renderD128", "-hwaccel_output_format", "vaapi"]
         # deinterlace_vaapi gives both frames of a pair the same captions, and doubled ones are unreadable: keep the first's.
         cc_ = "sidedata=mode=delete:type=A53_CC:enable='mod(n,2)'," if VIEWER and fld else ""
-        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", "deinterlace_vaapi=rate=%s:auto=1," % ("field" if fld else "frame") + cc_ + sp_ + "fps=%s,scale_vaapi=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc" and GPUDEC[0]:
         b += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", "bwdif_cuda=mode=%s:deint=interlaced," % bm + sp_ + "fps=%s,scale_cuda=w=-2:h=%s:format=nv12" % (fr, TC_HEIGHT), "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     elif h == "vaapi":
         b += ["-vaapi_device", "/dev/dri/renderD128"]
-        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=nv12,hwupload", "-c:v", "h264_vaapi"] + rc
     elif h == "nvenc":
-        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc + ["-bf", "0"]
+        vc = ["-vf", vf + ",format=yuv420p", "-c:v", "h264_nvenc", "-preset", "p4"] + rc
     else:
         vc = ["-vf", vf + ",format=yuv420p", "-c:v", "libx264", "-preset", "veryfast"] + rc
     # Audio (see aslots): the feeder gives ffmpeg one fixed input per exact audio format and sends the provider's
@@ -628,6 +631,7 @@ def pump():
                 b = b[n:]
                 ob += n
                 OWT[0] = mono()
+            INPUT.sent(p)
             if VIEWER:
                 qw = mono() - qw
                 VIEWER.sent(mono(), qw, qa, qz)
@@ -652,7 +656,7 @@ def gone():
     except Exception:
         return False
 
-def put(b):
+def put(b, revision=None):
     if b:
         SV[0] = True
     if FEED:
@@ -669,6 +673,7 @@ def put(b):
         b = (FEED.psi() if NB[0] == 0 else b"") + FEED.feed(b)   # a new encoder learns the audio inputs at once
     NB[0] += len(b)
     try:
+        INPUT.feeding(ff, revision)
         ff.stdin.write(b)
         ff.stdin.flush()
     except Exception as e:
@@ -679,6 +684,7 @@ def put(b):
             b = FEED.psi(fresh=False) + b   # the same bytes again: only the tables, no new start
             NB[0] = len(b)
         try:
+            INPUT.feeding(ff, revision)
             ff.stdin.write(b)
             ff.stdin.flush()
         except Exception:
@@ -725,7 +731,37 @@ prim = None
 sl = threading.Lock()
 resumed = False
 rg = 0.0
+switch_state = None
 oprim = None
+
+def manual_depth(state, edge_time):
+    # TS state reports only queued video, excluding the player's lead.
+    queued = max(0.0, state.get("unsent", state.get("res", 0.0)))
+    age = state.get("input_age", state.get("gage"))
+    # Measure to the replacement edge observation, including restart time.
+    # A missing input clock (e.g. backpressure) gives no evidence of a stall.
+    if age is None:
+        return queued
+    elapsed = max(0.0, edge_time - state["t"])
+    return queued + min(FAILT, max(0.0, age) + elapsed)
+
+def replay_start(state, now, wall):
+    # Until the new feed delivers, keep the previous stall across a hand
+    # switch. The retry timer (got) still starts fresh for each feed.
+    if state is None:
+        return now
+    return now - manual_depth(dict(state, unsent=0), wall)
+
+def replay_fields(start, now, primary, previous, pending=None):
+    # A dead intermediate feed has no primary PID of its own. Keep the
+    # last output PID so the next engine can still reconstruct qend.
+    fields = {"input_age": None if start is None else now - start,
+              "oprim": primary if primary is not None else previous}
+    # A replacement that never delivered has an empty reserve. Carry the
+    # original queue separately until the first advance on any feed.
+    if pending is not None:
+        fields["unsent"] = pending.get("unsent", pending.get("res", 0.0))
+    return fields
 
 def newer(o, x):
     # The hub moved this channel here from the other engine (a stream of the other format): that engine's state,
@@ -761,12 +797,14 @@ try:
         off = j.get("off", 0.0)
         rcur = j.get("cur") if j.get("src") == src else None
         prim = j.get("prim") if j.get("src") == src else None
-        oprim = j.get("prim")
+        oprim = j.get("oprim", j.get("prim"))
         xb = float(j.get("xb", 0.0)) if RST else 0.0   # a new DVR connection has no player lead yet
         vpk = max(1, int(j.get("pk", 1)))
         rstk = bool(j.get("stk")) and RST
         vlj = mono() if xb > JB else 0.0
         wlead = max(j.get("lead", 0.0) - (time.time() - j["t"]), 0.0) if RST else 0.0
+        if os.environ.get("COAX_NEWSTREAM"):
+            switch_state = j
         resumed = True
         resumed_ads = j.get("ads")
         rg = min(max(j.get("gage", 0.0), 0.0), FAILT)
@@ -795,7 +833,7 @@ def save():
     try:
         with sl:
             with os.fdopen(os.open(st + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-                json.dump({"dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
+                json.dump({**replay_fields(replay, mono(), prim, oprim, switch_state), "dl": {str(k): v for k, v in dl.items()}, "ads": MARKS[1].keep() if MARKS[0] == wcur else None, "gage": mono() - got, "off": off, "cur": wcur, "src": src, "prim": prim, "lead": wlead, "xb": xb, "pk": vpk, "res": round(Qs[0], 2), "stk": skf, "to": tout, "aout": list(AOUT[0]), **({} if TRANSCODE else {"copy": 1}), **({"lim": list(LIMIT), "q": [VIEWER.step, VIEWER.hold, VIEWER.failed]} if VIEWER else {}), "t": time.time()}, f)
             os.replace(st + ".tmp", st)
     except Exception:
         pass
@@ -813,13 +851,14 @@ def beat():
     n = 0
     h0 = dict(hc)
     while run:
+        INPUT.report_reserve()
         save()
         time.sleep(1)
         n += 1
         if n % 600 == 0:
             threading.Thread(target=status, args=(dict(h0),), daemon=True).start()
             h0 = dict(hc)
-threading.Thread(target=beat, daemon=True).start()
+
 XC = re.compile("/(live|hls)/([^/]+)/([^/]+)/")
 
 # Never AV1 where Transcode in Settings is off (COAX_NO_AV1), not even in an engine that transcodes for another reason.
@@ -853,6 +892,7 @@ def feeds(quiet=False):
 stalled = False
 pend = bool(os.environ.get("COAX_NEWSTREAM") or os.environ.get("COAX_OUT_END"))   # a hand switch, or the hub's message, joins like a failover
 got = mono() - rg
+replay = replay_start(switch_state, got, time.time())
 ost = got
 lv = got
 gap = None
@@ -905,7 +945,7 @@ def probe(u):
     return None
 
 def handoff(why, charge=True, code=0):
-    global stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
+    global replay, stalled, got, cur, pend, sticky, gap, dlv, lpr, prr, fst, ost
     fl = feeds()
     if len(fl) < 2:
         if not stalled:
@@ -960,6 +1000,9 @@ def handoff(why, charge=True, code=0):
         stalled = True
         got = mono()
         return
+    if replay is None:
+        replay = mono()
+    INPUT.switch()
     log(why + "; switching to stream %d of %d [ref %s]" % (fl.index(nxt) + 1, len(fl), ref(nxt)))
     gap = mono() - ost if stalled else (gap or 0.0) + mono() - got if gap is not None or dlv else None
     cur = nxt
@@ -1079,7 +1122,7 @@ def fmtnote(u, d, dur):
 
 def enq(it):
     with ql:
-        Q.append(it)
+        Q.append((it, INPUT.revision))
         Qs[0] += it[2]
         nrx[0] += it[0] == "remux"
 
@@ -1329,12 +1372,13 @@ def writer():
                 rxt = mono()
                 continue
             with ql:
-                it = Q[0] if Q else None
+                it, revision = Q[0] if Q else (None, None)
                 qs = Qs[0]
                 if TRANSCODE:
                     RQ.append((now, qs))
                 if it is None:
                     Qs[0] = 0.0
+            INPUT.reserve(now, qs if it is not None else 0.0, lead)
             if now - dt >= 1:
                 dt = now
                 dh.append((now, qs + max(lead, 0.0)))
@@ -1400,7 +1444,7 @@ def writer():
                     if FEED:
                         FEED.learn(d)   # the new encoder is built for the audio this stream really has
                     if k_ > it[7] and (not SWP[0]):
-                        put(d[it[7]:k_])
+                        put(d[it[7]:k_], revision)
                     it[7] = k_
                     w_ = RP[0]
                     RP[0] = None
@@ -1416,7 +1460,7 @@ def writer():
                     with ql:
                         Qs[0] -= cd   # video dropped while waiting for a keyframe is gone from the reserve too
                     continue
-            put(d[it[7]:en])
+            put(d[it[7]:en], revision)
             it[6] = i + 1
             it[7] = en
             it[8] = max(ca, it[8])
@@ -1450,6 +1494,8 @@ if os.environ.get("COAX_OUT_END"):
     tout = qend - 1.4
 if VIEWER:
     quality.listen(NEWLIM)
+# The first heartbeat writes state. Restore the output clock and initialize the queue first.
+threading.Thread(target=beat, daemon=True).start()
 remux()
 threading.Thread(target=pump, daemon=True).start()
 threading.Thread(target=writer, daemon=True).start()
@@ -1470,8 +1516,16 @@ def budget():
     qs = Qs[0]
     return max(qs + min(max(wlead, 0.0), SIL - (now - wput if qs <= 0 else 0)) - 1.0, 3.0)
 
+def splice_key(keys, packets, target, forward, strict=False):
+    if forward:
+        return next((i for i in keys if dif(pests(packets[i])[1], target) >= 0), None if strict else keys[-1])
+    return next((i for i in reversed(keys) if dif(pests(packets[i])[1], target) <= 0), keys[0])
+
 def conn(r):
-    global last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
+    global replay, last, moff, qend, got, prim, pend, resumed, stalled, ph, short, le, lrf, avok
+    # A backup inherits the hand switch until emit accepts advancing video.
+    manual = switch_state if pend else None
+    wait_target = None
     rem = b""
     pv = True
     rest = []
@@ -1502,7 +1556,7 @@ def conn(r):
     lmin = None
 
     def emit(pk):
-        global last, qend, got, prim, stalled, ph, gap, dlv, lv
+        global replay, switch_state, last, qend, got, prim, stalled, ph, gap, dlv, lv
         nonlocal media, gate, kt, jump, beh, pv, rest
         out = bytearray()
         adv = 0.0
@@ -1620,6 +1674,9 @@ def conn(r):
             hc["e"] = 0
         if adv > 0:
             got = mono()
+            replay = got
+            switch_state = None
+            INPUT.accepted(got, STALL, Qs[0])
             lv = got
             media += adv
             if stalled:
@@ -1685,6 +1742,14 @@ def conn(r):
         k = len(d)
         pk = [bytearray(d[i:i + 188]) for i in range(0, k, 188)]
         if mode is None:
+            if wait_target is not None:
+                # Hold the burst target still while live video arrives. Keep
+                # the original tables, without buffering another whole GOP.
+                if fin or mono() - t0 > STALL + 2:
+                    raise ValueError("no new keyframe after the switch")
+                if not any((p[1] & 31) << 8 | p[2] == prim and (x := pests(p)) and
+                           iskey(p) and dif(x[1], wait_target) >= 0 for p in pk):
+                    continue
             pre += pk
             dec = None
             for p in pre:
@@ -1731,16 +1796,17 @@ def conn(r):
                 if -dif(hw, ref) > budget():
                     nowait = True
                     log("reconnected %.1fs behind what was sent and the provider burst only reaches %.1fs of it; replaying instead of stalling" % (-dif(ts, ref), dif(hw, ts)))
-            if pend and gap is not None and (qend is not None):
+            if pend and (gap is not None or manual is not None) and qend is not None:
                 for p in pk if hw is not None else pre:
                     x = pests(p) if (p[1] & 31) << 8 | p[2] == prim else None
                     if x and (hw is None or dif(x[1], hw) > 0):
                         hw = x[1]
+                        edge_time = time.time()
                 if tw is None:
                     tw = mono()
                 hs.append((mono(), hw))
                 hs = [x for x in hs if x[0] > mono() - 0.5]
-                if not fin and mono() - tw < 2.0 and (mono() - tw < 0.4 or dif(hw, hs[0][1]) > 0.8 * (mono() - hs[0][0]) + 0.3):
+                if wait_target is None and not fin and mono() - tw < 2.0 and (mono() - tw < 0.4 or dif(hw, hs[0][1]) > 0.8 * (mono() - hs[0][0]) + 0.3):
                     continue
             if ref is not None and (not pend) and (not nowait) and (-120 <= dif(ts, ref) <= 1.0):
                 mode = "dedupe"
@@ -1763,10 +1829,20 @@ def conn(r):
                 tt = None
                 if nowait and hw is not None:
                     tt = hw - max(min(RES - Qs[0] - max(wlead, 0.0), 10.0), 3.0)
+                elif pend and manual is not None and hw is not None:
+                    # Use the replacement burst's own clock. Round forward to a
+                    # keyframe so a partially played GOP does not play again.
+                    tt = wait_target if wait_target is not None else hw - manual_depth(manual, edge_time)
                 elif pend and gap is not None and (hw is not None):
                     tt = hw - gap - (mono() - got) - 0.5
-                if tt is not None and len(ks) > 1:
-                    ki = next((i for i in reversed(ks) if dif(pests(pre[i])[1], tt) <= 0), ks[0]) if pend else next((i for i in ks if dif(pests(pre[i])[1], tt) >= 0), ks[-1])
+                if tt is not None and (len(ks) > 1 or (manual is not None and ks)):
+                    ki = splice_key(ks, pre, tt, forward=not pend or manual is not None, strict=manual is not None)
+                    if ki is None:
+                        if fin or mono() - t0 > STALL + 2:
+                            raise ValueError("no new keyframe after the switch")
+                        wait_target = tt
+                        continue
+                    wait_target = None
                     pp = {(p[1] & 31) << 8 | p[2] for p in pre if pests(p)}
                     pre = [p for p in pre[:ki] if (p[1] & 31) << 8 | p[2] not in pp] + pre[ki:]
                     ki = next((i for i, p in enumerate(pre) if (p[1] & 31) << 8 | p[2] == prim and pests(p)))
@@ -1788,6 +1864,7 @@ def conn(r):
                     last = {}
                     le = {}
             pend = False
+            manual = None
             resumed = False
             pk = pre
             pre = []
@@ -1820,6 +1897,8 @@ def conn(r):
                 pre = []
             continue
         if Qs[0] > QMAX:
+            replay = None
+            INPUT.pause()
             if QMAX not in warned:
                 warned.add(QMAX)
                 log("playback is behind what has been fetched (more than %.0fs queued); reading it at playback speed" % QMAX)

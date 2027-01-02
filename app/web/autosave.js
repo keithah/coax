@@ -18,7 +18,7 @@ export function keepOnServer(d, key, { send, alive, current, saved, conflict, re
   if (!d.loaded || key === d.sent) return;
   if (d.busy) { d.again = true; return; }
   d.busy = true;
-  send(d.rev)
+  d.writing = send(d.rev)
     .then((r) => {
       if (!alive() || !current()) return;
       d.rev = r.rev; d.sent = key; d.warned = false;

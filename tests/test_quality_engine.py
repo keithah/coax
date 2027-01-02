@@ -34,12 +34,18 @@ def namespace(name, hw="cpu", gpudec=True, spa=1.0, audio=AUDIO[0], preset="1080
 
 
 class UnlimitedTest(unittest.TestCase):
-    def test_every_command_is_what_it_was(self):
+    def test_only_cpu_b_frames_changed_since_before_limits(self):
         for name in ENGINES:
             out = []
             for preset, hw, gpu, spa, audio in itertools.product(PRESETS, ("cpu", "vaapi", "nvenc"), (True, False),
                                                                  (1.0, 1.03), AUDIO):
-                out.append(extract(name, {"frs", "ffcmd"}, namespace(name, hw, gpu, spa, audio, preset))["ffcmd"]())
+                cmd = extract(name, {"frs", "ffcmd"}, namespace(name, hw, gpu, spa, audio, preset))["ffcmd"]()
+                if hw == "cpu":
+                    # Undo only the later software encoder change before checking the original fingerprint.
+                    i = cmd.index("-g") + 2
+                    self.assertEqual(cmd[i:i + 2], ["-bf", "0"], (name, preset))
+                    del cmd[i:i + 2]
+                out.append(cmd)
             ns = dict(namespace(name), TRANSCODE=False, wcur="http://x/1.ts")
             out.append(extract(name, {"ffcmd"}, ns)["ffcmd"]())
             self.assertEqual(hashlib.sha256(json.dumps(out).encode()).hexdigest(), BEFORE[name], name)
@@ -142,7 +148,13 @@ class ChangedLimitTest(unittest.TestCase):
 
     def test_only_the_engine_reads_what_the_hub_writes(self):
         for name in ENGINES:
-            self.assertIn("\nif VIEWER:\n    quality.listen(NEWLIM)\nremux()\n", engine_source(name))
+            src = engine_source(name)
+            queue = src.index("\nQ = collections.deque()\n")
+            listener = src.index("\nif VIEWER:\n    quality.listen(NEWLIM)\n")
+            heartbeat = src.index("\nthreading.Thread(target=beat, daemon=True).start()\n")
+            self.assertLess(queue, heartbeat, name)
+            self.assertLess(listener, heartbeat, name)
+            self.assertLess(heartbeat, src.index("\nremux()\n"), name)
         code = ("import quality, subprocess, sys, time; got = []; quality.listen(got);"
                 "print(subprocess.run([sys.executable, '-c', 'import sys; print(len(sys.stdin.read()))'],"
                 "capture_output=True, text=True).stdout.strip(), flush=True); time.sleep(0.5); print(got)")

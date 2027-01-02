@@ -1353,6 +1353,9 @@ with the same commands; everything coax keeps is in `data`.
 2. **Providers.** Add a provider:
    - *Xtream Codes*: the server URL (`http://host:port`) and a username and password.
    - *M3U*: the playlist URL, and optionally an XMLTV URL.
+     Test Connection counts live HTTP and HTTPS addresses before removing duplicates. Refresh keeps
+     each address once. Both report invalid addresses they skipped. If no valid live address remains,
+     coax keeps the previous catalog.
 
    Press *Test connection*. Pick the *Stream format* (HLS unless the provider only offers MPEG-TS; see
    [HLS or MPEG-TS](#hls-or-mpeg-ts)) and how often coax refreshes the provider's channel list (*Refresh every
@@ -1401,6 +1404,9 @@ with the same commands; everything coax keeps is in `data`.
    table (*Needs attention*, *Unmatched guide*, *No backups*, *To review*, *Left as is*) and the counters at the top count the current tab within the chosen lineup and group; *Other tuners* ignores the filters and search. If nothing to review is on this tab in the chosen lineup, pressing *To review* takes you to the tab that holds it in the chosen lineup. *No backups* counts only backups that can play (not disabled, not vanished from the provider).
 
    What Auto-match trusts, learned from real lineups:
+   - **Check the feed variant.** Auto-match leaves conflicting languages, time shifts, regions or countries
+     unchecked even when the station matches. If a provider refresh reveals a conflict, review the reason
+     under **To review** and check the backup again only if you want that version. Saved streams stay in place.
    - **Provider guide ids are checked against the name.** Providers reuse one guide id on unrelated channels (one
      lineup had the same id on a CBS, an NBC Sports and a local station). A shared id makes a sure backup only
      when the names agree: a shared word, or a rename that keeps the start (*MS NOW* and *MSNBC*, never *FX* and
@@ -1905,6 +1911,28 @@ The Status page marks a channel as *Unsteady feed* when its last 10-minute summa
 switches or 30 seconds or more of keepalive. Each channel's 10-minute summaries are kept in
 `data/cache/history/`.
 
+
+On **Status**, expand a stream’s recovery summary to compare **Current session** with **Channel recovery
+history** for up to 20 recent sessions on a configured channel. Both update while open. Zero means coax
+measured the value. It leaves out figures it could not measure.
+
+The lowest reserve is measured after startup. A reserve exhaustion counts each time the reserve runs dry
+after filling. A failover counts an automatic source change once video holds steady. A recovery counts
+when steady video returns after an interruption, so the same event can count toward both totals.
+
+A covered stall is a gap between usable inputs longer than the engine’s
+stall threshold. coax counts it only when video keeps reaching the shared buffer on the same stream and
+engine with reserve left. The seconds cover the whole gap, with overlapping retries counted once.
+If a shared session changes channels, recovery totals stay with the channel that started it. These figures
+describe the shared stream. Each player buffers separately, so they cannot tell you how long a viewer waited.
+An *Incomplete* session may still be running or may have lost
+its last update in a crash. History is saved every ten minutes and when a session closes normally.
+At shutdown, coax waits up to two seconds for all final updates together. If storage is slow, coax logs
+how many updates are still pending. Those updates may be lost when coax exits. Check `docker logs coax`
+for the warning. The **Logs** page starts fresh on restart. With the default logging settings, Docker keeps
+the local log when you restart the same container. Other logging settings can change how long logs are kept.
+Save any logs you need before removing or recreating the container. This can happen during an update,
+when you apply changes to `.env` or the Compose file, or when you run `docker compose down`.
 
 ### Smart Standby
 
