@@ -3853,7 +3853,7 @@ class Handler(BaseHTTPRequestHandler):
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
-        if provider.get("external_token") and system == "fairplay":
+        if provider.get("external_token") and entry.get("systems") and system == "fairplay":
             uri = self.headers.get("X-FC-Key-URI", "")
             if not re.fullmatch(r"skd://[!-~]{1,8192}", uri, re.I):
                 raise bad_request("Send the full skd:// URI in X-FC-Key-URI")
@@ -3956,7 +3956,7 @@ class Handler(BaseHTTPRequestHandler):
             raise not_found("unknown channel %s" % uid)
         self._need_channel(uid)
         channel, name = found
-        rows = [row for row in pvr.drm_sources(cfg, channel) if not row[3].get("external_token")]
+        rows = pvr.drm_sources(cfg, channel, recording=True)
         if not rows or rows[0][0]:   # the main stream only, or the next the relay plays while its source is full
             raise ApiError(409, recorder.NO_COPY)
         program = self._program_on_now(cfg, uid, now)
@@ -5536,7 +5536,12 @@ class Handler(BaseHTTPRequestHandler):
                 line["server"] = fix_url(line["server"])
         if provider.get("type") != "fastchannels":
             provider.pop("external_token", None)
+            provider.pop("external_mixed", None)
         elif self.is_admin and ("external_token" in body or provider.get("external_token")):
+            if "external_mixed" in body:
+                if type(body["external_mixed"]) is not bool:
+                    raise bad_request("invalid external tuner mode")
+                provider["external_mixed"] = body["external_mixed"]
             token = body.get("external_token", configmod.MASK)
             if not isinstance(token, str) or (token and not re.fullmatch(r"[!-~]{1,4096}", token)):
                 raise bad_request("invalid external tuner token")
@@ -5669,9 +5674,9 @@ class Handler(BaseHTTPRequestHandler):
             if provider.get("type") == "fastchannels":
                 from app.providers import fastchannels
                 changed = fastchannels.bridge_settings(before) != fastchannels.bridge_settings(provider)
-                moved = before.get("type") == "fastchannels" and (
-                    fastchannels.base(before) != fastchannels.base(provider)
-                    or before.get("external_token") != provider.get("external_token"))
+                moved = before.get("type") == "fastchannels" and fastchannels.base(before) != fastchannels.base(provider)
+                tuner_changed = (before.get("external_token") != provider.get("external_token")
+                                 or before.get("external_mixed") != provider.get("external_mixed"))
                 if moved:
                     # Another FC server: its channel ids are not the old one's (small integers), so what coax turned on
                     # or resolved there means nothing here; keeping it could turn off a channel the user turned on.
@@ -5686,7 +5691,10 @@ class Handler(BaseHTTPRequestHandler):
                     log.info("provider %s points at another FastChannels server; its sync state was reset", provider_id)
                 elif changed:
                     fastchannels.retain_routes(before, provider)
-                if moved or changed:
+                if tuner_changed and not moved:
+                    with fastchannels.state_lock(provider_id):
+                        fastchannels.new_server(provider_id)
+                if moved or changed or tuner_changed:
                     with self.app.refresh_lock:
                         if provider_id in self.app.refreshing:
                             self.app.refresh_pending.add(provider_id)

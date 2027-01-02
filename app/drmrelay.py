@@ -91,7 +91,7 @@ def addresses(provider, entry, system):
     A source with both systems has its Widevine stream, license included, under "widevine". Without that the one stored
     address counts only as FairPlay's, and only when its path says so: Widevine has none then."""
     from app.providers import fastchannels
-    if provider.get("external_token"):
+    if provider.get("external_token") and entry.get("systems"):
         return entry.get("tune")
     if entry.get("widevine"):
         entry = entry["widevine"] if system == "widevine" else {k: v for k, v in entry.items() if k != "widevine"}
@@ -556,7 +556,7 @@ class Relay:
         return url
 
     def certificate(self, provider, entry, found):
-        if provider.get("external_token"):
+        if provider.get("external_token") and entry.get("systems"):
             return _ask("certificate", "GET", provider, found["certificate"])
         if not found["certificate"]:
             try:

@@ -116,7 +116,7 @@ def reconcile(provider, cfg, gen=None, current=None):
     gen = fastchannels.resets(pid) if gen is None else gen
     wanted = desired(cfg, pid)
     sync = {"at": _now(), "error": "", "enabled": 0, "disabled": 0}
-    if provider.get("external_token"):
+    if fastchannels.external_only(provider):
         return sync  # the selected feed owns this catalog, no admin writes or preview probes
     errors = []
     new_owned = None
@@ -220,6 +220,10 @@ def reconcile(provider, cfg, gen=None, current=None):
         for fc_id in sorted(wanted & set(by_id)):
             if fastchannels.resets(pid) != gen:
                 break                                   # another server now: no old play addresses into its state
+            # Once the channel identity is known, live DRM needs no preview probes.
+            if (provider.get("external_token") and fastchannels.drm(by_id[fc_id])
+                    and (resolved_before.get(fc_id) or {}).get("xmltv_id")):
+                continue
             if fc_id in at_bridge:
                 # The bridge plays it; resolving it is only for the preview capture fastchannels.resolve keeps
                 # (license address and friends for the catalog's drm block). An already-captured entry is not

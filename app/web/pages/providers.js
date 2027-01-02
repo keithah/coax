@@ -275,7 +275,7 @@ function blankLine(i, type) { return { name: `Line ${i}`, username: "", password
 function bridgeRefreshNeeded(previous, next) {
   if (!previous || !next?.bridges) return false;
   const old = previous.bridges || [];
-  return previous.server !== next.server || (previous.external_token || "") !== next.external_token || old.length !== next.bridges.length ||
+  return previous.server !== next.server || (previous.external_token || "") !== next.external_token || !!previous.external_mixed !== next.external_mixed || old.length !== next.bridges.length ||
     old.some((row, i) => row.url !== next.bridges[i].url || row.format !== next.bridges[i].format);
 }
 
@@ -314,7 +314,9 @@ function editModal(p) {
         <div class="stack" style="grid-column:1/-1" data-fc data-need="admin">
           <div class="field"><label for="fExternalToken">External tuner token (optional)</label>
             <input class="input mono" type="password" id="fExternalToken" autocomplete="new-password" value="${esc(d.external_token || "")}">
-            <span class="hint">Use a separate provider for live DRM. A token limits this provider to the external tuner feed and disables channel sync and bridges. Leave blank for normal routing.</span></div>
+            <span class="hint">Leave blank for normal routing. A token enables live DRM through the external tuner feed.</span></div>
+          <label><input type="checkbox" id="fExternalMixed" ${d.external_mixed ?? !!p?.id ? "checked" : ""}> Keep existing channels, guide sync and bridges with the token</label>
+          <span class="hint">Clear this only for a separate provider dedicated to the external feed. Refresh after saving.</span>
           <div class="row row-wrap"><strong>DRM bridges</strong>
             <button type="button" class="btn btn-sm" data-add-bridge>Add bridge</button></div>
           <span class="hint">Enter each full M3U playlist URL and its simultaneous tune limit. The first matching playlist wins. Use Auto for mixed playlists. Choose MPEG-TS for TS-only streams without an extension or with an Xtream /live/ path.</span>
@@ -403,7 +405,7 @@ function editModal(p) {
       server: $("#fServer", el).value.trim(), m3u_url: $("#fM3u", el).value.trim(), xmltv_url: $("#fXmltv", el).value.trim(),
       format: $("#fFormat", el).value, max_streams: Number($("#fMax", el).value) || 0, refresh_hours: $("#fRefresh", el).value === "" ? 24 : Number($("#fRefresh", el).value),
       auto_add: $("#fAuto", el).checked, transcode_input: $("#fTcInput", el).checked,
-      ...(d.type === "fastchannels" ? { external_token: $("#fExternalToken", el).value.trim(), bridges: $$("[data-bridge]", el).map((row) => ({
+      ...(d.type === "fastchannels" ? { external_token: $("#fExternalToken", el).value.trim(), external_mixed: $("#fExternalMixed", el).checked, bridges: $$("[data-bridge]", el).map((row) => ({
         url: $("[data-url]", row).value.trim(), max_streams: Number($("[data-tunes]", row).value), format: $("[data-format]", row).value,
       })) } : {}),
       // FastChannels and HDHomeRun have one implicit line: coax makes it, so a new one sends none.

@@ -257,6 +257,10 @@ def _external(provider, endpoint, body=None):
     return data
 
 
+def external_only(provider):
+    return bool(provider.get("external_token") and not provider.get("external_mixed"))
+
+
 def external_catalog(provider):
     features = _external(provider, "capabilities").get("capabilities")
     if not isinstance(features, list) or "playback" not in features:
@@ -910,7 +914,7 @@ def failure_reason(provider, fc_id):
     request, no retries. FC's log knows a channel by its source's name and its id there, which the guide id of a
     resolved channel is made of ("<source>.<id>", and no source name holds a dot). A bridged channel is never
     asked for: FC's log has no request of coax's for it."""
-    if provider.get("external_token"):
+    if external_only(provider):
         return ""
     fc_id = str(fc_id)
     if fc_id in bridged(provider):
@@ -1054,10 +1058,20 @@ def fetch_catalog(provider, save=True, pending=None):
     """{"groups", "streams"}, "source_errors" (see source_names) when FC has any, and with bridge playlists "bridged"
     (total routed) and "bridge_error" (per-tuner errors).
     save=False (a Test) leaves the state as it is."""
-    if provider.get("external_token"):
+    if external_only(provider):
         if pending is not None:
             pending.update(bridged={}, bridge_lines={}, bridge_spare={})
         return external_catalog(provider)
+    # An existing lineup uses numeric FC database IDs. Only the exact source
+    # and channel ID from a previous sync can join those rows to the tuner feed.
+    external = {}
+    if provider.get("external_token"):
+        for row in external_catalog(provider)["streams"]:
+            detail = row["external"]
+            key = (detail["source"], detail["channel_id"])
+            if key in external:
+                raise ProviderError("Duplicate FastChannels external channel ID")
+            external[key] = detail
     channels = list_channels(provider)
     try:
         names, source_errors = source_names(provider)
@@ -1088,6 +1102,11 @@ def fetch_catalog(provider, save=True, pending=None):
     groups, streams = [], []
     for channel in channels:
         sid = str(channel.get("id"))
+        resolved = state["resolved"].get(sid) or {}
+        source = channel.get("source_name") or ""
+        known_source, _, known_id = (resolved.get("xmltv_id") or "").partition(".")
+        cid = channel.get("source_channel_id") or (known_id if known_source == source else "")
+        live = external.get((source, cid))
         reason = channel_state(channel)
         missed = channel.get("missed_scrapes")   # its source's checks in a row that did not list it; it still plays
         missed = missed if type(missed) is int and missed > 0 else 0
@@ -1097,16 +1116,14 @@ def fetch_catalog(provider, save=True, pending=None):
             reason = ""
         elif drm(channel) == "bridge" and formats:
             reason = "not on the DRM bridge"
-        if reason and sid not in in_use:
+        if reason and not live and sid not in in_use:
             continue
-        source = channel.get("source_name") or ""
         if names is None:
             group = (catalog.find_stream(provider.get("id"), sid) or {}).get("group") or source or "FastChannels"
         else:
             group = names.get(source) or source or "FastChannels"
         if group not in groups:
             groups.append(group)
-        resolved = state["resolved"].get(sid) or {}
         # The shown tvg-id and fc_tvg must agree for a bridged channel: channel_fields_from_stream
         # seeds a new channel's guide hint from tvg_id, and guide_fills only replaces a hint that
         # matches the feed id fc_tvg names — a preview-resolved tvg_id beside the feed's fc_tvg
@@ -1150,7 +1167,8 @@ def fetch_catalog(provider, save=True, pending=None):
             # before fc_tvg existed (or while the feed was down) carries it as its guide
             # hint — guide_ids names it as a replaceable own-hint so the fill can repair it.
             **({"bridge_tvg": bridge_tvg} if sid in bridge and bridge_tvg else {}),
-            **({"drm": drm_block} if drm_block else {}),
+            **({"external": live} if live else {}),
+            **({"drm": drm_block} if drm_block and not provider.get("external_token") else {}),
         })
     pid = str(provider.get("id"))
     if pending is not None:
@@ -1480,7 +1498,7 @@ def _widevine_beside(provider, path):
 def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
     """Ask FC for a channel's play address and XMLTV id, and keep them in the state (not when gen, a resets() count
     from before, moved: the address is the old server's)."""
-    if provider.get("external_token"):
+    if external_only(provider):
         raise ProviderError("External tuner streams need a DRM player")
     fc_id = str(fc_id)
     try:
@@ -1630,7 +1648,7 @@ def resolve(provider, fc_id, deadline=None, gen=None, sync_entry=None):
 def stream_url(provider, stream_id, line=None):
     """The playable address of one channel on one line; resolves it first when coax has not yet (briefly, see
     TUNE_DEADLINE). A bridged channel plays only on its assigned tuner (line_serves)."""
-    if provider.get("external_token"):
+    if external_only(provider):
         raise ProviderError("External tuner streams need a DRM player")
     routes = bridged(provider)
     if line is not None and not _serves(routes, line, str(stream_id)):

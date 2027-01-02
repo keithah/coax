@@ -139,6 +139,7 @@ def _check_fastchannels_settings(provider, get_config):
     current = next((p for p in get_config()["providers"] if p["id"] == provider["id"]), None)
     if (not current or current.get("type") != "fastchannels"
             or current.get("external_token") != provider.get("external_token")
+            or current.get("external_mixed") != provider.get("external_mixed")
             or fastchannels.base(current) != fastchannels.base(provider)
             or fastchannels.bridge_settings(current) != fastchannels.bridge_settings(provider)):
         raise StaleRefresh("FastChannels settings changed during refresh") from None
@@ -166,7 +167,7 @@ def refresh(provider, get_config=None):
             else:
                 fresh = fetch(provider)
             previous = load(provider_id)
-            if not fresh.get("streams") and (previous or {}).get("streams") and not provider.get("external_token"):
+            if not fresh.get("streams") and (previous or {}).get("streams") and not (is_fc and fastchannels.external_only(provider)):
                 # A panel hiccup can answer an empty list; never trade a good catalog for it.
                 raise ProviderError("provider returned no streams; keeping the previous list")
             if fresh.get("categories_missing") and any(g != xtream.UNCATEGORIZED for g in (previous or {}).get("groups") or []):

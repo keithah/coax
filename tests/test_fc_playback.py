@@ -128,3 +128,37 @@ class ExternalPlaybackTests(RelayCase):
             self.assertFalse(result["ok"])
             self.assertIn(str(status), result["error"])
             self.assertNotIn(TOKEN, result["error"])
+
+    def test_migrate_existing_lineup_by_source_and_id(self):
+        from unittest.mock import patch
+        from tests.test_drm_relay import FAIRPLAY
+
+        self.resolve(FAIRPLAY, xmltv_id="disney_tve.9")
+
+        def edit(cfg):
+            next(p for p in cfg["providers"] if p["id"] == "fc1")["external_mixed"] = True
+            next(c for c in cfg["channels"] if c["id"] == 3)["streams"][0]["stream_id"] = "9"
+        self.mutate(edit)
+        cfg = self.store.get()
+        provider = next(p for p in cfg["providers"] if p["id"] == "fc1")
+        ch = next(c for c in cfg["channels"] if c["id"] == 3)
+        rows = [{"id": 9, "source_name": "disney_tve", "name": "Disney", "requires_drm_bridge": True},
+                {"id": 10, "source_name": "other", "name": "Disney", "review_state": "approved"}]
+        with patch.object(fc, "source_names", return_value=({}, {})), patch.object(fc, "feed_ids", return_value={}), \
+                patch.object(fc, "list_channels", return_value=rows):
+            catalog.refresh(provider)
+            self.assertEqual([s["stream_id"] for s in catalog.load("fc1")["streams"]], ["9", "10"])
+            self.assertEqual([r[2] for r in pvr.drm_sources(cfg, ch)], ["fairplay", "widevine"])
+            self.assertTrue(pvr.drm_sources(cfg, ch, recording=True))
+            self.assertEqual(self.drm("/3/fairplay/manifest"), (302, b"", CDN))
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST, **{"X-FC-Key-URI": KEY})[0], 200)
+            self.assertEqual(fc.load_state("fc1")["resolved"]["9"]["xmltv_id"], "disney_tve.9")
+            self.assertFalse(any("/preview" in r["key"] for r in self.fake.requests))
+            rows[0]["source_name"] = "other"
+            catalog.refresh(provider)
+            self.assertFalse(pvr.drm_sources(cfg, ch))
+            rows[0]["source_name"] = "disney_tve"
+            self.fake.set(API + "channels", answer({"version": 1, "channels": []}))
+            catalog.refresh(provider)
+            self.assertFalse(pvr.drm_sources(cfg, ch))
+            self.assertIsNotNone(catalog.find_stream("fc1", "10"))

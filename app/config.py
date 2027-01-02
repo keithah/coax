@@ -727,6 +727,7 @@ def validate(cfg):
         _str(provider.get("name"), label + ": name")
         _require(provider["name"].strip() != "", label + ": name is required")
         _require(provider.get("type") in PROVIDER_TYPES, label + ": unknown provider type")
+        _require(isinstance(provider.get("external_mixed", False), bool), label + ": invalid external tuner mode")
         token = provider.get("external_token", "")
         _require(isinstance(token, str) and (not token or (provider["type"] == "fastchannels"
                  and re.fullmatch(r"[!-~]{1,4096}", token))), label + ": invalid external tuner token")

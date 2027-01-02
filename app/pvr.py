@@ -103,8 +103,8 @@ def relay_drm(provider, entry):
     fields when one manifest carries both. FastChannels names a certificate only
     for a channel with a FairPlay variant, which is always HLS, also when the captured manifest is DASH."""
     fastchannels = importlib.import_module("app.providers.fastchannels")
-    if provider.get("external_token"):
-        # v1 advertises systems only. Disney TVE uses HLS and after_scheme.
+    if provider.get("external_token") and entry.get("systems"):
+        # v1 advertises systems. The tune supplies the exact kind and content ID.
         out = {}
         for system in entry.get("systems", ()):
             wire = {"key_system": KEY_SYSTEMS[system]}
@@ -126,7 +126,7 @@ def relay_drm(provider, entry):
     return out
 
 
-def drm_sources(cfg, ch, fc_states=None):
+def drm_sources(cfg, ch, fc_states=None, *, recording=False):
     """[(place, source, system, provider, "resolved" entry)]: every way the relay can play one of the channel's streams,
     in their order. place: the stream's place among them. source: names the stream. fc_states: see stream_descs."""
     drmrelay = importlib.import_module("app.drmrelay")   # it imports this module
@@ -137,6 +137,11 @@ def drm_sources(cfg, ch, fc_states=None):
         provider = providers[ref["provider"]]
         if provider.get("type") != "fastchannels":
             continue
+        if provider.get("external_token") and recording:
+            if not provider.get("external_mixed"):
+                continue
+            provider = dict(provider)
+            provider.pop("external_token")
         if provider.get("external_token"):
             from app.providers import catalog
             sid = str(ref.get("stream_id"))
@@ -171,11 +176,18 @@ def _drm_only(provider, ref, catalog_lookup, fc_states):
     """Whether the hub cannot play this stream because it is encrypted. A bridged one is clear, and so is one a bridge
     lists that FastChannels has not flagged: tuning it moves it there (fastchannels.mark_drm)."""
     if provider.get("type") == "fastchannels":
-        if provider.get("external_token"):
-            return True
         fastchannels, sid = importlib.import_module("app.providers.fastchannels"), str(ref.get("stream_id"))
+        if fastchannels.external_only(provider):
+            return True
+        if provider["id"] not in fc_states:
+            fc_states[provider["id"]] = fastchannels.load_state(provider["id"])
         if sid in fastchannels.bridged(provider) or sid in fastchannels.spare(provider, fc_states[provider["id"]]):
             return False
+        if provider.get("external_token"):
+            from app.providers import catalog
+            row = catalog.find_stream(provider["id"], sid) or {}
+            if row.get("external") or "DRM" in str(row.get("fc_state") or ""):
+                return True
     stream = _merge_ref(ref, catalog_lookup)
     return bool(any(stream.get(key) for key in ("drm", "license_url", "license_type", "drm_type"))
                 or "DRM" in str(stream.get("fc_state") or ""))
