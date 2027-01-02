@@ -11,7 +11,7 @@ Use an existing FastChannels server that advertises `playback` on the external p
 
 Live DRM joins the numeric channel references to the external feed using the exact source and channel ID saved by the existing sync. Names and numbers are never used for that match. A newly added channel may need an initial sync followed by a catalog refresh. Channels outside the feed lose their live DRM option. An empty feed does not erase clear channels or bridge assignments.
 
-This mode retains the existing admin sync, guide, bridge and recording paths. The external feed only limits live DRM. It does not restrict ordinary bridge or clear playback. Stored recordings still need their original provider and stream. For FairPlay the player must send the key URI when requesting a license, including for an existing recording.
+This mode retains the existing admin sync, guide, bridge and recording paths. The external feed only limits live DRM. It does not restrict ordinary bridge or clear playback. Stored recordings still need their original provider and stream. For a FairPlay recording, coax can supply a missing key URI when the recorded playlists contain exactly one. With key rotation, the player must supply the URI.
 
 ## Use only the external feed
 

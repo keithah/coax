@@ -478,7 +478,8 @@ class LicenseTests(PlaybackCase):
             next(p for p in cfg["providers"] if p["id"] == "fc1").update(
                 external_token="test-secret", external_mixed=True)
         self.mutate(migrate)
-        self.assertEqual(self.license()[0], 400)
+        self.assertEqual(self.license()[0], 200)
+        self.assertEqual(self.fake.requests[-1]["headers"]["X-FC-Key-URI"], "skd://one")
         headers = {"X-FC-Key-URI": "skd://example/recording"}
         self.assertEqual(self.call("fairplay/license", self.pat, KEY_REQUEST, **headers)[0], 200)
         sent = self.fake.requests[-1]

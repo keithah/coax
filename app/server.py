@@ -3869,13 +3869,18 @@ class Handler(BaseHTTPRequestHandler):
             raise
         return key_request
 
-    def _license(self, name, provider, entry, system, key_request, refused=None):
+    def _license(self, name, provider, entry, system, key_request, refused=None, recording=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
         # Saved recordings still use their original numeric stream and local
         # license route. Migrated FC expects raw SPC and the full key URI there too.
         if provider.get("external_token") and system == "fairplay":
             uri = self.headers.get("X-FC-Key-URI", "")
+            if not uri and recording:
+                rec = self._any_recording(recording)
+                uri = hls.single_fairplay_uri(
+                    self._recordings_call("read " + name, self.app.recorders.store.rows, recording, track["id"])
+                    for track in rec["tracks"] if track.get("url") != "")
             if not re.fullmatch(r"skd://[!-~]{1,8192}", uri, re.I):
                 raise bad_request("Send the full skd:// URI in X-FC-Key-URI")
             found = dict(found, headers={"X-FC-Key-URI": uri})
@@ -4183,7 +4188,7 @@ class Handler(BaseHTTPRequestHandler):
         key_request = self._key_request()
         name, provider, entry = self._recording_source(rec_id, system, "license")
         body = self._license(name, provider, entry, system, key_request,
-                             lambda: self._note_license(rec_id, refused=True))
+                             lambda: self._note_license(rec_id, refused=True), recording=rec_id)
         self._note_license(rec_id, refused=False)
         self._send_bytes(200, body, "application/octet-stream", {"Cache-Control": "no-store"})
 

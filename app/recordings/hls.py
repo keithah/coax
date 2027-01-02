@@ -94,6 +94,21 @@ def _system(line: str):
     return KEYFORMATS.get(_attrs(line).get("KEYFORMAT"))
 
 
+def single_fairplay_uri(tracks):
+    """The recorded SKD URI for a client that omits it. Never guess across key rotations."""
+    uri = ""
+    for rows in tracks:
+        for row in rows:
+            for line in row.get("keys", ()):
+                if _system(line) != FAIRPLAY:
+                    continue
+                current = _attrs(line).get("URI", "")
+                if not current or (uri and current != uri):
+                    return ""
+                uri = current
+    return uri
+
+
 def systems(keys: tuple, fmp4: bool) -> set:
     """The key systems that can play segments under these key lines."""
     found = {_system(line) for line in keys} - {None}

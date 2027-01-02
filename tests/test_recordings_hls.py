@@ -238,3 +238,12 @@ class HlsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecordedFairPlayUriTests(unittest.TestCase):
+    def test_only_one_distinct_fairplay_uri_is_safe_to_reuse(self):
+        one = [{"keys": [WIDE, FAIR]}, {"keys": [FAIR]}]
+        two = [{"keys": [key("com.apple.streamingkeydelivery", 2)]}]
+        self.assertEqual(hls.single_fairplay_uri([one, one]), "skd://made-up-1")
+        self.assertEqual(hls.single_fairplay_uri([one, two]), "")
+        self.assertEqual(hls.single_fairplay_uri([[{"keys": [WIDE]}]]), "")
