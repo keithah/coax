@@ -2004,8 +2004,8 @@ class Hub:
         """Only the device already reading this shared channel may follow its clock."""
         with self._lock:
             matches = [(s.share, v) for s in self._sessions if s.share for v in s.share.live
-                       if v.channel_id == channel_id and v.bridge_viewer == viewer and v.engine is None]
-        if len(matches) != 1:
+                       if v.channel_id == channel_id and v.bridge_viewer == viewer]
+        if len(matches) != 1 or matches[0][1].engine is not None:
             return None, False, False, None
         stream, device = matches[0]
         return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset)

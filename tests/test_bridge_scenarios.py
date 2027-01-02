@@ -235,6 +235,20 @@ class BridgeScenarios(relay.RelayCase):
             claim.assert_not_called()
         self.assertEqual(drm.held(), [])
 
+    def test_clock_waits_for_one_unencoded_connection(self):
+        hub = self.app.hub
+        raw = SimpleNamespace(channel_id=3, bridge_viewer="tv", engine=None)
+        limited = SimpleNamespace(channel_id=3, bridge_viewer="tv", engine=object())
+        stream = mock.Mock()
+        stream.bridge_reply.return_value = (12, False, False, None)
+        with mock.patch.object(hub, "_sessions", [SimpleNamespace(share=stream)]):
+            for connections in ([raw, limited], [limited, raw], [limited], [raw, SimpleNamespace(**vars(raw))]):
+                stream.live = connections
+                self.assertEqual(hub.bridge_time(3, "tv"), (None, False, False, None))
+            stream.bridge_reply.assert_not_called()
+            stream.live = [raw]
+            self.assertEqual(hub.bridge_time(3, "tv"), (12, False, False, None))
+
     def test_three_concurrent_checks_choose_one_starter(self):
         tokens = [self.token, self.other, self.login(device_name="Tablet")[1]["token"]]
         barrier = threading.Barrier(3, timeout=5)
