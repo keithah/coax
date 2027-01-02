@@ -886,6 +886,8 @@ paths:
                     description: |
                       Poll every 250 ms once pictures are available during the ten seconds
                       after a handoff or while preparing and starting a group correction.
+                      During the first 2.5 seconds of a new join, a player may instead
+                      poll every 75 ms to confirm the first matching pictures.
                       Otherwise poll every two seconds. This flag alone never authorizes
                       a speed increase or a new playback hold.
                   rejoin:
