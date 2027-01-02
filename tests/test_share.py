@@ -1275,9 +1275,14 @@ class SlowViewerTests(SharedCase):
                 h = self.hub([provider("p1", 4)], [channel(1, [("p1", "a")]), channel(2, [("p1", "a")])], "--rate", str(188 * 8000))
                 pair = [self.play(h, 1), self.play(h, 2)]
                 (slow, rs), (fine, rf) = pair[stalled], pair[1 - stalled]
-                rs.delay = 30           # as a socket that takes no more
+                stream = slow.session.share
+                with stream.cond:
+                    stream._pictures.recent[slow] = time.monotonic()
+                    rs.delay = 30           # as a socket that takes no more
                 had = rf.bytes
                 self.assertTrue(wait_for(lambda: slow.dropped))
+                with stream.cond:
+                    self.assertNotIn(slow, stream._pictures.recent)
                 self.assertTrue(wait_for(lambda: rf.bytes > had + 188 * 4000, 10))
                 self.assertFalse(fine.dropped or fine.session.closed)
                 self.assertLess(sum(len(c) for _, _, c in fine.session.share.chunks), 188 * 3000)

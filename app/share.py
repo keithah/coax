@@ -801,7 +801,9 @@ class Share:
                                         or self.chunks[0][1] <= old and self.chunks[1][0] <= needed):
             self.chunks.popleft()
         for v in self.viewers:
-            v.dropped = v.dropped or v.at < self.chunks[0][0]
+            if not v.dropped and v.at < self.chunks[0][0]:
+                v.dropped = True
+                self._pictures.remove(v)
 
     def finish(self):
         """Close the copy loop, unless a viewer is still inside it (it ends by itself: the session is closed)."""
@@ -885,6 +887,7 @@ class Viewer:
         """End this viewer's connection and no other."""
         with self.session.share.cond:
             self.dropped = True
+            self.session.share._pictures.remove(self)
             self.session.share.cond.notify_all()
 
     def tap(self):
