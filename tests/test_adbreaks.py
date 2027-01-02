@@ -819,6 +819,30 @@ class AdsTests(RelayCase):
         self.assertEqual(self.ask("GET", path + str(NOON + 36), self.token)[1]["bridge"], "direct")
         self.assertFalse(self.app.hub._bridge_plans)
 
+    def test_fast_retry_limits_reset_after_a_gap_or_a_change_of_play_or_feed(self):
+        hub = self.app.hub
+        viewer = ("tv",)
+        play, feed = {}, ("fc", "3")
+
+        def retry(date):
+            return hub.bridge_retry(feed, viewer, play, date, hub.begin_bridge_check(viewer))
+
+        def exhaust():
+            for date in range(60):
+                self.assertTrue(retry(date))
+            self.assertFalse(retry(60))
+
+        with mock.patch.object(hub, "_bridges_locked", return_value=[mock.Mock(transcoded=False, share=None)]):
+            exhaust()
+            self.clock += 9.9
+            self.assertFalse(retry(61))
+            self.clock += 10
+            exhaust()
+            play = {}  # same values, new direct play
+            exhaust()
+            feed = ("fc", "4")
+            exhaust()
+
     def test_buffered_ad_can_cover_an_empty_engine_reserve(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
