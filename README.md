@@ -2023,7 +2023,7 @@ History is kept in `data/cache/feedhealth.json` and the bell's list in `data/not
 
 ## FastChannels
 
-**Live DRM with an external tuner token (opt-in).** For Disney TVE on a FastChannels server that advertises v1 playback, follow the [external tuner setup](docs/fastchannels-playback.md). Keep your existing provider for clear streams and bridge routing. The remaining instructions here apply to providers with a blank token.
+**Live DRM with an external tuner token (opt-in).** If FastChannels advertises v1 playback, you can use its [external tuner API](docs/fastchannels-playback.md) for live FairPlay and Widevine. On an existing provider, keep the current channels, guide sync and bridges so your channel numbers and stream order stay the same.
 
 FastChannels is a separate app you run yourself. It collects free TVE and FAST channels from many sources and serves them from your own machine. It uses none of your IPTV lines, so put it ahead of your IPTV provider in the provider priority (the order of the Providers page) and the IPTV provider becomes the backup: a channel plays from FastChannels, and if that stream fails, coax moves to the IPTV stream the way it does for any other backup. Failing over from FastChannels to a backup stream while a channel plays needs transcoding on: in passthrough the engine plays only the one stream it was tuned to (*Switch* on the Status page still moves it by hand).
 
