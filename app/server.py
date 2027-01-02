@@ -3953,6 +3953,8 @@ class Handler(BaseHTTPRequestHandler):
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
+        if system == "fairplay":
+            found = drmrelay.with_key_uri(found, self.headers.get("X-FC-Key-URI"))
         with self._drm_step(name, system, "license"):
             try:
                 return self.app.drm.license(provider, found, key_request)

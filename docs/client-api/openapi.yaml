@@ -1371,6 +1371,7 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Uid"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/FairPlayKeyURI"}
       requestBody:
         required: true
         description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
@@ -1631,6 +1632,7 @@ paths:
       parameters:
         - {$ref: "#/components/parameters/Recording"}
         - {$ref: "#/components/parameters/System"}
+        - {$ref: "#/components/parameters/FairPlayKeyURI"}
       requestBody:
         required: true
         description: The FairPlay SPC or the Widevine challenge as the player made it, at most 128 KB, with its Content-Length.
@@ -1654,6 +1656,13 @@ components:
     MediaToken: {name: t, in: query, schema: {type: string}, description: "The media token a recording's `manifest_url` and playlist addresses carry."}
     Recording: {name: id, in: path, required: true, schema: {type: string}, description: "The recording's `id`."}
     Uid: {name: uid, in: path, required: true, schema: {type: integer}, description: "The channel's `uid`."}
+    FairPlayKeyURI:
+      name: X-FC-Key-URI
+      in: header
+      description: |
+        Optional FairPlay key URI from the playlist. Only the FastChannels FairPlay license
+        endpoint receives it. Other systems and invalid values are ignored.
+      schema: {type: string, maxLength: 4096, pattern: '^(skd://[!-~]+)$'}
     System: {name: system, in: path, required: true, schema: {type: string, enum: [fairplay, widevine]}}
     Lineup: {name: id, in: path, required: true, schema: {type: string}}
     Note: {name: id, in: path, required: true, schema: {type: string}, description: "The notification's `id`."}

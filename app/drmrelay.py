@@ -83,6 +83,14 @@ def public(url):
     return url.isascii() and url.lower().startswith(("http://", "https://")) and not _local_host(url)
 
 
+def with_key_uri(found, uri):
+    """Add the player's key URI only to this request to the same-origin FairPlay license service."""
+    if (uri and len(uri) <= 4096 and re.fullmatch(r"skd://[!-~]+", uri)
+            and "/fairplay/" in urlsplit(found["license"]).path):
+        return {**found, "headers": {**found["headers"], "X-FC-Key-URI": uri}}
+    return found
+
+
 def addresses(provider, entry, system):
     """{"manifest", "license", and for FairPlay "certificate" (an address or "") and "inline" (base64 or "")}: what the
     relay asks for one channel and key system, or None when the stored fields do not name them. "headers" are those
