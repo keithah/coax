@@ -314,9 +314,28 @@ class BridgeScenarios(relay.RelayCase):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
                                  cond=threading.Condition(), end=188, _marked=False,
                                  _pictures=SimpleNamespace(next_check=0), handoff=mock.Mock(return_value=True))
-        session = SimpleNamespace(cur_key=("fc1", "9"), closed=False, had_video=True, share=stream,
+        session = SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", closed=False, had_video=True, share=stream,
                                   no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         return session
+
+    def test_plain_line_cannot_match_a_bridge_before_or_during_the_scan(self):
+        hub = self.app.hub
+        session = self.ready_session()
+        with mock.patch.object(hub, "_sessions", [session]):
+            session.line_id = "default"
+            check = hub.begin_bridge_check("tv")
+            self.assertFalse(hub.bridge_handoff(3, session.cur_key, "tv", 12, check=check))
+            session.share.handoff.assert_not_called()
+            session.line_id = "bridge-2"
+
+            def move(*args):
+                session.line_id = "default"
+                return True
+
+            session.share.handoff.side_effect = move
+            self.assertFalse(hub.bridge_handoff(3, session.cur_key, "tv", 12, check=check))
+            session.share.handoff.assert_called_once()
+            self.assertNotIn("tv", hub._bridge_plans)
 
     def test_lost_bridge_during_ad_join_keeps_direct_play(self):
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)

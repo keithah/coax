@@ -1881,9 +1881,14 @@ class Hub:
         from app.providers import fcsources
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
 
+    @staticmethod
+    def _on_bridge(session, feed):
+        from app.providers import fastchannels
+        return (session.cur_key == feed and not session.closed and not isinstance(session, WatchSession)
+                and getattr(session, "hls_last_seen", None) is None and fastchannels.is_bridge(session.line_id))
+
     def _bridges_locked(self, feed):
-        return [s for s in self._sessions if s.cur_key == feed and not s.closed and not isinstance(s, WatchSession)
-                and getattr(s, "hls_last_seen", None) is None]
+        return [s for s in self._sessions if self._on_bridge(s, feed)]
 
     def _bridge_room_locked(self, provider, ref, viewer):
         """Free now, or the exact watch or hold a tune can displace. Checking never stops either."""
@@ -2012,7 +2017,7 @@ class Hub:
                 return "warming"
             if can_arrive and not can_arrive():
                 return "direct"
-            if empty not in self._sessions or empty.cur_key != feed or not self._takes(empty, handoff=True):
+            if empty not in self._sessions or not self._on_bridge(empty, feed) or not self._takes(empty, handoff=True):
                 return "warming"
             self._bridge_plans[viewer] = _BridgePlan(
                 until=check[0], channel_id=channel["id"], feed=feed, play=play, session_id=id(empty), pin=check)
@@ -2033,14 +2038,15 @@ class Hub:
         with self._lock:
             if not self._current_check_locked(viewer, check):
                 return False
-            session = next((s for s in self._sessions if s.cur_key == feed and self._takes(s, handoff=left is not None)), None)
+            session = next((s for s in self._bridges_locked(feed) if self._takes(s, handoff=left is not None)), None)
         if not session or not session.share.handoff(check, left):
             log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
             return False
         with self._lock:
             if not self._current_check_locked(viewer, check):
                 return False
-            if session not in self._sessions or session.cur_key != feed or not self._takes(session, handoff=left is not None):
+            if (session not in self._sessions or not self._on_bridge(session, feed)
+                    or not self._takes(session, handoff=left is not None)):
                 return False
             self._break_retries.pop(viewer, None)
             self._bridge_plans[viewer] = _BridgePlan(
@@ -2109,8 +2115,8 @@ class Hub:
                 # last, only for the final checks and in-memory relay retirement.
                 with session.share.cond:
                     if (not current_locked() or joined.session is not session
-                            or not any(s is session for s in self._sessions) or session.cur_key != feed
-                            or session.closed or session.share.ended or joined.dropped or joined not in session.share.live
+                            or not any(s is session for s in self._sessions) or not self._on_bridge(session, feed)
+                            or session.share.ended or joined.dropped or joined not in session.share.live
                             or not arrival and joined.aligned_end != session.share.end
                             or unmarked and session.share._marked
                             or not arrival and not unmarked and time.monotonic() < session.share._pictures.next_check):
