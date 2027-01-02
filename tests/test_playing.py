@@ -297,6 +297,19 @@ class HistoryTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_failed_worker_start_does_not_disable_future_retries(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            busy = sqlite3.OperationalError("busy")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            with mock.patch.object(sqlite3, "connect", side_effect=busy), \
+                    mock.patch("threading.Thread.start", side_effect=[RuntimeError("no threads"), None]) as start, \
+                    self.assertLogs("coax.playing", "WARNING"):
+                for state in ("p", "e"):
+                    plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report(state, elapsed=60), str))
+            self.assertEqual(start.call_count, 2)
+
     def test_busy_database_retries_a_final_report_without_another_heartbeat(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))

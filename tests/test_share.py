@@ -136,6 +136,23 @@ class JoinTests(SharedCase):
         self.assertTrue(wait_for(lambda: self.used(h) == 0))
         self.assertEqual((s.closed, h.status()), (True, []))
 
+    def test_shared_hls_reader_has_no_individual_stop(self):
+        from app.hlscut import Cut
+        h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
+        hls, first = self.play(h, 1)
+        other, second = self.play(h, 1)
+        hls.viewer_id, other.viewer_id = "a" * 32, "b" * 32
+        hls.cut = Cut("Shared HLS")
+        clients = h.status()[0]["clients"]
+        self.assertNotIn("viewer_id", clients[0])
+        self.assertEqual(clients[1]["viewer_id"], other.viewer_id)
+        with self.assertRaises(LookupError):
+            h.stop_viewer(hls.viewer_id)
+        before = first.bytes, second.bytes
+        self.assertTrue(wait_for(lambda: first.bytes > before[0] and second.bytes > before[1]))
+        first.stop()
+        second.stop()
+
     def test_stop_one_viewer_is_scoped_to_one_connection_even_at_the_same_address(self):
         h = self.hub([provider("p1", 1)], [channel(1, [("p1", "a")])])
         a, first = self.play(h, 1)

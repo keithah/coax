@@ -963,7 +963,9 @@ class Devices:
 
     def lookup(self, token, agent="", reported=""):
         """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
-        or None."""
+        or None. A recognized reported platform updates the stored device. Infer
+        from the user agent only when no platform is known. Save a change with
+        the last-used timestamp. Platform is display metadata, not a grant."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))

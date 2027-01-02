@@ -259,8 +259,13 @@ class Plays:
                 return
             self._busy[key] = row
             if not self._retrying:
+                try:
+                    threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
+                except (RuntimeError, OSError):
+                    # Keep the pending rows. Another busy write can start the worker.
+                    # The caller already logs the failed save with a rate limit.
+                    return
                 self._retrying = True
-                threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
 
     def _retry_writes(self):
         delay = 0.5
