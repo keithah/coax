@@ -197,6 +197,29 @@ class RelayTests(RelayCase):
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 404)
         self.assertEqual(self.drm("/3/fairplay/certificate")[0], 404)
 
+    def test_fairplay_key_uri_is_scoped_to_one_license_request(self):
+        header = {"X-FC-Key-URI": "skd://example/key%202?part=5"}
+        with remote():
+            self.assertEqual(self.drm("/3/fairplay/manifest", **header)[0], 302)
+            self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST, **header)[0], 200)
+            sent = self.fake.requests[-1]
+            self.assertEqual(sent["body"], KEY_REQUEST)
+            self.assertEqual(sent["headers"]["X-FC-Key-URI"], header["X-FC-Key-URI"])
+            self.assertEqual(self.drm("/3/fairplay/license", KEY_REQUEST)[0], 200)
+            self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+        self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
+        self.resolve(WIDEVINE)
+        self.assertEqual(self.drm("/3/widevine/license", KEY_REQUEST, **header)[0], 200)
+        self.assertNotIn("X-FC-Key-URI", self.fake.requests[-1]["headers"])
+
+    def test_unusable_key_uri_is_not_forwarded(self):
+        found = {"license": self.fake.url + FP + "/license", "headers": {}}
+        for uri in ("skd://", "skd://bad name", "skd://a\rb", "skd://é", "https://example", "skd://" + "a" * 4091):
+            self.assertIs(drmrelay.with_key_uri(found, uri), found)
+        other = dict(found, license=self.fake.url + "/play/src/license/9")
+        self.assertIs(drmrelay.with_key_uri(other, "skd://item"), other)
+
     def test_the_stored_license_headers(self):
         """They never change how the request is framed or where it goes, and another server never gets them."""
         self.fake.set("/play/src/license/9", (200, {}, b"KEYS"))
