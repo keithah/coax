@@ -68,6 +68,51 @@ class ReportTests(RelayCase):
         row, = self.rows()
         self.assertEqual((row["quality"], "height" in row), ({"dfa": 3}, False))
 
+    def test_fairplay_fallback_logs_codes_once_and_the_play_continues(self):
+        codes = ["direct playback AVFoundationErrorDomain -11800 NSOSStatusErrorDomain -1234", "warp license HTTP 403"]
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.send(report("s"))
+            for sta in "srp":
+                self.assertEqual(self.send(report(sta, stream="ts", fairplay_fallback=codes))[0], 204)
+        line, = [r.getMessage() for r in logs.records]
+        self.assertIn("FairPlay fallback to ts for 127.0.0.1 (Den TV, app): " + ", ".join(codes), line)
+        self.assertEqual(self.rows()[0]["state"], "playing")
+        self.assertNotIn("fairplay_fallback", self.rows()[0])
+        self.assertNotIn("logged_fallback", self.rows()[0])
+        with self.assertLogs("coax.server", "WARNING") as logs:
+            self.send(report("f", stream="ts"))
+        self.assertIn("the player gave up", logs.output[0])
+
+    def test_fallback_deduplication_tracks_the_play_across_address_changes(self):
+        plays = playing.Plays()
+        body = playing.read(report("p", stream="ts"), str)
+        def send(ip):
+            return plays.note("Sam", {"id": "tv", "name": "TV"}, ip, ("channel", "3"), "News", body, "warp timeout")
+
+        with mock.patch.object(playing, "time") as clock:
+            clock.monotonic.side_effect = [10, 75]
+            self.assertEqual(send("10.0.0.1"), (False, "warp timeout"))
+            self.assertEqual(send("10.0.0.2"), (False, ""))
+
+    def test_hls_fallback_keeps_valid_codes_and_never_logs_untrusted_text(self):
+        for index, bad in enumerate((None, "warp license https://secret", "direct playback secret 1",
+                                     "warp challenge HTTP 403\nsecret", "warp license HTTP 12345678901234567890")):
+            with self.assertLogs("coax.server", "WARNING") as logs:
+                self.assertEqual(self.send(report("s", play="fallback-%d" % index, stream="hls",
+                                                  fairplay_fallback=[bad, "direct timeout"]))[0], 204)
+            line, = [r.getMessage() for r in logs.records]
+            self.assertIn("FairPlay fallback to hls", line)
+            self.assertTrue(line.endswith(": invalid attempt, direct timeout"), line)
+            self.assertNotIn("secret", line)
+
+    def test_fallback_ignores_wrong_shapes_protected_streams_and_late_reports(self):
+        with self.assertNoLogs("coax.server", "WARNING"):
+            for bad in ("secret", {}, [], ["warp ended"] * 3):
+                self.assertEqual(self.send(report("s", stream="hls", fairplay_fallback=bad))[0], 204)
+            self.send(report("s", stream="fairplay", fairplay_fallback=["direct timeout"]))
+            self.send(report("q", stream="hls"))
+            self.send(report("s", stream="hls", fairplay_fallback=["warp timeout"]))
+
     def test_an_error_is_logged_once_without_an_address(self):
         with self.assertLogs("coax.server", "WARNING") as logs:
             for sta in "fsf":   # the app tries again
@@ -126,6 +171,16 @@ class ReportTests(RelayCase):
 
 
 class ReadTests(unittest.TestCase):
+    def test_only_active_clear_channel_reports_accept_a_fallback(self):
+        for kind in ("channel", "recording"):
+            for stream in playing.STREAMS:
+                for sta in playing.STATES:
+                    with self.subTest(kind=kind, stream=stream, sta=sta):
+                        body = report(sta, kind=kind, stream=stream, fairplay_fallback=["direct timeout"])
+                        eligible = kind == "channel" and stream in ("ts", "hls") and sta in ("s", "p", "r")
+                        self.assertEqual(playing.fairplay_fallback(body, playing.read(body, str)),
+                                         "direct timeout" if eligible else "")
+
     def test_a_wrong_figure_costs_only_itself(self):
         read = playing.read(report(elapsed=float("nan"), cmcd={"br": 10 ** 400, "tb": -1, "bl": float("inf"), "mtp": True, "ltc": 5}), str)
         self.assertEqual((read["quality"], "elapsed" in read), ({"ltc": 5}, False))

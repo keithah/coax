@@ -872,6 +872,24 @@ paths:
                 kind: {type: string, enum: [channel, recording]}
                 id: {type: string, description: "The channel's uid or the recording's id."}
                 stream: {type: string, enum: [fairplay, widevine, hls, ts], description: "What is playing. A play that moves on to another stream of the channel keeps its `play`."}
+                fairplay_fallback:
+                  type: array
+                  minItems: 1
+                  maxItems: 2
+                  items:
+                    type: string
+                    pattern: '^(direct|warp) (manifest|certificate|challenge|license|key-session|playback|timeout|ended|unreachable)( (HTTP|NSURLErrorDomain|AVFoundationErrorDomain|NSOSStatusErrorDomain|CoreMediaErrorDomain|NSCocoaErrorDomain|other) -?[0-9]{1,19}){0,2}$'
+                  description: |
+                    Optional once per play on the first ts or hls channel report after FairPlay fails
+                    while starting, playing or rebuffering. Other states and invalid list sizes are ignored.
+                    Each attempt names its route (direct or warp), step (manifest, certificate, challenge, license,
+                    key-session, playback, timeout, ended or unreachable) and up to two domain and integer code pairs.
+                    Use HTTP, NSURLErrorDomain, AVFoundationErrorDomain, NSOSStatusErrorDomain,
+                    CoreMediaErrorDomain, NSCocoaErrorDomain or other for an unknown domain. Codes use
+                    1 to 19 ASCII digits with an optional minus sign. Separate fields with one space.
+                    The log replaces malformed entries with "invalid attempt" and keeps valid entries in order.
+                    For example, `direct playback AVFoundationErrorDomain -11800 NSOSStatusErrorDomain -1234`.
+                    Never include messages, URLs, credentials or keys. This does not mark the play as failed.
                 elapsed: {type: number, minimum: 0, description: "Seconds since the play started, pauses included."}
                 position: {type: number, minimum: 0, description: "A recording: seconds from its start."}
                 duration: {type: number, minimum: 0, description: "A recording: its length in seconds."}

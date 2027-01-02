@@ -1438,6 +1438,9 @@ Stream ids, URLs and credentials never reach the browser.
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
   is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+  When FairPlay falls back to TS or HLS, an app may include `fairplay_fallback` while a live channel starts, plays or rebuffers.
+  Coax logs the route, step and numeric error codes of up to two attempts once per tracked play. Invalid attempts get a fixed
+  label. The warning does not mark the play as failed or appear in Status. Problem reports hide the device name in this line.
 - `POST /client/v1/ads` (`app/adbreaks.py`, `server.h_client_ads`): the ads in what an app plays, on the player's clock, asked
   every `adbreaks.EVERY` seconds. Clear streams share a bounded timeline in `Share.ads`. MPEG-TS uses the outgoing
   picture timestamps. A repeated or earlier keyframe starts a new clock. Other pictures may reorder by up to
