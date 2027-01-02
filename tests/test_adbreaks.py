@@ -932,7 +932,7 @@ class AdsTests(RelayCase):
         with mock.patch.object(share.time, "monotonic", return_value=10):
             stream._keep(tables() + picture(50, more=mark) + picture(8) + picture(9))
             self.assertTrue(stream.add(peer))
-            stream.bridge_time(viewer=peer, pictures=True, frames=(5, dict.fromkeys(range(5), 0)))
+            stream.bridge_time(viewer=peer, pictures=True, frames=(8.5, dict.fromkeys(range(5), 0)))
             self.assertFalse(stream.handoff(("mac",), 20))
             stream._keep(picture(10, more=mark))
             stream._pictures.next_check = 11
