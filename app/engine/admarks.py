@@ -180,6 +180,7 @@ class Marks:
         self.video_run = 0  # outgoing scan, including breaks after the last picture
         self.parts = {}
         self.now = None
+        self.has_ad_range = False
         self.ranges = {}        # date range id: [start, seconds or None, whether it is an ad's, class, whether the next of it ends it,
                                 # seconds after its start at which the program goes on, or None]
         self.waiting = None     # a cue for now, before any video said when that is
@@ -266,6 +267,8 @@ class Marks:
         for q in ranges.values():
             if q[4]:
                 q[1] = min((x[0] - q[0] for x in ranges.values() if x[3] == q[3] and x[0] > q[0]), default=q[1])
+        # An expired range still identifies a marked feed, but cannot time a switch.
+        self.has_ad_range = any(r[2] and r[1] != 0 and (r[1] or 0) <= LONGEST for r in ranges.values())
         dates = [date for _, _, date in rows if date is not None]
         if dates:       # the tag of a break can leave the playlist before its last segments
             self.ranges = {i: r for i, r in ranges.items() if r[0] + (r[1] or MOST) > dates[0]}

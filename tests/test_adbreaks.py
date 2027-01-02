@@ -1152,6 +1152,15 @@ class AdsTests(RelayCase):
         self.assertFalse(consume(switch))
         switch.assert_not_called()
 
+    def test_expired_replacement_ad_marks_the_feed_without_opening_a_break(self):
+        tag = ('#EXT-X-DATERANGE:ID="a",CLASS="com.apple.hls.interstitial",'
+               'START-DATE="2026-12-29T12:00:00Z",DURATION=10,X-RESUME-OFFSET=')
+        for offset, allowed in (("10", False), ("0", True)):
+            self.media = playlist(4, {6: tag + offset}, first=6)
+            ads = adbreaks.Ads()
+            ads.sent("tv", 3, {}, CDN)
+            self.assertEqual(ads.handoff("tv", 3, NOON + 35), (allowed, None))
+
     def test_zero_duration_cue_does_not_mark_a_channel(self):
         for value in ("0", "0.0", 'DURATION="00:00:00"'):
             self.assertFalse(adbreaks._playlist_cues(["#EXT-X-CUE-OUT:" + value]))

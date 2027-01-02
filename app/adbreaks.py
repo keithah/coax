@@ -632,8 +632,7 @@ class Ads:
             source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
             # A cue may scroll out of the playlist before another viewer arrives.
             if (source["spans"] or any(source["marks"].of.values())
-                    or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
-                           for r in source["marks"].ranges.values())
+                    or source["marks"].has_ad_range
                     or _playlist_cues(lines, source["marks"].starts_in_program, source["programs"])):
                 source["evidence"]["marked"] = True
         except (renditions.RenditionError, ValueError) as exc:
