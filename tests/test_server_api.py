@@ -1525,6 +1525,30 @@ class ParseRange(unittest.TestCase):
 
 
 class StatusAndLog(ApiTestCase):
+    def test_stop_viewer_never_falls_back_to_stopping_the_channel(self):
+        self.hub.stop_viewer = unittest.mock.Mock()
+        self.hub.stop = unittest.mock.Mock()
+        body = {"type": "viewer", "channel_id": 1}
+        for bad in (None, "", 1, [], "192.168.1.1"):
+            self.assertEqual(self.request("POST", "/api/status/stop", dict(body, viewer_id=bad))[0], 400)
+        body["viewer_id"] = "a" * 32
+        self.assertEqual(self.request("POST", "/api/status/stop", body)[0], 200)
+        self.hub.stop_viewer.assert_called_once_with(body["viewer_id"])
+        self.hub.stop_viewer.side_effect = LookupError("gone")
+        self.assertEqual(self.request("POST", "/api/status/stop", body)[0], 409)
+        self.hub.stop.assert_not_called()
+
+    def test_status_looks_up_the_public_app_address_for_a_local_stream(self):
+        self.hub.status = lambda: [{"channel_id": 1, "clients": [{"ip": "192.168.1.3", "device_id": "tv"}],
+                                    "transcode": {"on": False, "profile": "off"}}]
+        play = {"target": ("channel", "1"), "device_id": "tv", "stream": "ts", "client_ip": "8.8.8.8", "height": 720}
+        with unittest.mock.patch.object(self.app.playing, "rows", return_value=[play]), \
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={"location": {"city": "Portland"}}) as lookup:
+            client, = self.request("GET", "/api/status")[1]["sessions"][0]["clients"]
+        lookup.assert_called_once_with("8.8.8.8")
+        self.assertEqual((client["ip"], client["viewer_ip"], client["location"]["city"]), ("192.168.1.3", "8.8.8.8", "Portland"))
+        self.assertEqual((client["delivery"], client["resolution"]), ("passthrough", "720p"))
+
     def test_status_names_and_places_each_viewer(self):
         known = {"192.168.1.20": {"host": "appletv.lan", "location": None},
                  "8.8.8.8": {"host": "dns.google", "location": {"city": "Mountain View", "region": "California",
@@ -1569,8 +1593,10 @@ class StatusAndLog(ApiTestCase):
             {"ip": "192.168.1.10", "channel_id": 2, "channel": "Two"}, {"ip": "192.168.1.31", "channel_id": 3, "channel": "Three"}]}]
         den, loft = ({"name": n, "ip": "", "device": "", "platform": ""} for n in ("Den", "Loft"))
         with unittest.mock.patch.object(servermod.viewers, "dvr_watchers", return_value={1: [den], 2: [loft]}), \
-                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}):
+                unittest.mock.patch.object(servermod.viewers, "describe", return_value={}), \
+                unittest.mock.patch.object(servermod.Handler, "_dvr_registry", return_value=({"Den": "Room 1"}, {})):
             rows = self.request("GET", "/api/status")[1]["sessions"][0]["watchers"]
+        self.assertEqual(rows[0]["alias"], "Room 1")
         self.assertEqual([(r.get("name") or r["ip"], r.get("channel")) for r in rows],
                          [("Den", None), ("192.168.1.30", None), ("Loft", "Two"), ("192.168.1.31", "Three")])
 
@@ -1695,6 +1721,17 @@ class InternalAndStream(ApiTestCase):
         self.assertEqual(len(body), 188 * 10 * 5)
         conn.close()
         self._wait(lambda: len(self.hub.closed) == 1)
+
+    def test_home_stream_has_a_unique_stop_id_but_the_dvr_transport_has_none(self):
+        for i in range(3):
+            if i == 2:
+                self.store.update(lambda cfg: cfg["channels_dvr"].update(url="http://192.0.2.12:8089"))
+            self.assertEqual(self.request("GET", "/stream/%s.ts" % self.channel["uuid"])[0], 200)
+            self._wait(lambda: len(self.hub.closed) == i + 1)
+        a, b, dvr = self.hub.closed
+        self.assertEqual(a.viewer_user, "home-user")
+        self.assertNotEqual(a.viewer_id, b.viewer_id)
+        self.assertIsNone(getattr(dvr, "viewer_id", None))
 
     def test_stream_unknown_and_disabled(self):
         status, _, _ = self.request("GET", "/stream/nope.ts")

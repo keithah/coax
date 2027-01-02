@@ -859,11 +859,51 @@ class Sessions:
             self._keep({k: v for k, v in self.items.items() if k == kept or str(v.get("user", "")).casefold() != key})
 
 
+PLATFORMS = ("iOS", "iPadOS", "tvOS", "macOS", "Android", "Android TV", "Fire TV", "Windows", "Linux", "Web TV", "LG", "Samsung", "Kodi")
+
+
+def viewer_label(user, home):
+    return "home-user" if home else user
+
+
+def platform_label(device):
+    return device.get("platform") or {"tv": "TV", "home": "Home device"}.get(device["kind"], "App")
+
+
+def device_platform(agent, kind):
+    """Display only. A name chosen by the user is never evidence of the platform."""
+    ua = agent.lower()
+    tv = kind == "tv"
+    if re.search(r"\bAFT[A-Z0-9]+\b", agent) and ("android" in ua or tv):
+        return "Fire TV"
+    for label, markers in (("Samsung", ("tizen", "samsung smarttv")),
+                           ("LG", ("webos", "web0s", "netcast")),
+                           ("Fire TV", ("fire tv",)),
+                           ("Android TV", ("android tv", "androidtv", "google tv")),
+                           ("tvOS", ("tvos", "appletv")), ("iPadOS", ("ipad",)),
+                           ("iOS", ("iphone",)), ("Kodi", ("kodi",))):
+        if any(marker in ua for marker in markers):
+            return label
+    if "mozilla/" in ua or "electron/" in ua:
+        if tv:
+            return "Web TV"
+        for marker, name in (("android", "Android"), ("windows", "Windows"), ("macintosh", "macOS"), ("linux", "Linux")):
+            if marker in ua:
+                return name
+        return "Web"
+    if "okhttp/" in ua or "android" in ua:
+        return "Android TV" if tv else "Android"
+    if "cfnetwork/" in ua or "darwin/" in ua:
+        return "tvOS" if tv else "Apple"
+    return ""
+
+
 class Devices:
     """Bearer tokens, one per device: stored as their SHA-256, ended by a revoke, with the account, or after
     DEVICE_DAYS unused."""
 
     def __init__(self, data_dir):
+        self.on_removed = None
         self.path = os.path.join(data_dir, "devices.json")
         self.lock = threading.Lock()
         self.load()
@@ -886,6 +926,10 @@ class Devices:
         if kind not in DEVICE_KINDS:
             raise ValueError("A device kind is one of %s." % ", ".join(DEVICE_KINDS))
         return self._name(name)
+
+    def registered(self, device_id):
+        with self.lock:
+            return self._find(device_id) is not None
 
     def _find(self, device_id):
         return next((k for k, v in self.items.items() if v["id"] == device_id), None)
@@ -911,20 +955,29 @@ class Devices:
                                                 "created": now, "used": now}
             if home:
                 kept[Sessions._key(token)]["home"] = True
-            self._keep(kept)
+            removed = self._keep(kept)
             if len(own) >= DEVICE_MAX:
                 log.info("device limit reached, signed out %d least recently used device(s)", len(own) - DEVICE_MAX + 1)
+        self._notify_removed(removed)
         return device_id, token
 
-    def lookup(self, token):
+    def lookup(self, token, agent="", reported=""):
         """The token's device ({"id", "user", "name", "kind", "cap", "linked_by", "pin", "top", "profile"}),
-        or None."""
+        or None. A recognized reported platform updates the stored device. Infer
+        from the user agent only when no platform is known. Save a change with
+        the last-used timestamp. Platform is display metadata, not a grant."""
         now = time.time()
         with self.lock:
             item = self.items.get(Sessions._key(token))
             if not item or now - item["used"] > DEVICE_DAYS * 86400:
                 return None
-            if now - item["used"] > TOUCH_EVERY:
+            platform = reported if reported in PLATFORMS else ""
+            if not platform and not item.get("platform"):
+                platform = device_platform(agent, item["kind"])
+            changed = platform and platform != item.get("platform")
+            if changed:
+                item["platform"] = platform
+            if changed or now - item["used"] > TOUCH_EVERY:
                 item["used"] = now
                 try:   # as in Sessions.user_for
                     _save(self.path, self.items)
@@ -971,15 +1024,23 @@ class Devices:
     def _keep(self, kept):
         """Drop every other device: saved first, so one that could not be dropped on disk can be dropped again."""
         _save(self.path, kept)
+        removed = [v["id"] for k, v in self.items.items() if k not in kept]
         self.items = kept
+        return removed
+
+    def _notify_removed(self, removed):
+        if removed and self.on_removed:
+            self.on_removed(removed)
 
     def revoke(self, device_id):
         """True when there was such a device."""
         with self.lock:
             found = self._find(device_id)
-            if found:
-                self._keep({k: v for k, v in self.items.items() if k != found})
-            return bool(found)
+            if not found:
+                return False
+            removed = self._keep({k: v for k, v in self.items.items() if k != found})
+        self._notify_removed(removed)
+        return True
 
     def end_user(self, name, keep=None):
         """End the devices on this account, and those signed in with it that are on another profile now. keep: the id
@@ -988,8 +1049,8 @@ class Devices:
         with self.lock:
             kept = {k: v for k, v in self.items.items()
                     if v["id"] == keep or key not in (v["user"].casefold(), str(v.get("linked_by") or "").casefold())}
-            if len(kept) != len(self.items):
-                self._keep(kept)
+            removed = self._keep(kept) if len(kept) != len(self.items) else []
+        self._notify_removed(removed)
 
 
 class Links:

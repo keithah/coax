@@ -78,6 +78,21 @@ class Base(unittest.TestCase):
 
 
 class ParseTests(unittest.TestCase):
+    def test_repeated_observations_resolve_only_when_the_addresses_agree(self):
+        a = {"hostname": "Den", "local_ip": "192.168.1.2", "seen_from": "local", "seen_at": 1}
+        b = dict(a, seen_at=2)
+        self.assertEqual(dvrmon.match_client("", a["local_ip"], [a, b]), b)
+        self.assertEqual(dvrmon.match_client("Den", "", [a, b]), b)
+        self.assertEqual(dvrmon.match_client("", a["local_ip"], [a, dict(b, hostname="Other")]), {})
+
+    def test_an_alias_cannot_select_another_devices_stop_address(self):
+        a = {"hostname": "A", "alias": "Room", "local_ip": "192.168.1.2", "seen_from": "local"}
+        b = dict(a, hostname="B", local_ip="192.168.1.3")
+        self.assertEqual(dvrmon.match_client("Room", "", [a]), a)
+        for clients in ([a, b], [b, a], [a, dict(b, hostname="Room", alias="")]):
+            self.assertEqual(dvrmon.match_client("Room", "", clients), {})
+            self.assertEqual(dvrmon.match_client("Room", a["local_ip"], clients), a)
+
     def test_activity_lines(self):
         act = fixture("dvr.json")["activity"]
         p = {k: dvrmon.parse_activity(k, t) for k, t in act.items()}
@@ -123,6 +138,50 @@ class ParseTests(unittest.TestCase):
 
 
 class PollTests(Base):
+    def test_registry_does_not_use_client_ids_from_a_previous_dvr(self):
+        self.mon._source = "old"
+        self.mon.source = lambda: "old"
+        self.mon._cache["clients"] = (100, [{"id": "a", "hostname": "TV", "alias": "Den"}])
+        self.assertEqual(self.mon.registry(), ({"TV": "Den"}, {"TV": "a"}))
+        self.mon.source = lambda: "new"
+        self.assertEqual(self.mon.registry(), ({}, {}))
+
+    def test_repeated_client_without_address_requires_a_stable_id(self):
+        row = {"id": "abc", "hostname": "Room", "platform": "tvOS"}
+        self.assertEqual(dvrmon.match_client("Room", "", [row, dict(row)]), row)
+        self.assertEqual(dvrmon.match_client("Room", "", [row, dict(row, id="def")]), {})
+        self.assertEqual(dvrmon.match_client("Room", "", [dict(row, id="")] * 2), {})
+
+    def test_failed_client_read_keeps_a_concurrent_rename(self):
+        self.mon._cache["clients"] = (0, [{"id": "a", "hostname": "TV", "alias": "Before"}])
+        def read(method, path):
+            self.mon.renamed("a", "After")
+            raise OSError("offline")
+        self.mon.dvr = read
+        self.assertEqual(self.mon._read("clients", 1)[0]["alias"], "After")
+        self.assertEqual(self.mon._cached("clients")[0]["alias"], "After")
+        self.assertEqual(self.mon._client_reads, [])
+
+    def test_rename_during_first_client_read_preserves_other_clients(self):
+        def read(method, path):
+            self.mon.renamed("a", "After")
+            return [{"id": "a", "hostname": "TV"}, {"id": "b", "hostname": "Pad"}]
+        self.mon.dvr = read
+        rows = self.mon._read("clients", 1)
+        self.assertEqual([c["hostname"] for c in rows], ["TV", "Pad"])
+        self.assertEqual(rows[0]["alias"], "After")
+        self.assertEqual(self.mon._cached("clients"), rows)
+
+    def test_rename_during_a_client_read_wins(self):
+        stale = [{"id": "a", "hostname": "TV", "alias": "Before"}]
+        self.mon._cache["clients"] = (0, stale)
+        def read(method, path):
+            self.mon.renamed("a", "After")
+            return stale
+        self.mon.dvr = read
+        self.assertEqual(self.mon._read("clients", 1)[0]["alias"], "After")
+        self.assertEqual(self.mon._cached("clients")[0]["alias"], "After")
+
     def test_snapshot_while_watched(self):
         self.mon.touch()
         self.mon.poll()

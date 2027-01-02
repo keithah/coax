@@ -1624,6 +1624,28 @@ coming up in the next 24 hours, how many tuners are in use and how much disk spa
 - **Skip** on an upcoming recording from a series pass skips that one airing; the series pass stays, and
   **Unskip** brings the airing back. **Cancel** removes a one-time recording.
 
+Select a device name in *Now playing* to see current playback and viewing stats. The summary shows the device
+name and type when known. Coax devices also show their account, or **home-user** for the default account.
+Signed-in apps can send `X-Coax-Platform` with their bearer token to identify the platform, including iOS,
+iPadOS, tvOS, macOS, Windows and Linux. Older apps use the detected type when available.
+For Channels devices, an admin can use **Rename** to save the name in Channels DVR. History follows the
+original hostname. Devices with identical hostnames share stats. Use Settings > Outputs to rename those individually.
+For registered coax devices, **Rename** updates the device on its account. Its history follows its device ID.
+Coax saves up to a year of app-reported session times, channel names and titles in `device-history.db`.
+Managers and admins can read device viewing history from Status. Only an admin or the account owner can rename a Coax device.
+Removing a device also removes its history. This includes signing out, eviction at the device limit,
+and password or role changes that end a registration. Failed deletions are retried at cleanup.
+Stats start with new playback reports. Sessions shorter than ten seconds are omitted.
+A session spanning multiple known titles counts toward the channel total only.
+Unsigned streams can share a Channels DVR connection. With a DVR configured, use the individual Channels controls for those viewers.
+Stream details and recent corrections start collapsed to leave room for viewers. A warning badge flags recent issues.
+Signing in as a new device starts a separate history. Device history stays out of backups along with device registrations.
+If the history database is damaged, stop coax and move `device-history.db` and its journal files
+(`-journal`, `-wal`, `-shm`) to a safe folder for recovery. Keep `device-history.db.pending` in place
+so cleanup can retry removals. Coax sets aside the latest malformed list as
+`device-history.db.pending.damaged-latest` for inspection. It cannot retry IDs found only in that file.
+Restart coax to start fresh with the next playback report.
+
 The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
 last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
 searchable and filtered by device. coax reads Channels DVR every 10 seconds to build it and keeps one year of
@@ -2983,8 +3005,8 @@ page shows it as *direct (DRM)*.
 it is, how far it is, and how well it plays: picture size, bitrate, buffer, measured speed, stalls, dropped frames and errors.
 The names are those of CMCD, the industry's standard for player figures. The Status page shows it with the account and the
 device, for encrypted and other channels alike and for recordings. A play leaves the page when the app says it is over, or
-after 90 seconds without a report. The figures go only to your coax server, are kept only while the play is on, and never
-make coax switch a stream. A figure the player does not know is left out. An app that does not report yet shows a play
+after 90 seconds without a report. Playback diagnostics stay in memory on your server and never
+make coax switch a stream. For registered devices, session times, channel names and titles stay in device history for up to a year. A figure the player does not know is left out. An app that does not report yet shows a play
 straight from the source until 2 minutes after its last key.
 
 ## GPU transcoding
@@ -3417,6 +3439,9 @@ data/
                          a copy of the account files, made before coax first rewrote them (mode 0600)
   users-migrating.json   which account became which user, kept so recordings found later get their owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
+  device-history.db.pending   device IDs awaiting another cleanup attempt after a failed delete (outside backups)
+  device-history.db.pending.damaged-latest   latest unreadable removal list (outside backups)
+  device-history.db      app session totals and titles by device ID (one year, removed devices pruned on revoke, excluded from backups like devices.json)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)
   audit.jsonl            sign-ins, devices, changes and plays (audit.jsonl.1 is the one before; not in backups)

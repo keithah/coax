@@ -44,6 +44,9 @@ class HubWatchTests(unittest.TestCase):
         w = h.open_watch("p1", "s1", "Cat Court", "ip", "ua")
         self.assertIsInstance(w, hubmod.WatchSession)
         self.assertEqual(w.reason, "")
+        self.assertEqual(h.status()[0]["clients"][0]["platform"], "Web")
+        w.viewer_platform = "Web Admin"
+        self.assertEqual(h.status()[0]["clients"][0]["platform"], "Web Admin")
         r = Reader(w)
         r.start()
         self.assertTrue(wait_for(lambda: r.bytes > 188 * 50))

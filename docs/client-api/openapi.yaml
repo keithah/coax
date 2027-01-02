@@ -14,6 +14,10 @@ info:
     Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
     `/client/v1/link/poll`.
 
+    Authenticated clients may send the optional `X-Coax-Platform` header for device display only.
+    Recognized labels are iOS, iPadOS, tvOS, macOS, Android, Android TV, Fire TV, Windows, Linux, Web TV,
+    LG, Samsung and Kodi. Unknown values are ignored. Omit it on open routes.
+
     A clear stream's address (`kind` hls or ts) takes the same header. For a player that cannot send it with every
     request (AirPlay), ask an hls address with the header and `?t=1`: the playlists then carry a `t=` of their own in
     every variant, init and segment address, and those need no header. It is good for that channel only, for 6 hours
@@ -990,6 +994,11 @@ paths:
         never let a failed report touch the playback: no retry, the next one says it all. A play without a report for 90
         seconds is over for coax.
 
+        Registered devices keep session times, channel names and program titles on the server for up to a year.
+        Managers and admins can read this history. Removal of the device also removes its history.
+        Send a fresh play ID for each tune. The optional elapsed time corrects the session duration after a restart.
+        Sessions shorter than ten seconds do not appear in statistics. Diagnostic figures stay in memory.
+
         Quality has the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Leave out what the
         player does not know; never send a guess. An unknown field is ignored, and so is a figure that is no number.
         Nothing of it goes to the video's source.
@@ -1005,6 +1014,24 @@ paths:
                 kind: {type: string, enum: [channel, recording]}
                 id: {type: string, description: "The channel's uid or the recording's id."}
                 stream: {type: string, enum: [fairplay, widevine, hls, ts], description: "What is playing. A play that moves on to another stream of the channel keeps its `play`."}
+                fairplay_fallback:
+                  type: array
+                  minItems: 1
+                  maxItems: 2
+                  items:
+                    type: string
+                    pattern: '^(direct|warp) (manifest|certificate|challenge|license|key-session|playback|timeout|ended|unreachable)( (HTTP|NSURLErrorDomain|AVFoundationErrorDomain|NSOSStatusErrorDomain|CoreMediaErrorDomain|NSCocoaErrorDomain|other) -?[0-9]{1,19}){0,2}$'
+                  description: |
+                    Optional once per play on the first ts or hls channel report after FairPlay fails
+                    while starting, playing or rebuffering. Other states and invalid list sizes are ignored.
+                    Each attempt names its route (direct or warp), step (manifest, certificate, challenge, license,
+                    key-session, playback, timeout, ended or unreachable) and up to two domain and integer code pairs.
+                    Use HTTP, NSURLErrorDomain, AVFoundationErrorDomain, NSOSStatusErrorDomain,
+                    CoreMediaErrorDomain, NSCocoaErrorDomain or other for an unknown domain. Codes use
+                    1 to 19 ASCII digits with an optional minus sign. Separate fields with one space.
+                    The log replaces malformed entries with "invalid attempt" and keeps valid entries in order.
+                    For example, `direct playback AVFoundationErrorDomain -11800 NSOSStatusErrorDomain -1234`.
+                    Never include messages, URLs, credentials or keys. This does not mark the play as failed.
                 elapsed: {type: number, minimum: 0, description: "Seconds since the play started, pauses included."}
                 position: {type: number, minimum: 0, description: "A recording: seconds from its start."}
                 duration: {type: number, minimum: 0, description: "A recording: its length in seconds."}

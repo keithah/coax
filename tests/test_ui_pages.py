@@ -217,16 +217,27 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
 """)
         self.assertEqual(got, [1, False, 0])
 
+    def test_direct_viewers_join_only_their_live_channel_once(self):
+        fn = re.search(r"^function groupDirect\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(fn + """
+            const g = groupDirect([{channel_id:12,kind:"watch"}, {channel_id:12}, {channel_id:12}], [
+                {target:["channel","12"]}, {uid:12}, {uid:13}, {target:["channel","13"]},
+                {kind:"recording", target:["recording","12"], key:"a"}]);
+            console.log(JSON.stringify([g.mine.map(r => r.length), [...g.groups.values()].map(r => r.length)]));
+        """)
+        self.assertEqual(got, [[0, 2, 0], [2, 1]])
+
     def test_a_drm_play_card(self):
         js = source("status.js")
-        fn = re.search(r"^const DRM_NAMES = .*?^function drmCardInner\(.*?^}\n", js, re.S | re.M).group(0)
+        fn = re.search(r"^const DRM_NAMES = .*?^function directViewer\(.*?^}\n", js, re.S | re.M).group(0)
         stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
                  "const fmtDuration = (s) => s + ' s'; const appPlayHtml = () => '';")
-        play = {"key": "Sam~d1", "channel": "Cat <Courtroom>", "user": "Sam", "device": "Den TV", "client_ip": "192.168.1.9",
+        fn += re.search(r"^const playBadges = .*?;\n", js, re.S | re.M).group(0)
+        play = {"key": "Sam~d1", "height": 720, "channel": "Cat <Courtroom>", "user": "Sam", "device": "Den TV", "client_ip": "192.168.1.9",
                 "system": "fairplay", "seconds": 65}
         got = run(stubs + fn + "console.log(JSON.stringify([drmCardInner(%s), drmCardInner(%s)]))"
                   % (json.dumps(play), json.dumps(dict(play, device=""))))
-        for part in ("Cat &lt;Courtroom>", "Sam · Den TV", "192.168.1.9", "65 s", "FairPlay key", ">direct (DRM)<"):
+        for part in ("Cat &lt;Courtroom>", "Sam · Den TV", "192.168.1.9", "65 s", "FairPlay key", ">720p<", ">direct (DRM)<"):
             self.assertIn(part, got[0])
         self.assertNotIn("data-stop", got[0])
         self.assertIn(">Sam<", got[1])
@@ -234,7 +245,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
     def test_what_an_app_reports(self):
         js = source("status.js")
         fns = re.search(r"^const APP_STATES = .*?^function appPlayHtml\(.*?^}\n", js, re.S | re.M).group(0) + "".join(
-            re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("viewerRows", "viewerHtml", "progressHtml"))
+            re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0) for n in ("viewerRows", "coaxDevice", "viewerHtml", "progressHtml"))
         stubs = ("const esc = (s) => String(s).replaceAll('<', '&lt;'); const icon = () => ''; const viewerAbout = () => '';"
                  "const fmtDuration = (s) => s + ' s'; const clock = (s) => 't' + Math.round(s); const fmtRate = (b) => b / 1e6 + ' Mbps';")
         now = time.time()
@@ -242,7 +253,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                 "program": {"title": "The <Game>", "start": now - 600, "end": now + 3000},
                 "quality": {"br": 7800, "bl": 24000, "ltc": 12000, "bsa": 1, "bsda": 2000, "dfa": 0}}
         client = {"ip": "10.0.0.5", "app": full}
-        got = run(stubs + fns + "console.log(JSON.stringify([%s].map(appPlayHtml).concat(viewerHtml({c: %s}),"
+        got = run(stubs + fns + "console.log(JSON.stringify([%s].map((x) => appPlayHtml(x)).concat(viewerHtml({c: %s}),"
                   "viewerRows({clients: [%s, {ip: '172.18.0.1'}]}, [{coax_id: 1, client: 'Den'}]).map((r) => r.c.ip || r.c.name))))"
                   % (", ".join(map(json.dumps, (full, {"kind": "channel", "state": "paused", "quality": {}}, {"channel": "old app"},
                                                 {"kind": "recording", "state": "error", "position": 60, "duration": 600,
@@ -265,11 +276,22 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                   "console.log(JSON.stringify(%s));" % expr)
         self.assertEqual(got, 2)
 
+    def test_recent_correction_badge_explains_the_latest_warning(self):
+        events = re.search(r"^function eventsHtml\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(ui_esc() + events + """
+            const EV_ICON = {}, t = Date.now() / 1000;
+            const ev = [{t, level:"warn", text:"Switched <feed>"}, {t, level:"info", text:"Ready"}];
+            console.log(JSON.stringify([eventsHtml({events:ev}), eventsHtml({events:[{...ev[0],t:t-700}]})]));
+        """)
+        self.assertIn('title="Recent issue · Switched &lt;feed&gt;"', got[0])
+        self.assertIn('class="sr-only"', got[0])
+        self.assertNotIn("Recent issue", got[1])
+
     def test_viewers_show_their_host_name_and_place(self):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
         card = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
-                       for n in ("viewerRows", "viewerHtml", "cardInner"))
+                       for n in ("viewerRows", "coaxDevice", "viewerHtml", "cardInner"))
         stubs = ("const history = new Map(); const esc = (s) => String(s); const icon = () => '';"
                  "const spark = () => ''; const fmtRate = () => ''; const fmtDuration = () => '';"
                  "const fmtBytes = () => ''; const stopChannelButton = () => '';"
@@ -293,7 +315,13 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         named = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
             live, watchers=[{"name": "Den", "ip": "192.168.1.20", "device": "AppleTV14,1", "platform": "tvOS 27"}])))
         self.assertIn("<b>Den</b>", named)                   # Channels DVR named its viewer: shown, not the DVR
-        self.assertIn("AppleTV14,1 · tvOS 27", named)
+        self.assertIn(" – tvOS<", named)
+        self.assertNotIn("tvOS 27", named)
+        model = run(stubs + about + card + "console.log(JSON.stringify(cardInner(%s, 'k')))" % json.dumps(dict(
+            live, watchers=[{"name": "Room 2", "platform": "AppleTV14,1"}, {"name": "TV", "platform": "AndroidTV 14 API/34"}])))
+        self.assertIn("AppleTV14,1", model)
+        self.assertIn(" – Android TV<", model)
+        self.assertNotIn("API/34", model)
         self.assertNotIn("10.9.9.9", named)
 
     def test_card_names_the_fastchannels_source_and_never_the_default_line(self):
@@ -309,6 +337,8 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         game = {"channel": "A v B", "provider": "FastChannels", "provider_type": "fastchannels", "line": "DRM bridge 1", "feeds": feeds}
         got = run(stubs + card + "console.log(JSON.stringify([cardInner(%s, 'k'), cardInner(%s, 'k'), cardInner(%s, 'k', [%s])]))"
                   % (json.dumps(fc), json.dumps(iptv), json.dumps(game), json.dumps({"channel": "6178", "show": "A v B"})))
+        self.assertIn('<details class="stream-details">', got[0])
+        self.assertIn("2 sources", got[0])
         self.assertIn(">FastChannels · NFL<", got[0])
         self.assertIn(">Panel<", got[1])
         self.assertIn(">6178 · FastChannels · NFL<", got[2])      # the title already says the game
@@ -398,10 +428,88 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertEqual(got[3], "")
         self.assertIn("No errors", got[4])
 
+    def test_dvr_network_details_follow_each_viewer_when_the_card_joins(self):
+        js = source("status.js")
+        fns = self.antenna_fns() + "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                                        for n in ("viewerAbout", "coaxDevice", "viewerHtml", "signalBadge", "dvrInner"))
+        stubs = ui_esc() + "const placeName = n => n.city, KIND = {};" + "".join(
+            "const %s = () => '';" % n for n in ("icon", "brandIcon", "logo", "art", "dvrArt", "progressHtml",
+                                                   "playBadges", "epLine", "flag", "dvrStopButton"))
+        got = run(stubs + fns + """
+            const s = {channel_id: 12, clients: [{ip: '172.21.0.1'}]};
+            const plays = [1,2,3,4].map(i => ({kind:'live', client:'Room '+i, channel:'1111', coax_id:12,
+                ip:'192.0.2.'+i, location:{org:'AS123 ISP '+i, city:'City '+i}}));
+            const j = joinPlays([s], plays);
+            console.log(JSON.stringify([j.left.length, countViewers([s], [{}], plays),
+                viewerRows(s, j.mine[0]).map(viewerHtml).join(''), dvrInner(plays), dvrInner(plays.slice(0,1)), dvrInner([{kind:"live",channel:"1"}])]));
+        """)
+        self.assertEqual(got[:2], [0, 5])
+        for html in got[2:4]:
+            self.assertNotIn("172.21.0.1", html)
+            for i in range(1, 5):
+                self.assertEqual(html.count(f"ISP {i}"), 1)
+                self.assertEqual(html.count(f"City {i}"), 1)
+        self.assertEqual(got[4].count('class="viewer-row"'), 1)
+        self.assertIn("192.0.2.1", got[4])
+        self.assertIn("ISP 1", got[4])
+        self.assertIn("City 1", got[4])
+        self.assertIn("Unknown device", got[5])
+        self.assertNotIn("dvr-device-link", got[5])
+
+    def test_coax_shows_reported_network_and_playback_beside_the_viewer(self):
+        js = source("status.js")
+        fns = re.search(r"^const playBadges = .*?;\n", js, re.S | re.M).group(0)
+        fns += re.search(r"^const APP_STATES = .*?^function appPlayHtml.*?^}\n", js, re.S | re.M).group(0)
+        fns += "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                       for n in ("coaxDevice", "viewerHtml", "viewerAbout"))
+        html = run(ui_esc() + fns + """
+            const flag = () => "", icon = flag, placeName = loc => loc.city, fmtRate = n => n / 1e6 + " Mbps";
+            const c = {ip:"10.0.0.1", viewer_ip:"8.8.8.8", location:{org:"AS123 Example ISP",city:"Portland"},
+                       delivery:"transcode", resolution:"720p",
+                       app:{user:"Sam",device:"Den TV",state:"playing",height:720,fps:30,quality:{br:2500}}};
+            console.log(JSON.stringify(viewerHtml({c})));
+        """)
+        for text in ("Sam", "Den TV", "8.8.8.8", "Example ISP", "Portland", ">transcode<", ">720p<", "30 fps", "2.5 Mbps"):
+            self.assertIn(text, html)
+        self.assertEqual(html.count("720p"), 1)
+        self.assertNotIn("10.0.0.1", html)
+        self.assertNotIn(">Channels<", html)
+
+    def test_stop_labels_describe_the_affected_stream(self):
+        fn = re.search(r"^function stopChannelButton\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(ui_esc() + fn + """
+            console.log(JSON.stringify([stopChannelButton({}, 1), stopChannelButton({}, 2), stopChannelButton({}, 2, true)]));
+        """)
+        for html, label in zip(got, ("Stop stream", "Stop stream for all", "Stop shared stream")):
+            self.assertIn(">" + label + "</button>", html)
+
+    def test_channels_label_and_individual_coax_stop(self):
+        js = source("status.js")
+        fns = "".join(re.search(r"^(?:async )?function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
+                      for n in ("coaxDevice", "viewerHtml", "onStop"))
+        got = run(ui_esc() + fns + """
+            const icon = () => "", viewerAbout = icon, appPlayHtml = icon, sameStop = icon, poll = icon, toast = icon;
+            const confirmDialog = async opts => { action = opts.confirm; return true; };
+            const api = {stopStream: async b => { sent = b; }};
+            let sent, action;
+            const channels = viewerHtml({c:{name:"Den"}});
+            const home = viewerHtml({c:{app:{user:"default 2", viewer_user:"home-user"}}});
+            const named = viewerHtml({c:{viewer_user:"Sam", viewer_id:"abc"}});
+            const dataset = Object.fromEntries([...named.matchAll(/data-([a-z]+)="([^"]*)"/g)].map(m => m.slice(1)));
+            onStop({dataset}).then(() => console.log(JSON.stringify([channels,home,named,sent,action])));
+        """)
+        self.assertIn(">Channels<", got[0])
+        self.assertIn(">home-user<", got[1])
+        self.assertNotIn("data-stop=", got[1])
+        self.assertIn(">Sam<", got[2])
+        self.assertNotIn(">Channels<", got[2])
+        self.assertEqual(got[3], {"type": "viewer", "viewer_id": "abc"})
+        self.assertEqual(got[4], "Disconnect viewer")
+
     def test_a_shared_antenna_card_has_a_row_and_a_stop_per_viewer(self):
         js = source("status.js")
         fns = "".join(re.search(r"^function %s\(.*?^}\n" % n, js, re.S | re.M).group(0)
-                      for n in ("viewerHtml", "signalBadge", "dvrInner"))
+                      for n in ("coaxDevice", "viewerHtml", "signalBadge", "dvrInner"))
         stubs = ("const esc = (s) => String(s); const epLine = () => ''; const KIND = {};"
                  + "".join("const %s = () => '';" % n for n in (
                      "icon", "brandIcon", "logo", "art", "dvrArt", "progressHtml", "playBadges", "viewerAbout", "fmtDuration"))
@@ -2258,7 +2366,9 @@ console.log(JSON.stringify(states));""")
                        "Channel collections:", "coax-main, kids"):
             self.assertIn(needle, ed)
         self.assertNotIn("<input", ed)
-        self.assertNotIn("<button", ed)
+        self.assertIn('href="#/dvr?device=Living%20Room"', ed)
+        self.assertEqual(ed.count("<button"), ed.count("data-dvrclient="))
+        self.assertNotIn("data-dvract=", ed)
         self.assertNotIn("data-dvrclienteditor", got["closed"])   # clicking the row again folds it away
         # A failed Trash read is its own callout; the other sections still render.
         self.assertIn("callout", got["trashErr"])

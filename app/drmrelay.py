@@ -692,7 +692,7 @@ class Relay:
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
     def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *,
-             restore=False, warp_token=None, expected=..., start_at=0, mpd=False):
+             restore=False, warp_token=None, expected=..., start_at=0, mpd=False, home_user=False):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
@@ -741,7 +741,8 @@ class Relay:
                 play["start_at"] = start_at or now
             if not asked or restore:
                 play["warp_token"] = warp_token
-            play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
+            play.update(user=user, home_user=home_user, coax_device=device["id"] if device else None,
+                        device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
 
