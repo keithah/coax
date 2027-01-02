@@ -329,6 +329,12 @@ class Plays:
             return []
         try:
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db:
+                # A first writer creates the private file before committing the schema.
+                # An uninitialized database has no history. A missing table in an
+                # initialized database still signals a real error.
+                if not db.execute("PRAGMA user_version").fetchone()[0] and not db.execute(
+                        "SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                    return []
                 db.row_factory = sqlite3.Row
                 return [dict(r, client=device["name"]) for r in db.execute(
                     """SELECT started, kind, channel_name, title, cast(round(watched_s) as integer) AS watched_s FROM plays

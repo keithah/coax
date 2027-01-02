@@ -205,4 +205,4 @@ def start(store, data_dir, interval=CLEANUP_INTERVAL, prune_recordings=None, pru
                     log.exception("cleanup: could not prune device history")
             _STOP.wait(interval)
     threading.Thread(target=loop, name="coax-cleanup", daemon=True).start()
-    log.info("cleanup: daily, for old engine state and caches")
+    log.info("cleanup: daily, for old engine state, caches and expired history")

@@ -263,6 +263,23 @@ class HistoryTests(unittest.TestCase):
             writes[0]()
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
+    def test_first_history_read_before_schema_commit_is_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            db = sqlite3.connect(plays.history_path)
+            try:
+                db.execute("BEGIN IMMEDIATE")
+                plays._setup(db)
+                self.assertEqual(plays.history(device, time.time(), 1), [])
+                db.commit()
+                db.execute("DROP TABLE plays")
+                db.commit()
+                with self.assertRaises(playing.HistoryUnavailable):
+                    plays.history(device, time.time(), 1)
+            finally:
+                db.close()
+
     def test_busy_database_retries_a_final_report_without_another_heartbeat(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
