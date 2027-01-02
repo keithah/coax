@@ -327,6 +327,21 @@ class ConcurrentJoinTests(unittest.TestCase):
                 self.assertEqual(stream.align(mock.Mock(dropped=False), ("direct",)), left is None)
                 self.assertTrue(stream.align(mock.Mock(dropped=False), ("arrival",)))
 
+    def test_direct_waits_for_marked_picture_within_startup_lead(self):
+        from tests.test_adbreaks import picture, tables
+
+        mark = share.adbreaks.admarks._sei
+        for start in (20, int(share.quality.WR) + 1):
+            for timed in (False, True):
+                with self.subTest(start=start, timed=timed):
+                    stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+                    stream._keep(tables() + b"".join(
+                        picture(start + i, more=mark("one", 20 - i if timed else None)) for i in range(5)))
+                    with mock.patch.object(stream._pictures, "playing") as peer:
+                        for lead, valid in ((9.48, False), (1.91, False), (1.90, True), (1, True), (.99, False)):
+                            peer.return_value = (start - lead) % share.quality.WR
+                            self.assertEqual(stream.handoff(("direct",), 20), valid, lead)
+
     def test_direct_countdown_has_one_tolerance_across_wrap(self):
         from tests.test_adbreaks import picture, tables
 

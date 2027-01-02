@@ -379,11 +379,14 @@ class Share:
                     playing = self._pictures.playing(self.live, now, edge, quality.WR, HISTORY)
                 depth = START
                 if playing is not None:
-                    # Opening the new player can take a second. If all marked
-                    # pictures will be late, stay direct until the next check.
-                    depth = (edge - playing) % quality.WR - 1
+                    # Allow a second to open the player. Stay direct until a marked
+                    # picture is close enough for the peer to catch up during startup.
+                    peer_depth = (edge - playing) % quality.WR
+                    depth = peer_depth - 1
+                    half_tick = .5 / marks.TICKS
+                    min_depth = max(0, peer_depth - STARTUP - half_tick)
                     candidates = [c for c in candidates
-                                  if 0 <= marks.elapsed(latest_pts, c[2]) <= depth]
+                                  if min_depth <= marks.elapsed(latest_pts, c[2]) <= depth + half_tick]
                 if not timed:
                     candidates = [(abs(marks.elapsed(latest_pts, pts) - depth), offset, pts)
                                   for _, offset, pts in candidates]
