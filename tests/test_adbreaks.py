@@ -954,7 +954,7 @@ class AdsTests(RelayCase):
 
     def test_timed_join_matches_direct_countdown_but_starts_near_peer_after_burst(self):
         mark = adbreaks.admarks._sei
-        for case in ("same", "adjacent", "reused", "gap", "reset", "missing", "stale", "conflict"):
+        for case in ("same", "adjacent", "reused", "gap", "reset", "missing", "stale", "conflict", "withdrawn"):
             with self.subTest(case=case), mock.patch.object(share.time, "monotonic", return_value=10) as now:
                 stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
                 peer, join = [share.Viewer(stream.session, {}, "ip", "app") for _ in range(2)]
@@ -980,15 +980,18 @@ class AdsTests(RelayCase):
                     now.return_value += 3.1
                 stream._keep(picture(715.68, key=False))
                 # The direct player matches 711.81. Its peer needs 704.81.
-                if case not in ("same", "conflict"):
+                if case not in ("same", "conflict", "withdrawn"):
                     self.assertFalse(stream.handoff(("mac",), 50.17))
                     continue
                 self.assertFalse(stream.handoff(("mac",), 30))
                 self.assertTrue(stream.handoff(("mac",), 50.17))
                 self.assertTrue(stream.add(join))
+                if case == "withdrawn":
+                    stream.bridge_time(viewer=peer, pictures=True, frames=None)
                 stream._keep(picture(715.81, more=mark("one", 48.37 if case == "conflict" else 46.17)))
                 self.assertEqual(stream.align(join, ("mac",)), case == "same")
                 if case == "same":
+                    self.assertAlmostEqual(stream.bridge_time(viewer=join), 703.56)
                     self.assertEqual(join.at, len(tables() + b"".join(frames[:2])))
 
     def test_ad_join_waits_if_the_last_safe_picture_would_already_be_late(self):

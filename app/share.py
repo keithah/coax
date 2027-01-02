@@ -20,6 +20,7 @@ log = logging.getLogger("coax.hub")
 HISTORY = 12.0            # seconds kept for the next viewer: longer than the keyframe distance of a 10 s HLS segment
 START = 4.0               # a new viewer starts at the last keyframe at least this far back, so its player has a buffer
 MIN_DIRECT_LEAD = .85     # seconds for the direct player to reopen on the bridge
+AD_PROJECTION = HISTORY + .5  # a fresh peer can briefly trail the edge after a segment burst
 STARTUP = 1.90            # maximum lead for decoder startup when joining a steady peer
 MAX_BYTES = 32 << 20      # most a stream keeps, for the history and for a slow viewer alike
 AD_TOLERANCE = 2.0        # seconds of jitter allowed when comparing break ends
@@ -299,6 +300,12 @@ class Share:
         return any(v.engine is None and v in self._pictures.behind
                    and now - self._pictures.behind[v] < 15 for v in self.live)
 
+    def _ad_peers_ready(self, now, edge):
+        clock = self._pictures
+        peers = self.live
+        return all(clock.playing([v], now, edge, quality.WR, AD_PROJECTION) is not None
+                   for v, stamp in clock.recent.items() if now - stamp < 8 and v in peers and v.engine is None)
+
     def handoff(self, who, left, *, arrival=False, peer_only=False):
         """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
@@ -319,6 +326,7 @@ class Share:
         preferred_depth = None
         candidates = []
         anchor = None
+        needs_peer = False
         timed_keys = []
         marked = timed = False
         untimed = []
@@ -405,16 +413,9 @@ class Share:
                 with self.cond:
                     now = time.monotonic()
                     edge = latest_pts / marks.TICKS
-                    # A burst can move a still fresh sample just beyond the live
-                    # window. Extend only the planning projection, never playback.
-                    clock = self._pictures
-                    peers = self.live
-                    horizon = HISTORY + .5
-                    if any(v.engine is None and now - stamp < 8 and v in peers
-                           and clock.playing([v], now, edge, quality.WR, horizon) is None
-                           for v, stamp in clock.recent.items()):
+                    if not self._ad_peers_ready(now, edge):
                         return False
-                    playing = clock.playing(peers, now, edge, quality.WR, horizon)
+                    playing = self._pictures.playing(self.live, now, edge, quality.WR, AD_PROJECTION)
                 depth = START
                 if playing is not None:
                     # Prefer one second for untimed marks. Keep the window wider than
@@ -425,6 +426,7 @@ class Share:
                     preferred_depth = depth + half_tick
                     min_depth = max(0, peer_depth - STARTUP - half_tick)
                     max_depth = peer_depth - MIN_DIRECT_LEAD + half_tick
+                    needs_peer = True
                     direct = min(candidates)
                     candidates = [c for c in candidates
                                   if min_depth <= marks.elapsed(latest_pts, c[2]) <= max_depth]
@@ -493,7 +495,7 @@ class Share:
                 # player's countdown at the pinned untimed picture.
                 ad.reference = ad.countdown = matched_pts, left
             scan = (scanner, base + first + len(whole), latest_pts, latest_packet,
-                    matched_pts if candidates else None, ad, left, anchor)
+                    matched_pts if candidates else None, ad, left, anchor, needs_peer)
             self._handoffs[who] = (now + 5, at, tables, feed, buffered, start, lead, scan)
         return True
 
@@ -504,7 +506,7 @@ class Share:
         if not plan:
             return False
         expires, at, tables, feed, buffered, start, lead, scan = plan
-        scanner, offset, previous, latest_packet, matched_pts, ad, left, anchor = scan
+        scanner, offset, previous, latest_packet, matched_pts, ad, left, anchor, needs_peer = scan
         unmarked = matched_pts is None  # arrivals always pin a picture
         # Resume at the first unseen packet, including data received during handoff().
         # Check for another append before placing the viewer. Never parse under cond.
@@ -523,6 +525,17 @@ class Share:
                     if not unmarked:
                         if start is None and time.monotonic() < self._pictures.next_check:
                             return False  # peers started correcting after picture selection
+                        if needs_peer:
+                            now = time.monotonic()
+                            edge = previous / adbreaks.admarks.TICKS
+                            if not self._ad_peers_ready(now, edge):
+                                return False
+                            playing = self._pictures.playing(self.live, now, edge, quality.WR, AD_PROJECTION)
+                            if playing is None:
+                                return False
+                            ticks = adbreaks.admarks.TICKS
+                            if (matched_pts / ticks - playing) % quality.WR > STARTUP + .5 / ticks:
+                                return False
                         depth = adbreaks.admarks.elapsed(previous, matched_pts)
                         # HISTORY limits arrival clock projection. A countdown match
                         # can still be retained across a larger burst of video.
@@ -727,7 +740,8 @@ class Share:
                         # retry of a lost startup response.
                         if viewer.join_clock and position is None:
                             peers = [v for v in self.live if v is not viewer]
-                            playing = self._pictures.playing(peers, now, edge, quality.WR, HISTORY)
+                            horizon = AD_PROJECTION if viewer.join_start is None else HISTORY
+                            playing = self._pictures.playing(peers, now, edge, quality.WR, horizon)
                             if playing is not None and (edge - playing) % quality.WR <= max_depth + viewer.join_lead:
                                 return playing
                     # Follow the slowest playing viewer within the live window. A
