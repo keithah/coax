@@ -366,7 +366,7 @@ class StartTests(RecordingsCase):
         both = dict(FAIRPLAY, widevine=BESIDE)
         rows = [(0, ("fc1", "9"), "fairplay", provider, FAIRPLAY), (1, ("fc1", "10"), "fairplay", provider, both),
                 (1, ("fc1", "10"), "widevine", provider, both)]
-        with mock.patch("app.pvr.drm_sources", lambda cfg, channel: rows):
+        with mock.patch("app.pvr.drm_sources", lambda cfg, channel, *, recording: rows if recording else []):
             self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "10")
             rows.pop(0)   # the main stream is not a protected one
             self.assertEqual(self.start(self.rae), (409, {"error": recorder.NO_COPY}))
@@ -382,7 +382,7 @@ class StartTests(RecordingsCase):
             if args[4] in why:
                 raise recorder.Refused(why[args[4]])
             return start(*args)
-        with mock.patch("app.pvr.drm_sources", lambda cfg, channel: rows), mock.patch.object(self.app.recorders, "start", one):
+        with mock.patch("app.pvr.drm_sources", lambda cfg, channel, *, recording: rows if recording else []), mock.patch.object(self.app.recorders, "start", one):
             self.assertEqual(self.app.recorders.store.get(self.started())["stream"], "11")
             self.assertEqual(tried, ["9", "10", "11"])
             why["11"] = recorder.NO_COPY

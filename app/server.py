@@ -3872,7 +3872,9 @@ class Handler(BaseHTTPRequestHandler):
     def _license(self, name, provider, entry, system, key_request, refused=None):
         """FastChannels' answer to a player's key request. refused is called when the source says no, not when it fails."""
         found = self._drm_addresses(name, provider, entry, system, "license")
-        if provider.get("external_token") and entry.get("systems") and system == "fairplay":
+        # Saved recordings still use their original numeric stream and local
+        # license route. Migrated FC expects raw SPC and the full key URI there too.
+        if provider.get("external_token") and system == "fairplay":
             uri = self.headers.get("X-FC-Key-URI", "")
             if not re.fullmatch(r"skd://[!-~]{1,8192}", uri, re.I):
                 raise bad_request("Send the full skd:// URI in X-FC-Key-URI")

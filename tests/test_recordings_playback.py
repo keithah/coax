@@ -473,6 +473,20 @@ class PlayTests(PlaybackCase):
 
 
 class LicenseTests(PlaybackCase):
+    def test_saved_recording_after_external_tuner_migration(self):
+        def migrate(cfg):
+            next(p for p in cfg["providers"] if p["id"] == "fc1").update(
+                external_token="test-secret", external_mixed=True)
+        self.mutate(migrate)
+        self.assertEqual(self.license()[0], 400)
+        headers = {"X-FC-Key-URI": "skd://example/recording"}
+        self.assertEqual(self.call("fairplay/license", self.pat, KEY_REQUEST, **headers)[0], 200)
+        sent = self.fake.requests[-1]
+        self.assertEqual(sent["headers"]["X-FC-Key-URI"], headers["X-FC-Key-URI"])
+        self.assertEqual(sent["body"], KEY_REQUEST)
+        self.assertNotIn("Authorization", sent["headers"])
+        self.assertEqual(self.license("widevine")[0], 200)
+
     def test_the_key_request_goes_as_it_is(self):
         with remote():
             for system, path, want in (("fairplay", FP + "/license", b"\x00CKC\xff"), ("widevine", "/play/src/license/9", b"KEYS")):
