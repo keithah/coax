@@ -294,6 +294,11 @@ class Share:
             if self._feed == feed and at >= self._feed_start:
                 self._marked = True
 
+    def _peer_behind(self, now):
+        # A player outside the buffer can take ten seconds to poll again.
+        return any(v.engine is None and v in self._pictures.behind
+                   and now - self._pictures.behind[v] < 15 for v in self.live)
+
     def handoff(self, who, left, *, arrival=False, peer_only=False):
         """Pin a buffered random access picture. A direct player also has to match its break countdown."""
         with self.cond:
@@ -448,6 +453,8 @@ class Share:
             if at is None or at < self.chunks[0][0] or (self._marked and left is None and not arrival):
                 return False
             now = time.monotonic()
+            if not arrival and self._peer_behind(now):
+                return False
             if candidates and not self._fresh_video(latest_packet, now):
                 return False
             self._handoffs = {k: pair for k, pair in self._handoffs.items() if pair[0] > now}
@@ -478,6 +485,8 @@ class Share:
                         or unmarked and self._marked or self.session.reserve_empty and not buffered):
                     return False
                 if self.end - offset < 188:
+                    if start is None and self._peer_behind(time.monotonic()):
+                        return False
                     if scanner.pending and start is None:
                         return False  # a first mark or a change of break may still follow
                     depth = 0
@@ -623,7 +632,7 @@ class Share:
         with self.cond:
             return self._pictures.fast_poll(time.monotonic())
 
-    def bridge_reply(self, viewer, position, pictures, frames, catch_up, minimum, reset=False):
+    def bridge_reply(self, viewer, position, pictures, frames, catch_up, minimum, reset=False, *, reply=None):
         """Sample the target, polling flags and countdown under one lock at one instant."""
         with self.cond:
             now = time.monotonic()
@@ -633,7 +642,7 @@ class Share:
                 viewer.join_clock = False
                 viewer.join_start = None
             pts = self.bridge_time(position, viewer=viewer, pictures=pictures, frames=frames,
-                                   catch_up=catch_up, minimum=minimum, now=now)
+                                   catch_up=catch_up, minimum=minimum, now=now, reply=reply)
             clock = self._pictures
             joining = pts is not None and clock.fast_poll(now)
             advance = joining and catch_up and viewer in clock.advancing and now < clock.next_check
@@ -642,7 +651,7 @@ class Share:
             return pts, joining, advance, start - now if scheduled else None
 
     def bridge_time(self, position=None, *, viewer=None, pictures=False, frames=None, catch_up=False,
-                    minimum=0, now=None):
+                    minimum=0, now=None, reply=None):
         """Run at 1x between bursts. Only reset for a stall or a jump to another timeline."""
         with self.cond:
             now = time.monotonic() if now is None else now
@@ -666,6 +675,14 @@ class Share:
                             if viewer in self._pictures.joiners and frames is not None:
                                 self._pictures.can_adjust[viewer] = catch_up
                             target = self._pictures.target(viewer, frames, now, edge, quality.WR, HISTORY, minimum)
+                            if frames is not None and len(frames[1]) >= 5:
+                                lag = (edge - frames[0]) % quality.WR
+                                if lag <= HISTORY:
+                                    self._pictures.behind.pop(viewer, None)
+                                elif lag <= 300 and target is None:
+                                    self._pictures.behind[viewer] = now
+                                    if reply is not None:
+                                        reply["rejoin"] = True
                             return target
                         # Only a steady peer may ask the player to hold the pinned picture.
                         # The fallback always needs a decodable timestamp.

@@ -612,6 +612,73 @@ class ConcurrentJoinTests(unittest.TestCase):
                     self.assertIsNotNone(stream.bridge_time(viewer=xr, pictures=True, frames=frames))
                     self.assertFalse(xr.join_clock)
 
+    def test_rejoin_only_for_a_single_live_passthrough_reporting_late_pictures(self):
+        session = mock.Mock(closed=False)
+        stream = session.share = share.Share(session)
+        hub = mock.Mock(_lock=threading.Lock(), _sessions=[session])
+        tv, duplicate = [share.Viewer(session, {"id": 1}, "tv", "app") for _ in range(2)]
+        tv.bridge_viewer = duplicate.bridge_viewer = ("tv",)
+        stream.add(tv)
+
+        def rejoin(lag=30, count=5, pictures=True):
+            frames = ((10 - lag) % share.quality.WR, dict.fromkeys(range(count), 0)) if count else None
+            reply = {}
+            pts, *_ = hubmod.Hub.bridge_time(hub, 1, ("tv",), 10 - lag, pictures, frames, reply=reply)
+            if reply:
+                self.assertIsNone(pts)
+                self.assertIs(reply["rejoin"], True)
+            return bool(reply)
+
+        with mock.patch.object(share.time, "monotonic", return_value=10) as now, \
+                mock.patch.object(share.quality, "last_time", return_value=10):
+            stream._keep(bytes(188))
+            self.assertTrue(rejoin())
+            self.assertTrue(rejoin(300))
+            for lag in (-1, 0, share.HISTORY, 301):
+                self.assertFalse(rejoin(lag))
+            self.assertFalse(rejoin(count=4))
+            self.assertFalse(rejoin(count=0))
+            self.assertFalse(rejoin(count=0, pictures=False))
+            stream.add(duplicate)
+            self.assertFalse(rejoin())
+            stream.remove(duplicate)
+            tv.engine = object()
+            self.assertFalse(rejoin())
+            tv.engine = None
+            now.return_value += share.FRESH + 1
+            self.assertFalse(rejoin())
+            stream.remove(tv)
+            self.assertFalse(rejoin())
+
+    def test_late_report_defers_even_pending_direct_handoff_but_allows_arrivals(self):
+        from tests.test_adbreaks import adbreaks, picture, tables
+
+        for release in ("recovery", "disconnect", "expiry"):
+            stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
+            tv, mac, xr = [share.Viewer(stream.session, {}, name, "app") for name in ("tv", "mac", "xr")]
+            mark = adbreaks.admarks._sei("one", None)
+            ages = dict.fromkeys(range(5), 0)
+            with mock.patch.object(share.time, "monotonic", return_value=10) as now:
+                stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(40, 51)))
+                stream.add(tv)
+                self.assertTrue(stream.handoff(("mac",), 30))
+                stream.bridge_time(viewer=tv, pictures=True, frames=(20, ages))
+                self.assertFalse(stream.align(mac, ("mac",)))
+                self.assertTrue(stream.handoff(("xr",), None, arrival=True))
+                stream.add(xr)
+                self.assertTrue(stream.align(xr, ("xr",)))
+                now.return_value += 10
+                stream._keep(picture(51, more=mark))
+                self.assertFalse(stream.handoff(("mac",), 30))
+                if release == "recovery":
+                    stream.bridge_time(viewer=tv, pictures=True, frames=(45, ages))
+                elif release == "disconnect":
+                    stream.remove(tv)
+                else:
+                    now.return_value += 6
+                    stream._keep(tables() + b"".join(picture(i, more=mark) for i in range(52, 59)))
+                self.assertTrue(stream.handoff(("mac",), 30), release)
+
     def test_group_countdown_projects_each_clock_at_its_own_poll(self):
         stream = share.Share(mock.Mock(closed=False, reserve_empty=True))
         players = [share.Viewer(stream.session, {}, k, "app") for k in ("tv", "xr", "mac")]

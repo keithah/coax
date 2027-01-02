@@ -2000,7 +2000,7 @@ class Hub:
             self._bridge_plans[viewer] = (check[0], channel["id"], feed, id(empty), check, play, True, None, False)
             return "ready"
 
-    def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False):
+    def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False, *, reply=None):
         """Only the device already reading this shared channel may follow its clock."""
         with self._lock:
             matches = [(s.share, v) for s in self._sessions if s.share for v in s.share.live
@@ -2008,7 +2008,7 @@ class Hub:
         if len(matches) != 1 or matches[0][1].engine is not None:
             return None, False, False, None
         stream, device = matches[0]
-        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset)
+        return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset, reply=reply)
 
     def bridge_handoff(self, channel_id, feed, viewer, left, play=None, *, check, guard=None):
         """Check the picture without holding the tuner lock while reading video."""

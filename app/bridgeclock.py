@@ -42,6 +42,7 @@ class Pictures:
 
     def __init__(self):
         self.samples = {}
+        self.behind = {}  # last rejected live report beyond the shared history
         self.recent = {}
         self.targets = {}
         self.starts = {}
@@ -65,6 +66,7 @@ class Pictures:
                 or self.pending is not None and now < self.pending[0] + 6)
 
     def remove(self, viewer):
+        self.behind.pop(viewer, None)
         self.joiners.pop(viewer, None)
         self.reset(viewer)
 

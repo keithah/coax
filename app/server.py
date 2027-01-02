@@ -3393,10 +3393,11 @@ class Handler(BaseHTTPRequestHandler):
                 minimum = clock.minimum_step(self.query.get("min_step_ms")) if frames is not None else 0
             except ValueError:
                 raise bad_request("invalid frame timing")
+            reply = {"bridge": "direct"}
             pts, joining, advance, start_in = self.app.hub.bridge_time(
                 found[0]["id"], viewer, position, header is not None, frames, self.query.get("catch_up") == "1",
-                minimum, self.query.get("reset") == "1")
-            reply = {"bridge": "direct", "pts": pts, "joining": joining, "advance": advance}
+                minimum, self.query.get("reset") == "1", reply=reply)
+            reply.update(pts=pts, joining=joining, advance=advance)
             if frames is not None and "min_step_ms" in self.query:
                 reply["step_aware"] = True
             if start_in is not None:

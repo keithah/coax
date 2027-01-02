@@ -886,6 +886,13 @@ paths:
                       after a handoff or while preparing and starting a group correction.
                       Otherwise poll every two seconds. This flag alone never authorizes
                       a speed increase or a new playback hold.
+                  rejoin:
+                    type: boolean
+                    description: |
+                      Present and true only on clock=1 when a live passthrough viewer reports
+                      valid pictures behind the shared history by transport position, at most
+                      300 seconds from the fresh edge. pts is null. Confirm on successive
+                      reports and check playback is live before tuning the bridge again.
                   step_aware:
                     type: boolean
                     description: True only on real picture reports with min_step_ms, confirming support for minimum rate corrections.
