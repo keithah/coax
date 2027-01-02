@@ -297,6 +297,17 @@ class PictureTests(unittest.TestCase):
             self.assertFalse(clock.targets)
             self.assertIsNone(clock.pending)
 
+    def test_small_transit_spike_does_not_restart_all_three_players(self):
+        for persistent in (False, True):
+            self.clock = bridgeclock.Pictures()
+            self.clock.joiners["mac"] = 15
+            for tick in (10, 10.25, 10.50, 10.75, 11):
+                lead = .035 if persistent or tick < 10.50 else .031
+                self.report("tv", 90 + tick, 0, tick, minimum=.145)
+                self.report("xr", 90 + tick, -lead, tick, minimum=.145)
+                self.report("mac", 90 + tick, -.012, tick, minimum=.040)
+                self.assertEqual(bool(self.clock.targets), persistent and tick >= 11)
+
     def test_confirmed_spread_just_over_one_frame_still_corrects(self):
         for tick in (10, 10.25):
             self.report("tv", 90 + tick, 0, tick)

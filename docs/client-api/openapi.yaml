@@ -783,7 +783,8 @@ paths:
         With watch_break=1, warming during direct playback asks for another check after one
         second using a fresh picture date. A failed check can still prompt a retry within a
         previously confirmed break on the same play and feed while the picture date advances.
-        Resume normal polling after 60 fast retries in one sequence or ten consecutive retries at the same latest picture date, whichever comes first.
+        Each sequence permits 60 fast retries total. Return to normal polling sooner if
+        ten consecutive retries fail to advance the latest picture date.
         The limits reset when the play or feed changes or ten seconds pass without a retry check.
         Warming also ends when fewer than seven
         seconds remain, the break or matching bridge disappears, or the bridge transcodes the video.
@@ -833,6 +834,7 @@ paths:
           description: |
             Optional for clock=1 on a clear shared bridge. While playing at normal speed,
             send transport seconds followed by 5 to 96 comma-separated checksum.age pairs.
+            Repeated checksums count toward the wire limit but are discarded before comparison.
             The checksum is hexadecimal 32-bit FNV-1a over 16 by 10 luma samples in row
             order at floor(width * x / 17), floor(height * y / 11), counting from one.
             Keep even checksums. Age is milliseconds before the current item time (0–4000).

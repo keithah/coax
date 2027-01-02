@@ -190,6 +190,13 @@ class Pictures:
             self.pending = None
             return
         margin = self._margin(lead)
+        # A few milliseconds of transit jitter can put an already aligned
+        # pair just over one frame. Before moving the entire group by a
+        # much larger step, require the small error to persist for a second.
+        if margin and len(lead) >= 3 and spread < .045 and now - then < 1:
+            established = [d for v, d in delays.items() if self.joiners.get(v, 0) <= now]
+            if established and max(established) - min(established) > FRAME_TOLERANCE:
+                return
         # When the last viewer must slow too, wait for peers still on
         # two-second polls to return on the 250 ms cadence. Older players
         # may never change cadence, so accept fresh staggered confirmations
