@@ -16,6 +16,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from urllib.parse import urljoin
+from xml.etree import ElementTree
 
 import requests
 
@@ -598,7 +599,15 @@ class Ads:
                 if not version:
                     break
                 source["media"] = urljoin(at, version)
-            if "<MPD" in text[:4096]:
+            if text.lstrip().startswith("<"):
+                try:
+                    if "<!DOCTYPE" in text:
+                        raise ValueError("unexpected document type")
+                    root = ElementTree.fromstring(text)
+                except (ElementTree.ParseError, LookupError) as exc:
+                    raise ValueError("invalid manifest") from exc
+                if root.tag.rsplit("}", 1)[-1] != "MPD":
+                    raise ValueError("no playlist")
                 # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
                 if _dash_cues(body):
                     source["evidence"]["marked"] = True

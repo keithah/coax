@@ -1376,6 +1376,15 @@ class AdsTests(RelayCase):
             self.assertFalse(ads.handoff("tv", 3, None)[0])
         self.assertTrue(ads.handoff("tv", 3, None)[0])
 
+    def test_prefixed_dash_root_and_event_stream_after_redirect(self):
+        root = '<dash:MPD xmlns:dash="urn:mpeg:dash:schema:mpd:2011">'
+        self.media = root + '<dash:Period/></dash:MPD>'
+        self.playing_bridge(tables() + picture(50))
+        self.assertEqual(self.bridge(), "ready")
+        self.clock += adbreaks.EVERY
+        self.media = root + '<dash:EventStream schemeIdUri="urn:scte:35"/></dash:MPD>'
+        self.assertEqual(self.bridge(), "direct")
+
     def test_redirected_dash_can_gain_cues(self):
         self.media = ('<MPD xmlns:scte35="urn:scte:scte35:2014:xml">'
                       '<Accessibility schemeIdUri="urn:scte:dash:cc:cea-608:2015"/></MPD>')
