@@ -726,6 +726,17 @@ class AdsTests(RelayCase):
             self.assertEqual(self.bridge(NOON + 30), "direct")
         self.assertFalse(self.app.hub._bridge_plans)
 
+    def test_direct_choice_skips_playlist_until_a_bridge_can_join(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        self.playing_bridge(tables() + picture(705, more=adbreaks.admarks._sei("one", 20)))
+        self.asked.clear()
+        with mock.patch.object(self.app.hub, "bridge_choice", return_value="direct"):
+            self.assertEqual(self.bridge(NOON + 30), "direct")
+            self.assertFalse(self.asked)
+        self.assertEqual(self.bridge(NOON + 15), "direct")
+        self.assertTrue(self.asked)
+        self.assertEqual(self.bridge(NOON + 30), "ready")
+
     def test_handoff_matches_the_displayed_break_on_an_unrelated_video_clock(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         before = tables() + picture(701) + picture(703, more=adbreaks.admarks._sei("one", 22))

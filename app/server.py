@@ -3412,9 +3412,9 @@ class Handler(BaseHTTPRequestHandler):
                 date = captionlog.seconds(float(self.query["date"]), adbreaks.LATEST) if "date" in self.query else None
             except ValueError:
                 raise bad_request("date must be seconds since the epoch")
-            allowed, left, guard = self.app.ads.prepare_handoff(viewer, int(uid), date, play)
             if choice == "direct":
                 return {"bridge": "direct"}
+            allowed, left, guard = self.app.ads.prepare_handoff(viewer, int(uid), date, play)
             if not allowed or choice != "ready" or not self.app.hub.bridge_handoff(
                     found[0]["id"], source, viewer, left, play, check=check, guard=guard):
                 retry = (self.query.get("watch_break") == "1" and play is not None

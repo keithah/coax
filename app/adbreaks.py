@@ -550,7 +550,7 @@ class Ads:
                 evidence = previous["evidence"]
             else:
                 evidence = {"marked": bool(same_feed and previous["evidence"]["marked"]), "pending": 0}
-            current = {"at": now, "uid": uid, "play": play, "feed": feed, "evidence": evidence}
+            source = {"at": now, "uid": uid, "play": play, "feed": feed, "evidence": evidence}
             if not isinstance(url, str):
                 # DASH event clocks are not interchangeable with HLS. Retain only the presence of SCTE cues.
                 if isinstance(url, bytes):
@@ -560,9 +560,9 @@ class Ads:
                     if refresh and same_feed and previous["play"] is play and "url" not in previous:
                         previous["at"] = now
                         return
-                    self._sources[viewer] = {**current, "dash": True}
+                    self._sources[viewer] = {**source, "dash": True}
                 return
-            self._sources[viewer] = {**current, "provider": provider, "url": url,
+            self._sources[viewer] = {**source, "provider": provider, "url": url,
                                      "proxies": proxies, "media": None,
                                      "marks": admarks.Marks(), "programs": {}, "read": 0.0, "spans": [], "lock": threading.Lock(),
                                      "cookies": requests.cookies.RequestsCookieJar(), "failed": False}
