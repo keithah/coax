@@ -1634,8 +1634,11 @@ A session spanning multiple known titles counts toward the channel total only.
 Unsigned streams can share a Channels DVR connection. With a DVR configured, use the individual Channels controls for those viewers.
 Stream details and recent corrections start collapsed to leave room for viewers. A warning badge flags recent issues.
 Signing in as a new device starts a separate history. Device history stays out of backups along with device registrations.
-If the history database is damaged, stop coax and move `device-history.db` and any matching journal files
-to a safe folder for recovery. Restart coax to start fresh with the next playback report.
+If the history database is damaged, stop coax and move `device-history.db` and its journal files
+(`-journal`, `-wal`, `-shm`) to a safe folder for recovery. Keep `device-history.db.pending` in place
+so cleanup can retry removals. Coax sets aside the latest malformed list as
+`device-history.db.pending.damaged-latest` for inspection. It cannot retry IDs found only in that file.
+Restart coax to start fresh with the next playback report.
 
 The *DVR* page in the sidebar is the history: total sessions, hours watched, devices and the top channel for the
 last 24 hours, 7 days, 30 days or year, hours watched per day, the top devices and channels, and every session,
@@ -3407,6 +3410,7 @@ data/
   users-migrating.json   which account became which user, kept so recordings found later get their owners
   sessions.json          who is signed in with a browser (mode 0600; not in backups)
   device-history.db.pending   device IDs awaiting another cleanup attempt after a failed delete (outside backups)
+  device-history.db.pending.damaged-latest   latest unreadable removal list (outside backups)
   device-history.db      app session totals and titles by device ID (one year, removed devices pruned on revoke, excluded from backups like devices.json)
   devices.json           devices signed in to coax's own apps (mode 0600, keys as hashes only; not in backups)
   server.json            this server's id, how coax's own apps know it, and a secret key (mode 0600; not in backups)

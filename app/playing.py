@@ -237,6 +237,7 @@ class Plays:
                     ON CONFLICT(device, play) DO UPDATE SET seen=excluded.seen, anchor=excluded.anchor,
                     started=excluded.started, finished=excluded.finished, watched_s=excluded.watched_s,
                     retry=excluded.retry, lost=excluded.lost,
+                    channel_name=coalesce(nullif(excluded.channel_name, ''), plays.channel_name),
                     title=CASE WHEN excluded.title != plays.title THEN ''
                                ELSE coalesce(excluded.title, plays.title) END""",
                     (*identity, started, now, row["state"] == "ended", row["kind"], row["channel"],

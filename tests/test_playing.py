@@ -468,6 +468,16 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual(len(warnings.output), 1)
             self.assertEqual(plays.rows()[0]["channel"], "News")
 
+    def test_corrected_channel_name_survives_an_end_without_a_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "history.db")
+            device = {"id": "one", "name": "TV"}
+            for state, name in (("p", "Game 1"), ("p", "Final"), ("e", "")):
+                plays = playing.Plays(path)
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), name, playing.read(report(state, elapsed=60), str))
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["channel_name"], "Final")
+
     def test_game_removed_before_end_keeps_one_session_by_public_uid(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
