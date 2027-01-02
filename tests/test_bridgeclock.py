@@ -270,6 +270,39 @@ class PictureTests(unittest.TestCase):
                 self.assertFalse(clock.targets)
                 self.assertIsNone(clock.pending)
 
+    def test_jitter_near_one_frame_keeps_the_pair_steady_during_a_join(self):
+        clock = self.clock
+        clock.joiners["mac"] = 20
+        for tick, lead in ((10, .029911), (10.25, .031911)):
+            self.report("tv", 90 + tick, 0, tick, minimum=.145)
+            self.report("xr", 90 + tick, -lead, tick, minimum=.145)
+            self.report("mac", 90 + tick, -.042, tick, minimum=.040)
+        self.assertEqual(set(clock.targets), {"mac"})
+        self.assertAlmostEqual(clock.targets["mac"][0], 90 - .040)
+        self.assertFalse(clock.advancing)
+
+    def test_mac_hold_lands_between_peers_before_spread_is_confirmed(self):
+        clock = self.clock
+        clock.joiners["mac"] = 20
+        self.report("tv", 100, minimum=.145)
+        self.report("xr", 100, -.029911, minimum=.145)
+        self.report("mac", 100, -.039443, minimum=.040)
+        self.assertIsNotNone(clock.pending)
+
+        # The Mac holds for 21.183 ms and resumes between the two peers.
+        for tick, lead in ((11, .031), (11.25, .032), (11.5, .033)):
+            self.report("tv", 90 + tick, 0, tick, minimum=.145)
+            self.report("xr", 90 + tick, -lead, tick, minimum=.145)
+            self.report("mac", 90 + tick - .021183, -.018260, tick, minimum=.040)
+            self.assertFalse(clock.targets)
+            self.assertIsNone(clock.pending)
+
+    def test_confirmed_spread_just_over_one_frame_still_corrects(self):
+        for tick in (10, 10.25):
+            self.report("tv", 90 + tick, 0, tick)
+            self.report("xr", 90 + tick, -.034, tick)
+        self.assertEqual(set(self.clock.targets), {"xr"})
+
     def test_ahead_joiner_falls_back_for_unsafe_step_legacy_or_two_outliers(self):
         for floor, lead, names in ((.145, .042, ("mac",)), (bridgeclock.LEGACY_STEP, .160, ("mac",)),
                                    (.040, .042, ("mac", "other"))):

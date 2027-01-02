@@ -3,6 +3,7 @@
 import math
 import statistics
 
+FRAME_TOLERANCE = .033 + 1e-9  # Include 33 ms after timestamp subtraction.
 LEGACY_STEP = .165  # Above the cap on declared steps.
 
 
@@ -167,9 +168,8 @@ class Pictures:
                 return
             delays[peer] = delay
         spread = max(delays.values()) - min(delays.values())
-        # A few ms of request jitter can turn an aligned 21 ms group into a
-        # 27 ms estimate. Leave a frame of tolerance.
-        if not 0.030 < spread <= 3:
+        # Request jitter can move a 30 ms estimate by a few milliseconds.
+        if not FRAME_TOLERANCE < spread <= 3:
             self.pending = None
             return
         lead = {v: max(delays.values()) - d for v, d in delays.items()}
@@ -234,7 +234,7 @@ class Pictures:
         # Otherwise everyone moves, including the last player. A margin in
         # its dead band would leave the group apart by that much again.
         # Reserve room for rate switch error beside an untouched leader.
-        # The group has already confirmed more than 30 ms of spread.
+        # Planned steps still need to clear the player's 30 ms dead band.
         if all(d <= .018 + 1e-9 or d >= self.minimum[v] for v, d in lead.items()):
             return 0
         return max(max(0.031, self.minimum[v]) - d for v, d in lead.items())
@@ -242,10 +242,11 @@ class Pictures:
     def _adjust_joiners(self, delays, now, edge, wrap, history):
         """Keep established players and newcomers already in step at 1x."""
         peers = [d for v, d in delays.items() if self.joiners.get(v, 0) <= now]
-        if not peers or max(peers) - min(peers) > 0.030:
+        if not peers or max(peers) - min(peers) > FRAME_TOLERANCE:
             return False
-        steady = {v: d for v, d in delays.items() if max(peers) - d <= 0.030 and d - min(peers) <= 0.030}
-        if max(steady.values()) - min(steady.values()) > 0.030:
+        steady = {v: d for v, d in delays.items() if max(peers) - d <= FRAME_TOLERANCE
+                  and d - min(peers) <= FRAME_TOLERANCE}
+        if max(steady.values()) - min(steady.values()) > FRAME_TOLERANCE:
             return False
         anchor = statistics.median(steady.values())
         targets = {}
