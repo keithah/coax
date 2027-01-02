@@ -815,10 +815,12 @@ paths:
           description: |
             Minimum useful rate correction in milliseconds, capped at 145. Send only with
             actual frame samples. Ignored on wait and without X-Coax-Frames.
-            After confirming drift above 30 ms, the server adds only enough shared
-            delay for every moving player to exceed 30 ms and meet its minimum.
-            A lead above 18 ms but below the player's minimum also requires shared
-            delay once the group exceeds 30 ms, allowing for rate switch error.
+            The server starts correcting confirmed picture drift above 33 ms.
+            It can adjust a newcomer alone when the other viewers are in sync.
+            For group corrections, it adds enough shared delay for each moving
+            player to exceed 30 ms and meet its minimum. A lead above 18 ms but
+            below the player's minimum also requires shared delay during group
+            correction to allow for rate switch error.
             Use 40 for Mac and 145 for iOS and tvOS. Omitting the parameter uses 165 ms.
           schema: {type: integer, minimum: 0}
         - name: X-Coax-Frames
