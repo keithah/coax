@@ -5,6 +5,7 @@ Quality uses the names and units of CMCD version 2 (CTA-5004-B), each value a pl
 """
 from contextlib import closing
 from dataclasses import dataclass
+import errno
 import ipaddress
 import json
 import logging
@@ -251,7 +252,10 @@ class Plays:
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
         except (OSError, sqlite3.Error) as exc:
             code = getattr(exc, "sqlite_errorcode", 0) or 0
-            if (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            # Retry temporary storage failures within the same bounded window as lock
+            # contention. Repeated writes cannot repair corrupt or read-only databases.
+            if ((code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR)
+                    or getattr(exc, "errno", None) in (errno.ENOSPC, errno.EAGAIN, errno.EINTR, errno.EIO)):
                 self._retry_busy(key, row, retry_write)
             with self._lock:
                 if time.monotonic() < self._warn_after:
@@ -355,9 +359,13 @@ class Plays:
     def history(self, device, now, days):
         with self._lock:
             self._start_writer()
-        if not self.history_path or not os.path.exists(self.history_path):
+        if not self.history_path:
             return []
         try:
+            try:
+                os.stat(self.history_path)
+            except FileNotFoundError:
+                return []
             with closing(sqlite3.connect(self.history_path, timeout=0.2)) as db:
                 # A first writer creates the private file before committing the schema.
                 # An uninitialized database has no history. A missing table in an
@@ -370,13 +378,15 @@ class Plays:
                     """SELECT started, kind, channel_name, title, cast(round(watched_s) as integer) AS watched_s FROM plays
                        WHERE device=? AND started>=? AND watched_s>=10 AND (finished OR seen<=?)""",
                     (device["id"], now - days * 86400, now - PLAY_FOR))]
-        except sqlite3.Error as exc:
+        except (OSError, sqlite3.Error) as exc:
             raise HistoryUnavailable from exc
 
-    def missing_program(self, user, device, ip, play):
+    def needs_history_program(self, user, device, ip, play):
+        if not self.history_path or not device or (self._registered and not self._registered(device["id"])):
+            return False
         with self._lock:
             row = self._plays.get(self._key(user, device, ip, play))
-            return not row or row["program"] is None
+            return bool(row and row["state"] == "ended" and row["program"] is None)
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""

@@ -3470,7 +3470,7 @@ class Handler(BaseHTTPRequestHandler):
             # An end may be the first report. Read the guide after answering, and only
             # attach a title if one program covers the reported interval.
             if (end_time and failed is not None and report.get("elapsed", 0) >= 10
-                    and self.app.playing.missing_program(*me, report["play"])):
+                    and self.app.playing.needs_history_program(*me, report["play"])):
                 program = self._program_now(int(what))
                 if program and program["start"] <= end_time - report["elapsed"] and end_time < program["end"]:
                     self.app.playing.set_program(*me, report["play"], target, program, ended=True)

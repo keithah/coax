@@ -1,4 +1,5 @@
 """What coax's apps report as playing (POST /client/v1/playing), and how Status shows it."""
+import errno
 import os
 import sqlite3
 import tempfile
@@ -285,6 +286,23 @@ class HistoryTests(unittest.TestCase):
             writes[0]()
             self.assertFalse(os.path.exists(plays.history_path))
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
+
+    def test_storage_error_is_distinct_from_missing_history(self):
+        plays = playing.Plays("history.db")
+        with mock.patch("os.stat", side_effect=PermissionError("access denied")), self.assertRaises(playing.HistoryUnavailable):
+            plays.history({"id": "one", "name": "TV"}, time.time(), 1)
+
+    def test_temporary_disk_full_retries_a_final_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            with mock.patch("os.open", side_effect=OSError(errno.ENOSPC, "full")), self.assertLogs("coax.playing", "WARNING"):
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
+            deadline = time.monotonic() + 5
+            while not plays.history(device, time.time(), 1) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
 
     def test_first_history_read_before_schema_commit_is_empty(self):
         with tempfile.TemporaryDirectory() as folder:
