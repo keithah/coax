@@ -1270,7 +1270,7 @@ class LineHold:
 
 class Hub:
     BRIDGE_PLAN = 5
-    BREAK_RETRIES = 10
+    BREAK_RETRIES = 60
 
     def __init__(self, get_config, stream_url=None, engine_command=None, stream_probe=None):
         self._get_config = get_config
@@ -1281,7 +1281,7 @@ class Hub:
         self._lock = threading.Lock()   # guards _slots and _sessions (ah4c tunerLock)
         self._slots = {}                # (provider_id, line_id) -> [Session]
         self._sessions = []
-        self._break_retries = {}  # viewer -> (feed, last poll, retries)
+        self._break_retries = {}  # viewer -> (play, last poll, feed, latest date, retries, stalled polls)
         self._bridge_checks = {}  # viewer -> latest check, including checks that yield no plan
         self._bridge_plans = {}  # viewer -> (expiry, channel id, feed, session id or None to start, pin, play, arrival, playlist guard, unmarked)
         self._arrivals = {}   # short gap between a player's bridge check and its first manifest or tune
@@ -1670,18 +1670,25 @@ class Hub:
                     break
         return victim is not None, victim
 
-    def bridge_retry(self, feed, viewer):
+    def bridge_retry(self, feed, viewer, play, date, check):
         """Bound fast polls even when a player pauses or the bridge never marks this break."""
         with self._lock:
+            if not self._current_check_locked(viewer, check):
+                return False
             if not any(not getattr(s, "transcoded", False) and (not s.share or not s.share.ended)
                        for s in self._bridges_locked(feed)):
                 return False
             now = time.monotonic()
             self._break_retries = {v: row for v, row in self._break_retries.items() if now - row[1] < 10}
-            previous, _, count = self._break_retries.get(viewer, (feed, now, 0))
-            count = count + 1 if previous == feed else 1
-            self._break_retries[viewer] = (feed, now, count)
-            return count <= self.BREAK_RETRIES
+            row = self._break_retries.get(viewer)
+            if row and row[0] is play and row[2] == feed:
+                latest, count, stalled = row[3:]
+                stalled = stalled + 1 if date <= latest else 1
+                date = max(date, latest)
+            else:
+                count, stalled = 0, 1
+            self._break_retries[viewer] = (play, now, feed, date, count + 1, stalled)
+            return count < self.BREAK_RETRIES and stalled <= 10
 
     def begin_bridge_check(self, viewer):
         """Invalidate earlier decisions before leaving the lock to inspect the route or picture."""

@@ -569,58 +569,84 @@ class Ads:
 
     def _announced(self, viewer, source):
         """[[start, end or None]], as times of day."""
-        with self._lock:
-            if self._sources.get(viewer) is not source:
-                return []
-            source["evidence"]["pending"] += 1
-        try:
-            return self._read_playlist(source)
-        finally:
+        with source["lock"]:
             with self._lock:
-                source["evidence"]["pending"] -= 1
+                if self._sources.get(viewer) is not source:
+                    return []
+                if time.monotonic() - source["read"] < EVERY - 1:
+                    return source["spans"]
+                # Only downloads can add evidence. A reader waiting for this
+                # same playlist will normally just take the cached result.
+                source["evidence"]["pending"] += 1
+            try:
+                return self._read_playlist(source)
+            finally:
+                with self._lock:
+                    source["evidence"]["pending"] -= 1
 
     def _read_playlist(self, source):
-        with source["lock"]:
-            if time.monotonic() - source["read"] < EVERY - 1:
-                return source["spans"]
-            end = time.monotonic() + DEADLINE
-            try:
-                for _ in range(2):      # the master playlist, once, and a version of it
-                    _code, body, at, _part = renditions.read(source["provider"], source["media"] or source["url"], source["url"], MOST,
-                                                             proxies=source["proxies"], cookies=source["cookies"], seconds=max(end - time.monotonic(), 0.5))
-                    text = body.decode("utf-8-sig", "replace")
-                    lines = [line.strip() for line in text.splitlines()]
-                    version = next((after for tag, after in zip(lines, lines[1:]) if tag.startswith("#EXT-X-STREAM-INF:")), None)
-                    if not version:
-                        break
-                    source["media"] = urljoin(at, version)
-                if "<MPD" in text[:4096]:
-                    # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                    if _dash_cues(body):
-                        source["evidence"]["marked"] = True
-                    source.update(dash=True, read=time.monotonic(), spans=[], failed=False)
-                    return []
-                if not text.lstrip().startswith("#EXTM3U"):
-                    raise ValueError("no playlist")
-                source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
-                # A cue may scroll out of the playlist before another viewer arrives.
-                if (source["spans"] or any(source["marks"].of.values())
-                        or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
-                               for r in source["marks"].ranges.values())
-                        or _playlist_cues(lines, source["marks"].starts_in_program, source["programs"])):
+        end = time.monotonic() + DEADLINE
+        try:
+            for _ in range(2):      # the master playlist, once, and a version of it
+                _code, body, at, _part = renditions.read(source["provider"], source["media"] or source["url"], source["url"], MOST,
+                                                         proxies=source["proxies"], cookies=source["cookies"], seconds=max(end - time.monotonic(), 0.5))
+                text = body.decode("utf-8-sig", "replace")
+                lines = [line.strip() for line in text.splitlines()]
+                version = next((after for tag, after in zip(lines, lines[1:]) if tag.startswith("#EXT-X-STREAM-INF:")), None)
+                if not version:
+                    break
+                source["media"] = urljoin(at, version)
+            if "<MPD" in text[:4096]:
+                # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
+                if _dash_cues(body):
                     source["evidence"]["marked"] = True
-            except (renditions.RenditionError, ValueError) as exc:
-                if not source["failed"]:
-                    log.info("could not look for ads in a protected stream's playlist: %s",
-                             exc if isinstance(exc, renditions.RenditionError) else "it cannot be read")
-                else:
-                    source["spans"] = [s for s in source["spans"] if s[1] is not None]      # nobody would see it end
-                    source["programs"].clear()
-                    source["marks"] = admarks.Marks()       # the next address can count its segments from elsewhere
-                source["media"] = None      # that address can have run out
-                source["failed"] = True
-            source["read"] = time.monotonic()
-            return source["spans"]
+                source.update(dash=True, read=time.monotonic(), spans=[], failed=False)
+                return []
+            if not text.lstrip().startswith("#EXTM3U"):
+                raise ValueError("no playlist")
+            source["spans"], source["failed"] = of_hls(source["marks"], text, source["spans"]), False
+            # A cue may scroll out of the playlist before another viewer arrives.
+            if (source["spans"] or any(source["marks"].of.values())
+                    or any(r[2] and r[1] != 0 and (r[1] or 0) <= admarks.LONGEST
+                           for r in source["marks"].ranges.values())
+                    or _playlist_cues(lines, source["marks"].starts_in_program, source["programs"])):
+                source["evidence"]["marked"] = True
+        except (renditions.RenditionError, ValueError) as exc:
+            if not source["failed"]:
+                log.info("could not look for ads in a protected stream's playlist: %s",
+                         exc if isinstance(exc, renditions.RenditionError) else "it cannot be read")
+            else:
+                source["spans"] = [s for s in source["spans"] if s[1] is not None]      # nobody would see it end
+                source["programs"].clear()
+                source["marks"] = admarks.Marks()       # the next address can count its segments from elsewhere
+            source["media"] = None      # that address can have run out
+            source["failed"] = True
+        source["read"] = time.monotonic()
+        return source["spans"]
+
+    def retry_left(self, viewer, uid, play, date, left):
+        """Polling advice only. A missed check cannot extend the last dated break or approve a tune."""
+        with self._lock:
+            source = self._sources.get(viewer)
+            if (date is None or not source or source["uid"] != uid or source["play"] is not play
+                    or source["feed"] != play["source"] or source.get("dash")):
+                return 0
+            evidence = source["evidence"]
+            now = time.monotonic()
+            if left is not None:
+                evidence["retry"] = (date, date + left, now + left)
+                return left
+            if "retry" not in evidence:
+                return 0
+            previous, end, deadline = evidence["retry"]
+            if date <= previous:
+                return 0
+            if not (source["failed"] or evidence["pending"] or not source["read"]):
+                # A successful read can shorten the break or show a return to program.
+                end = min(end, max((stop for start, stop in source["spans"]
+                                    if start <= date and stop is not None and date < stop), default=date))
+            evidence["retry"] = (date, end, deadline)
+            return min(end - date, deadline - now)
 
     def handoff(self, viewer, uid, date):
         """(may switch, seconds left). No countdown without a dated source break. Never use caption guesses."""

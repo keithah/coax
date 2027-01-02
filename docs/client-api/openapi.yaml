@@ -776,9 +776,11 @@ paths:
         On failure resume direct playback.
         On warming, another device is starting the tune. Check again after a second for up to ten seconds.
         During direct playback check every ten seconds with playing=1 and the date of the displayed picture.
-        With watch_break=1, warming during direct playback means a source break is active
-        but the bridge cannot switch yet. Check again after a second using a fresh picture date.
-        After ten fast retries, resume normal polling. Warming also ends when fewer than seven
+        With watch_break=1, warming during direct playback asks for another check after one
+        second using a fresh picture date. A failed check can still prompt a retry within a
+        previously confirmed break on the same play and feed while the picture date advances.
+        Resume normal polling after 60 fast retries or ten with a stalled picture.
+        Warming also ends when fewer than seven
         seconds remain, the break or matching bridge disappears, or the bridge transcodes the video.
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated
         break with at least six seconds left. A matching bridge countdown selects a buffered keyframe for

@@ -3229,11 +3229,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 raise bad_request("date must be seconds since the epoch")
             allowed, left, guard = self.app.ads.prepare_handoff(viewer, int(uid), date, play)
-            if not allowed or choice == "direct":
-                choice = "direct"
-            elif choice != "ready" or not self.app.hub.bridge_handoff(found[0]["id"], source, viewer, left, play, check=check, guard=guard):
-                retry = (left is not None and left >= self.BREAK_RETRY_MIN and self.query.get("watch_break") == "1"
-                         and self.app.hub.bridge_retry(source, viewer))
+            if choice == "direct":
+                return {"bridge": "direct"}
+            if not allowed or choice != "ready" or not self.app.hub.bridge_handoff(
+                    found[0]["id"], source, viewer, left, play, check=check, guard=guard):
+                retry = (self.query.get("watch_break") == "1" and play is not None
+                         and relay.current(viewer) is play and play["source"] == source
+                         and self.app.ads.retry_left(viewer, int(uid), play, date, left) >= self.BREAK_RETRY_MIN
+                         and self.app.hub.bridge_retry(source, viewer, play, date, check))
                 choice = "warming" if retry else "direct"
         return {"bridge": choice}
 

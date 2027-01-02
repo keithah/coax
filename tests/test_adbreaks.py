@@ -762,6 +762,42 @@ class AdsTests(RelayCase):
         session.no_video = 0
         self.assertEqual(self.ask("GET", path + str(NOON + 42), self.token)[1]["bridge"], "ready")
 
+    def watch_break(self, left):
+        path = "/channels/3/bridge?playing=1&watch_break=1&date=" + str(NOON + 80 - left)
+        return self.ask("GET", path, self.token)[1]["bridge"]
+
+    def test_late_bridge_mark_after_transient_source_failures(self):
+        media = playlist(18, {4: "#EXT-X-CUE-OUT:60", 16: "#EXT-X-CUE-IN"})
+        self.media = media
+        stream = self.playing_bridge(tables() + picture(700))
+        mark = adbreaks.admarks._sei("one", None)
+        for left in range(50, 9, -1):
+            self.clock += 1
+            self.media = renditions.RenditionError("unavailable") if left in (38, 14) else media
+            if left == 14:
+                stream._keep(picture(735.44, more=mark))  # first mark at 14.56 seconds left
+            stream._keep(picture(750 - left, more=mark if left <= 14 else b""))
+            if left == 10:
+                self.assertEqual(self.watch_break(left), "ready")
+            else:
+                self.assertEqual(self.watch_break(left), "warming", left)
+                self.assertFalse(self.app.hub._bridge_plans)
+        self.join_bridge()
+
+    def test_denied_retry_requires_advancing_date_and_same_play(self):
+        self.media = playlist(18, {4: "#EXT-X-CUE-OUT:60", 16: "#EXT-X-CUE-IN"})
+        self.playing_bridge(tables() + picture(700))
+        self.assertEqual(self.watch_break(50), "warming")
+        self.media = renditions.RenditionError("unavailable")
+        self.clock += 4
+        self.assertEqual(self.watch_break(50), "direct")
+        self.assertEqual(self.watch_break(46), "warming")
+        self.assertEqual(self.bridge(NOON + 35), "direct")
+        self.assertEqual(self.watch_break(6), "direct")
+        self.assertFalse(self.app.hub._bridge_plans)
+        self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
+        self.assertEqual(self.watch_break(45), "direct")
+
     def test_unmarked_bridge_retries_are_bounded_and_skip_transcodes(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         stream = self.playing_bridge(tables() + picture(701))

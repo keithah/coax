@@ -294,8 +294,10 @@ their last-seen time on the next start).
    A shareable direct tune checks `/client/v1/channels/{uid}/bridge` on arrival and during playback. The third
    device (second for a two-stream source) starts the bridge if free. A five-second, single-use `bridge=1`
    tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
-   With `watch_break=1`, a dated break with at least seven seconds left can prompt up to ten
+   With `watch_break=1`, a dated break with at least seven seconds left can prompt up to 60
    one-second retries while the matching bridge starts, recovers or waits for matching video.
+   A stalled picture gets ten. A missed check can prompt another only within the confirmed window
+   while the picture date advances on the same direct play and feed.
    Warming grants no tune. Only the tune may displace a browser watch or line hold.
    `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds
    of marked video ahead of the join point. A stale tune returns 409 and the app resumes direct playback.
