@@ -299,7 +299,7 @@ their last-seen time on the next start).
    tune binds the device to that feed. Playing devices wait for video and, with ad cues, a dated source break.
    With `watch_break=1`, a dated break with at least seven seconds left can prompt up to 60
    one-second retries while the matching bridge starts, recovers or waits for matching video.
-   A stalled picture gets ten. A missed check can prompt another only within the confirmed window
+   At most ten of those 60 can share the same latest picture date in a row. A missed check can prompt another only within the confirmed window
    while the picture date advances on the same direct play and feed.
    Warming grants no tune. Only the tune may displace a browser watch or line hold.
    `Share.handoff` matches countdowns or, when the bridge omits the countdown, requires four seconds

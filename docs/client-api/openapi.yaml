@@ -779,7 +779,7 @@ paths:
         With watch_break=1, warming during direct playback asks for another check after one
         second using a fresh picture date. A failed check can still prompt a retry within a
         previously confirmed break on the same play and feed while the picture date advances.
-        Resume normal polling after 60 fast retries or ten with a stalled picture.
+        Resume normal polling after 60 fast retries total or ten consecutive retries at the same latest picture date, whichever comes first.
         Warming also ends when fewer than seven
         seconds remain, the break or matching bridge disappears, or the bridge transcodes the video.
         Switch only on ready. Keep the play id. When source cues are present the server waits for a dated

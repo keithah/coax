@@ -809,6 +809,16 @@ class AdsTests(RelayCase):
             self.assertEqual(self.ask("GET", path, self.token)[1]["bridge"], expected)
         self.assertFalse(self.app.hub._bridge_plans)
 
+    def test_advancing_the_picture_resets_only_the_stall_limit(self):
+        self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
+        self.playing_bridge(tables() + picture(701))
+        path = "/channels/3/bridge?playing=1&watch_break=1&date="
+        for offset in range(30, 36):
+            for _ in range(10):
+                self.assertEqual(self.ask("GET", path + str(NOON + offset), self.token)[1]["bridge"], "warming")
+        self.assertEqual(self.ask("GET", path + str(NOON + 36), self.token)[1]["bridge"], "direct")
+        self.assertFalse(self.app.hub._bridge_plans)
+
     def test_buffered_ad_can_cover_an_empty_engine_reserve(self):
         self.media = playlist(15, {4: "#EXT-X-CUE-OUT:30", 10: "#EXT-X-CUE-IN"})
         stream = self.playing_bridge(tables() + picture(701, more=adbreaks.admarks._sei("one", 20)))
