@@ -14,6 +14,10 @@ info:
     Authorization header to `/client/v1/server`, `/client/v1/login`, `/client/v1/link/start` and
     `/client/v1/link/poll`.
 
+    Authenticated clients may send the optional `X-Coax-Platform` header for device display only.
+    Recognized labels are iOS, iPadOS, tvOS, macOS, Android, Android TV, Fire TV, Windows, Linux, Web TV,
+    LG, Samsung and Kodi. Unknown values are ignored. Omit it on open routes.
+
     A clear stream's address (`kind` hls or ts) takes the same header. For a player that cannot send it with every
     request (AirPlay), ask an hls address with the header and `?t=1`: the playlists then carry a `t=` of their own in
     every variant, init and segment address, and those need no header. It is good for that channel only, for 6 hours
@@ -856,6 +860,11 @@ paths:
         `q` when it is over. Another channel is another play: end the old one first. One play at a time, in order, and
         never let a failed report touch the playback: no retry, the next one says it all. A play without a report for 90
         seconds is over for coax.
+
+        Registered devices keep session times, channel names and program titles on the server for up to a year.
+        Managers and admins can read this history. Removal of the device also removes its history.
+        Send a fresh play ID for each tune. The optional elapsed time corrects the session duration after a restart.
+        Sessions shorter than ten seconds do not appear in statistics. Diagnostic figures stay in memory.
 
         Quality has the names and units of CMCD version 2 (CTA-5004-B), each value a plain number. Leave out what the
         player does not know; never send a guess. An unknown field is ignored, and so is a figure that is no number.

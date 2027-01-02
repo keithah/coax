@@ -3747,6 +3747,19 @@ class Hub:
             log.exception("could not list the streams of channel %s for the Status page", s.channel_id)
             return []
 
+    def stop_viewer(self, viewer_id):
+        """Disconnect one response. A later tune, even from the same device, has a different id."""
+        with self._lock:
+            for s in self._sessions:
+                if s.closed:
+                    continue
+                for v in s.share.live:
+                    if viewer_id and v.viewer_id == viewer_id and not v.cut:
+                        v.drop()
+                        log.info("[%s] disconnected one viewer from the Status page", s.name)
+                        return
+        raise LookupError("This viewer is no longer connected.")
+
     def stop(self, channel_id, instance=0):
         """End a playing session now (the Status page's Stop button): its engine goes and its line is released.
         The DVR sees the stream end. Returns the channel's name."""
@@ -4159,7 +4172,10 @@ class Hub:
                 "engine_pid": proc.pid if proc is not None and proc.poll() is None else None,
                 "clients": [{"ip": v.client_ip, "user_agent": v.user_agent, "connected": round(now - v.started_at, 1),
                              "bytes": v.bytes_out, "channel_id": v.channel_id, "device_id": getattr(v, "device", None),
+                             **({"viewer_id": v.viewer_id, "viewer_user": v.viewer_user, "device": v.viewer_device}
+                                if getattr(v, "viewer_id", None) and not v.cut else {}),
                              **({"channel": v.name} if v.channel_id != s.channel_id else {}),
+                             **({"output_step": v.engine.quality or ""} if getattr(v, "limit", None) else {}),
                              **({"quality": v.engine.quality} if getattr(v, "limit", None) not in (None, quality.OPEN) and v.engine.quality else {})}
                             for v in s.share.live or [s]],
             })
@@ -4169,6 +4185,8 @@ class Hub:
                 out[-1]["game"] = s.game
             if isinstance(s, WatchSession):
                 out[-1]["kind"] = "watch"
+                for client in out[-1]["clients"]:
+                    client.update(platform=getattr(s, "viewer_platform", "Web"), viewer_user=getattr(s, "viewer_user", "") or "Browser")
         out.sort(key=lambda item: str(item["channel"]))
         return out
 

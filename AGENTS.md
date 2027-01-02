@@ -1433,11 +1433,13 @@ Stream ids, URLs and credentials never reach the browser.
   reports nothing: a report takes that row away (`Relay.reported`), keeps the play counted toward its source's limit
   (`Relay.held`) and gives the place back when it says the play is over.
 - `POST /client/v1/playing` (`app/playing.py`, `server.h_client_playing`): an app's report of its play every `playing.EVERY`
-  seconds (`capabilities.playing`) and at each change, in CMCD version 2 names. In memory only, gone 90 seconds after the last
+  seconds (`capabilities.playing`) and at each change, in CMCD version 2 names. Live details stay in memory, gone 90 seconds after the last
   one (`PLAY_FOR`); an ended play stays unlisted that long, so a late report does not bring it back. A wrong figure is dropped,
   never the report. `playing.join` puts the play of a clear channel on the viewer its device opened, else on one at its address
   (`clients[].app`), or adds a viewer to the channel's session (HLS players share one); protected ones and recordings are rows of `drm_plays`. The program
-  is read from the guide after the answer went out, once per program. Reports are no change in the audit and never move a stream.
+  is read from the guide after the answer went out, once per program. Registered devices keep session totals and titles
+  in device-history.db for a year, outside backups like devices.json. Revoking a device drops its history. Daily cleanup expires old sessions.
+  GET /api/dvr/history?coax=<device ID> reads them. X-Coax-Platform is an optional display hint. Reports are no change in the audit and never move a stream.
   When FairPlay falls back to TS or HLS, an app may include `fairplay_fallback` while a live channel starts, plays or rebuffers.
   Coax logs the route, step and numeric error codes of up to two attempts once per tracked play. Invalid attempts get a fixed
   label. The warning does not mark the play as failed or appear in Status. Problem reports hide the device name in this line.

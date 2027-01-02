@@ -280,6 +280,9 @@ class Viewer:
         self.name = channel_cfg.get("name") or str(self.channel_id)
         self.game = channel_cfg.get("game")
         self.client_ip, self.user_agent = client_ip, user_agent
+        self.viewer_id = None     # only an individual MPEG-TS response can be disconnected by Status
+        self.viewer_user = None
+        self.viewer_device = None
         self.device = None          # the id of the coax device that opened it, set by the server
         self.started_at = time.time()
         self.bytes_out = 0

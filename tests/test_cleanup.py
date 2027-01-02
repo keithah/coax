@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from app import cleanup
 
@@ -17,6 +18,15 @@ def touch(path, age=0):
 
 
 class CleanupTest(unittest.TestCase):
+    def test_daily_history_cleanup_survives_a_failure(self):
+        stop, prune = mock.Mock(), mock.Mock(side_effect=[RuntimeError("broken"), None])
+        stop.is_set.side_effect = [False, False, True]
+        with mock.patch.object(cleanup, "_STOP", stop), mock.patch.object(cleanup, "run", return_value=1), \
+                mock.patch.object(cleanup.threading, "Thread") as worker, self.assertLogs(cleanup.log, "ERROR"):
+            cleanup.start(mock.Mock(), "/data", prune_history=prune)
+            worker.call_args.kwargs["target"]()
+        self.assertEqual(prune.call_count, 2)
+
     def test_daily_recording_limits_use_the_configured_folder(self):
         from app.recordings.store import PLAYBACK_GRACE, Store
         with tempfile.TemporaryDirectory() as root:

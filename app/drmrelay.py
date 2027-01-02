@@ -637,7 +637,7 @@ class Relay:
             self._drop_ended(time.monotonic())
             return [(k, p["channel"], *p["source"]) for k, p in self._plays.items() if p["source"]]
 
-    def note(self, user, device, ip, uid, channel, system, source=None, asked=0):
+    def note(self, user, device, ip, uid, channel, system, source=None, asked=0, *, home_user=False):
         """A device starts a play of source (provider id, stream id), or got a manifest or a key. It plays one channel at
         a time, so another channel takes its row. asked: when this was asked for (monotonic); an answer to a player the
         device has left since is no play."""
@@ -654,7 +654,7 @@ class Relay:
             elif not asked:     # started once more: when the first start fails, this one stays (ended)
                 play = self._plays[key] = dict(play, app_before=play.get("app"))
                 play.pop("app", None)
-            play.update(user=user, device=device["name"] if device else "", client_ip=ip, channel=channel,
+            play.update(user=user, home_user=home_user, coax_device=device["id"] if device else None, device=device["name"] if device else "", client_ip=ip, channel=channel,
                         system=system, source=source, seen=now)
             return play
 

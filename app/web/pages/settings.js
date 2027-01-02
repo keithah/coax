@@ -353,10 +353,12 @@ function dvrAdminClientMatches(c, q) {
 function dvrAdminClientRowHtml(c, editorHtml) {
   const cid = dvrAdminClientId(c);
   const name = dvrAdminClientName(c);
+  const host = dvrAdminField(c, "hostname");
+  const title = host ? `<a class="dvr-device-link" data-dvrstats="${esc(cid)}" href="#/dvr?device=${encodeURIComponent(host)}">${esc(name)}</a>` : esc(name);
   const sub = [dvrAdminField(c, "device"), dvrAdminField(c, "platform")].filter(Boolean).join(" · ");
   const seen = dvrAdminClientSeen(c);
   const conn = c && c.connected ? `<span class="badge badge-ok"><span class="dot"></span>Connected</span>` : `<span class="badge">Not connected</span>`;
-  return `<div><div class="row row-wrap" style="gap:8px;justify-content:space-between;cursor:pointer" data-dvrclient="${esc(cid)}" role="button" tabindex="0" aria-label="Show settings for ${esc(name)}"><div style="min-width:0"><strong>${esc(name)}</strong>${sub ? ` <span class="faint small">${esc(sub)}</span>` : ""}${seen ? `<div class="faint small">Last seen ${esc(seen)}</div>` : ""}</div><div>${conn}</div></div>${editorHtml || ""}</div>`;
+  return `<div><div class="row row-wrap" style="gap:8px;justify-content:space-between"><div style="min-width:0"><strong>${title}</strong>${sub ? ` <span class="faint small">${esc(sub)}</span>` : ""}${seen ? `<div class="faint small">Last seen ${esc(seen)}</div>` : ""}</div><div>${conn} <button type="button" class="btn btn-sm" data-dvrclient="${esc(cid)}" aria-label="Show settings for ${esc(name)}">Settings</button></div></div>${editorHtml || ""}</div>`;
 }
 function dvrAdminClientsListHtml(data, q, openCid, editorFor) {
   if (!data) return `<p class="faint small" style="margin:0">Reading clients…</p>`;
@@ -366,7 +368,7 @@ function dvrAdminClientsListHtml(data, q, openCid, editorFor) {
   const row = (c) => dvrAdminClientRowHtml(c, dvrAdminClientId(c) === openCid ? editorFor(c) : "");
   const querying = String(q || "").trim();
   const shown = all.filter((c) => dvrAdminClientMatches(c, q));
-  const intro = `<p class="faint small" style="margin:0">${plural(total, "client")} in the registry — connected first, then most recently seen. Click a client to read its settings.</p>`;
+  const intro = `<p class="faint small" style="margin:0">${plural(total, "client")} in the registry — connected first, then most recently seen. Select a name for viewing stats or Settings to manage the client.</p>`;
   if (querying) {
     if (!shown.length) return `${intro}<p class="faint small" style="margin:0">No clients match “${esc(querying)}”.</p>`;
     return `${intro}<div class="stack" style="gap:8px">${shown.map(row).join("")}</div>`;
@@ -466,7 +468,7 @@ function dvrAdminClientEditorHtml(c, mine, glob, error, globalError, loading, fo
   return `<div class="stack" style="gap:8px;margin:8px 0 4px;padding:10px 12px;border:1px solid var(--border);border-radius:10px" data-dvrclienteditor="${esc(forCid || dvrAdminClientId(c))}"><p class="small" style="margin:0"><strong>${esc(name)}</strong></p><div class="row row-wrap" style="gap:6px 14px">${fields}</div>${top}${body}</div>`;
 }
 function dvrAdminClientsHtml(data, error, q, openCid, editorFor) {
-  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Click a client to read its settings. An admin can rename or remove it and change its settings there.", "clients");
+  const head = dvrAdminHead("Channels DVR clients", "Every client in the DVR registry — connected and most recently seen first, the rest folded away. Select a name for viewing stats or Settings to manage the client. An admin can rename or remove it and change its settings there.", "clients");
   let body = "";
   if (error) body = dvrAdminErrorHtml("Clients", error);
   else body = `<div class="field"><label for="dvrAdminClientSearch">Search clients</label><input class="input" id="dvrAdminClientSearch" data-dvrclientq type="search" value="${esc(q || "")}" placeholder="Name, device or platform" autocomplete="off"></div><div id="dvrAdminClientList">${dvrAdminClientsListHtml(data, q, openCid, editorFor)}</div>`;
@@ -534,7 +536,7 @@ function replaceDvrSection(el, html, section = el) {
     return;
   }
   // Client rows and editor fields have their own restoration after the disclosure opens.
-  if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient]")) return;
+  if (!active || active.closest("[data-dvrclienteditor], [data-dvrclient], [data-dvrstats]")) return;
   let next;
   if (active.matches("[data-dvrclientq]")) {
     next = el.querySelector("[data-dvrclientq]");
@@ -579,14 +581,15 @@ function replaceDvrClients(el, html) {
   // Search results and read errors temporarily remove the disclosure.
   if (previous) dvrAdminAwayOpen = previous.open;
   const current = el.ownerDocument.activeElement;
-  const focused = current && el.contains(current) && current.dataset.dvrclient;
+  const field = current?.dataset?.dvrstats ? "dvrstats" : "dvrclient";
+  const focused = current && el.contains(current) && current.dataset[field];
   replaceDvrSection(el, html);
   const away = el.querySelector("details");
   // Reveal an editor entering this group, but respect a collapse around the same editor.
   const editor = editorId(away);
   if (away && (dvrAdminAwayOpen || (editor && editor !== oldEditor))) away.open = true;
   if (focused) {
-    const row = [...el.querySelectorAll("[data-dvrclient]")].find((r) => r.dataset.dvrclient === focused);
+    const row = [...el.querySelectorAll(`[data-${field}]`)].find((r) => r.dataset[field] === focused);
     if (row && away?.contains(row)) away.open = true;
     if (row) row.focus({ preventScroll: true });
     else focusDvrRefresh(root?.querySelector("#dvrAdminClients"));
@@ -2191,8 +2194,8 @@ function wireExtra() {
 // ---------- Access: devices signed in to coax's own apps (kept in /data/devices.json) ----------
 const DEVICE_KIND = { app: "App", tv: "TV", home: "Home device" };
 export function deviceRow(d) {
-  return `<div class="line-row dv-row"><div style="min-width:0"><div class="ac-name" title="${esc(d.name)}">${esc(d.name)}</div>
-      <div class="faint small" style="overflow-wrap:anywhere">${esc(DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.user)} · last used ${esc(fmtAgo(d.used))}</div></div>
+  return `<div class="line-row dv-row"><div style="min-width:0"><a class="ac-name dvr-device-link" href="#/dvr?coax=${encodeURIComponent(d.id)}" title="${esc(d.name)}">${esc(d.name)}</a>
+      <div class="faint small" style="overflow-wrap:anywhere">${esc(d.platform || DEVICE_KIND[d.kind] || d.kind)} · ${esc(d.user)} · last used ${esc(fmtAgo(d.used))}</div></div>
       <button type="button" class="btn btn-sm btn-danger" data-dvrevoke="${esc(d.id)}" data-n="${esc(d.name)}" aria-label="Revoke ${esc(d.name)}">Revoke</button></div>`;
 }
 let devicesHtml = "", devicesGen = 0;
