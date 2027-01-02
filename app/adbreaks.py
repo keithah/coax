@@ -125,7 +125,7 @@ def _playlist_cues(lines, skip_return=False, programs=None):
 
 def _dash_cues(body):
     # A namespace alone can be on every channel, including channels without ads.
-    return bool(re.search(rb"""(?:<(?:[\w.-]+:)?(?:Inband)?EventStream\b[^>]*\bschemeIdUri\s*=\s*["'][^"']*scte|<(?:[\w.-]+:)?(?:Signal|SpliceInfoSection)\b)""",
+    return bool(re.search(rb"""(?:<(?:[^\s<>/:]+:)?(?:Inband)?EventStream\b[^>]*\bschemeIdUri\s*=\s*["'][^"']*scte|<(?:[^\s<>/:]+:)?(?:Signal|SpliceInfoSection)\b)""",
                           body, re.I))
 
 
@@ -609,7 +609,9 @@ class Ads:
                 if root.tag.rsplit("}", 1)[-1] != "MPD":
                     raise ValueError("no playlist")
                 # shortcut: no DASH. Its cues were 12 s off the same channel's HLS (Peacock, Dec 28, 2026); see why first.
-                if _dash_cues(body):
+                if _dash_cues(body) or any(
+                        element.tag.rsplit("}", 1)[-1] in ("EventStream", "InbandEventStream")
+                        and "scte" in element.get("schemeIdUri", "").lower() for element in root.iter()):
                     source["evidence"]["marked"] = True
                 source.update(dash=True, read=time.monotonic(), spans=[], failed=False)
                 return []
