@@ -297,6 +297,20 @@ class HistoryTests(unittest.TestCase):
             finally:
                 db.close()
 
+    def test_final_report_retries_inline_if_no_worker_can_start(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            busy = sqlite3.OperationalError("busy")
+            busy.sqlite_errorcode = sqlite3.SQLITE_BUSY
+            connect = sqlite3.connect
+            with mock.patch.object(sqlite3, "connect", side_effect=[busy, connect(plays.history_path)]), \
+                    mock.patch("threading.Thread.start", side_effect=RuntimeError("no threads")), \
+                    self.assertLogs("coax.playing", "WARNING"):
+                plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
+
     def test_failed_worker_start_does_not_disable_future_retries(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))
@@ -541,6 +555,19 @@ class HistoryTests(unittest.TestCase):
             saved = plays.history(device, 4900, 1)[0]
             self.assertEqual((saved["started"], saved["watched_s"]), (5000, 40))
 
+
+    def test_account_rename_does_not_let_a_heartbeat_reopen_a_finished_play(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            args = (device, "127.0.0.1", ("channel", "3"), "News")
+            deferred = []
+            plays.note("Old", *args, playing.read(report(elapsed=0), str), defer=deferred)
+            plays.note("New", *args, playing.read(report("e", elapsed=15), str))
+            deferred[0]()
+            self.assertEqual(plays.rows(), [])
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 15)
 
     def test_delayed_database_write_cannot_reopen_an_ended_play(self):
         device = {"id": "one", "name": "TV"}

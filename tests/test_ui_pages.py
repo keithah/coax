@@ -489,13 +489,14 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                       for n in ("coaxDevice", "viewerHtml", "onStop"))
         got = run(ui_esc() + fns + """
             const icon = () => "", viewerAbout = icon, appPlayHtml = icon, sameStop = icon, poll = icon, toast = icon;
-            const confirmDialog = async () => true, api = {stopStream: async b => { sent = b; }};
-            let sent;
+            const confirmDialog = async opts => { action = opts.confirm; return true; };
+            const api = {stopStream: async b => { sent = b; }};
+            let sent, action;
             const channels = viewerHtml({c:{name:"Den"}});
             const home = viewerHtml({c:{app:{user:"default 2", viewer_user:"home-user"}}});
             const named = viewerHtml({c:{viewer_user:"Sam", viewer_id:"abc"}});
             const dataset = Object.fromEntries([...named.matchAll(/data-([a-z]+)="([^"]*)"/g)].map(m => m.slice(1)));
-            onStop({dataset}).then(() => console.log(JSON.stringify([channels,home,named,sent])));
+            onStop({dataset}).then(() => console.log(JSON.stringify([channels,home,named,sent,action])));
         """)
         self.assertIn(">Channels<", got[0])
         self.assertIn(">home-user<", got[1])
@@ -503,6 +504,7 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
         self.assertIn(">Sam<", got[2])
         self.assertNotIn(">Channels<", got[2])
         self.assertEqual(got[3], {"type": "viewer", "viewer_id": "abc"})
+        self.assertEqual(got[4], "Disconnect viewer")
 
     def test_a_shared_antenna_card_has_a_row_and_a_stop_per_viewer(self):
         js = source("status.js")

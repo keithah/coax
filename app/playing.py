@@ -113,7 +113,12 @@ class Plays:
         self._registered = registered
         self._prune_lock = threading.Lock()
         self._lock = threading.Lock()
-        self._plays = {}   # {(user, device id or address, play): row}
+        self._plays = {}   # {(user without a device, device id or address, play): row}
+
+    @staticmethod
+    def _key(user, device, ip, play):
+        # Account names can change while a registered device is still playing.
+        return ("", device["id"], play) if device else (user, ip, play)
 
     def _drop_silent(self, now):
         self._plays = {k: p for k, p in self._plays.items() if p["seen"] + PLAY_FOR > now}
@@ -122,8 +127,7 @@ class Plays:
         """Keep a report. True for the first one of the play that says it failed: an app tries a dead channel again and
         again. None for one that arrives after the end of its play: an ended play stays, unlisted, until it runs out, so
         that such a report does not bring it back."""
-        who = device["id"] if device else ip
-        key = (user, who, report["play"])
+        key = self._key(user, device, ip, report["play"])
         with self._lock:
             now = time.monotonic()
             self._drop_silent(now)
@@ -200,7 +204,7 @@ class Plays:
             watched = _seconds(watched, lost, elapsed, step)
         return started, watched, at, retry, lost
 
-    def _remember(self, key, row, recording_title):
+    def _remember(self, key, row, recording_title, *, retry=True):
         # Skip stale work without contending for the database. Recheck registration
         # under the writer lock in case revocation races this first check.
         if self._registered and not self._registered(row["device_id"]):
@@ -244,7 +248,7 @@ class Plays:
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
         except (OSError, sqlite3.Error) as exc:
             code = getattr(exc, "sqlite_errorcode", 0) or 0
-            if (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            if retry and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 self._retry_busy(key, row)
             with self._lock:
                 if time.monotonic() < self._warn_after:
@@ -259,14 +263,18 @@ class Plays:
             if self._plays.get(key) is not row or row["seen"] + PLAY_FOR <= time.monotonic():
                 return
             self._busy[key] = row
-            if not self._retrying:
-                try:
-                    threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
-                except (RuntimeError, OSError):
-                    # Keep the pending rows. Another busy write can start the worker.
-                    # The caller already logs the failed save with a rate limit.
-                    return
+            if self._retrying:
+                return
+            try:
+                threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
+            except (RuntimeError, OSError):
+                self._busy.pop(key, None)
+            else:
                 self._retrying = True
+                return
+        # A worker could not start. Make one bounded attempt without the lock,
+        # even if this was the final report and no other player is active.
+        self._remember(key, row, row.get("recording_title"), retry=False)
 
     def _retry_writes(self):
         delay = 0.5
@@ -355,19 +363,19 @@ class Plays:
 
     def missing_program(self, user, device, ip, play):
         with self._lock:
-            row = self._plays.get((user, device["id"] if device else ip, play))
+            row = self._plays.get(self._key(user, device, ip, play))
             return not row or row["program"] is None
 
     def needs_program(self, user, device, ip, play):
         """True when the program that is on is not known, or is over."""
         with self._lock:
-            row = self._plays.get((user, device["id"] if device else ip, play))
+            row = self._plays.get(self._key(user, device, ip, play))
             return bool(row) and row["state"] != "ended" and time.time() >= (row["program"] or {}).get("until", 0)
 
     def set_program(self, user, device, ip, play, target, program, *, ended=False):
         """program: {"title", "start", "end"}, or None for a guide without one, asked again in 5 minutes."""
         with self._lock:
-            key = (user, device["id"] if device else ip, play)
+            key = self._key(user, device, ip, play)
             row = self._plays.get(key)
             if not row or row["target"] != target or (row["state"] == "ended") != ended:
                 return
@@ -385,7 +393,7 @@ class Plays:
                 if p["state"] == "ended":
                     continue
                 row = {k: v for k, v in p.items() if k not in ("totals", "pending", "recording_title", "identity", "seen", "wall_seen", "started", "elapsed", "play", "program", "failed")}
-                row.update(key="~".join(key), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
+                row.update(key="~".join((p["user"], *key[1:])), seconds=round(now - p["started"], 1), reported=round(now - p["seen"], 1))
                 if (p["program"] or {}).get("title"):
                     row["program"] = {k: p["program"][k] for k in ("title", "start", "end")}
                 out.append(row)

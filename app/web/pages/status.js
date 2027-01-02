@@ -589,7 +589,7 @@ async function onStop(b) {
     message: viewer ? "Disconnect only this viewer. Other viewers keep playing. The player may reconnect automatically." : b.dataset.watch
       ? "Stop this watch? The browser playing it stops, and its provider line is free."
       : "This ends the stream now and frees its provider line. Whoever is watching it in Channels DVR sees it stop; a recording of it stops too.",
-    confirm: "Stop stream",
+    confirm: viewer ? "Disconnect viewer" : "Stop stream",
     danger: true,
   });
   if (!ok) return;
@@ -601,7 +601,7 @@ async function onStop(b) {
     else if (viewer) toast("Viewer disconnected", b.dataset.n, "ok", 5000);
     else toast("Stream stopped", `${b.dataset.n} stopped; its provider line is free.`, "ok", 5000);
   } catch (err) {
-    toastError("Could not stop the stream", err);
+    toastError(viewer ? "Could not disconnect the viewer" : "Could not stop the stream", err);
     const again = sameStop(b);
     if (again) again.disabled = false;
   }
