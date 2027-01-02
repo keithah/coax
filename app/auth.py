@@ -874,7 +874,7 @@ def device_platform(agent, kind):
     """Display only. A name chosen by the user is never evidence of the platform."""
     ua = agent.lower()
     tv = kind == "tv"
-    if re.search(r"\baft[a-z0-9]+\b", ua) and ("android" in ua or tv):
+    if re.search(r"\bAFT[A-Z0-9]+\b", agent) and ("android" in ua or tv):
         return "Fire TV"
     for label, markers in (("Samsung", ("tizen", "samsung smarttv")),
                            ("LG", ("webos", "web0s", "netcast")),

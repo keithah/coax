@@ -36,6 +36,8 @@ class StoreTests(unittest.TestCase):
                                    ("Mozilla/5.0 Android 11 AFTMM", "tv", "Fire TV"),
                                    ("Mozilla/5.0 Android 13", "app", "Android"),
                                    ("Mozilla/5.0 Windows NT", "app", "Windows"),
+                                   ("Kodi/21 after", "tv", "Kodi"),
+                                   ("Mozilla/5.0 Android 10 Aftershock", "tv", "Web TV"),
                                    ("Craft/1", "tv", ""), ("", "app", "")):
             self.assertEqual(auth.device_platform(agent, kind), label)
 
