@@ -599,9 +599,10 @@ function eventsHtml(x) {
   const ev = (x.events || []).slice().reverse();
   if (!ev.length) return `<div class="ev-empty faint small">No corrections needed so far.</div>`;
   const time = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", second: "2-digit" });
-  const recent = ev.some((e) => e.level !== "info" && Date.now() / 1000 - e.t < 600);
+  const recent = ev.find((e) => e.level !== "info" && Date.now() / 1000 - e.t < 600);
+  const hint = recent ? `Recent issue · ${recent.text}` : "";
   return `<details class="events">
-    <summary><span>What coax corrected</span><span class="${recent ? "badge badge-warn" : "faint small"}">${ev.length} event${ev.length === 1 ? "" : "s"}</span></summary>
+    <summary><span>What coax corrected</span><span class="${recent ? "badge badge-warn" : "faint small"}"${hint ? ` title="${esc(hint)}"` : ""}>${ev.length} event${ev.length === 1 ? "" : "s"}${hint ? `<span class="sr-only"> · ${esc(hint)}</span>` : ""}</span></summary>
     <ol tabindex="0" aria-label="Stream corrections">${ev.map((e) => `<li class="ev ev-${esc(e.level)}"><span class="ev-t num">${esc(time(e.t))}</span><span class="ev-i">${EV_ICON[e.kind] || "•"}</span><span class="ev-x">${esc(e.text)}</span></li>`).join("")}</ol></details>`;
 }
 function speedBadge(x) {

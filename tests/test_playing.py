@@ -263,6 +263,25 @@ class HistoryTests(unittest.TestCase):
             writes[0]()
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
+    def test_busy_database_retries_a_final_report_without_another_heartbeat(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            db = sqlite3.connect(plays.history_path)
+            try:
+                plays._setup(db)
+                db.commit()
+                db.execute("BEGIN IMMEDIATE")
+                with self.assertLogs("coax.playing", "WARNING"):
+                    plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
+            finally:
+                db.close()
+            deadline = time.monotonic() + 5
+            while not plays.history(device, time.time(), 1) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            row, = plays.history(device, time.time(), 1)
+            self.assertEqual(row["watched_s"], 60)
+
     def test_history_journal_inherits_private_permissions(self):
         with tempfile.TemporaryDirectory() as folder:
             plays = playing.Plays(os.path.join(folder, "history.db"))

@@ -108,6 +108,8 @@ class Plays:
         self.history_path = history_path
         self._warn_after = 0.0
         self._pending_removals = set()
+        self._retrying = False
+        self._busy = {}
         self._registered = registered
         self._prune_lock = threading.Lock()
         self._lock = threading.Lock()
@@ -154,9 +156,11 @@ class Plays:
                 else:
                     row["pending"] = _PendingTimes(sample)
             row["failed"] = same.get("failed", False) or report["state"] == "error"
+            self._busy.pop(key, None)
             self._plays[key] = row
             mine = sorted((k for k in self._plays if k[:2] == key[:2]), key=lambda k: self._plays[k]["seen"])
             for extra in mine[:-PER_VIEWER]:
+                self._busy.pop(extra, None)
                 del self._plays[extra]
         if device and self.history_path:
             if defer is None:
@@ -234,11 +238,40 @@ class Plays:
                     (*identity, started, now, row["state"] == "ended", row["kind"], row["channel"],
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
         except (OSError, sqlite3.Error) as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) or 0
+            if (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                self._retry_busy(key, row)
             with self._lock:
                 if time.monotonic() < self._warn_after:
                     return
                 self._warn_after = time.monotonic() + 300
             logging.getLogger("coax.playing").warning("Cannot save device-history.db: %s", exc)
+
+    def _retry_busy(self, key, row):
+        # The last report may be the only one. Retry off the request thread while
+        # the play is still retained. A newer report always carries its totals.
+        with self._lock:
+            if self._plays.get(key) is not row or row["seen"] + PLAY_FOR <= time.monotonic():
+                return
+            self._busy[key] = row
+            if not self._retrying:
+                self._retrying = True
+                threading.Thread(target=self._retry_writes, name="device-history", daemon=True).start()
+
+    def _retry_writes(self):
+        delay = 0.5
+        while True:
+            time.sleep(delay)
+            with self._lock:
+                self._drop_silent(time.monotonic())
+                pending = [(k, r) for k, r in self._busy.items() if self._plays.get(k) is r]
+                self._busy.clear()
+                if not pending:
+                    self._retrying = False
+                    return
+            for key, row in pending:
+                self._remember(key, row, row.get("recording_title"))
+            delay = min(5, delay * 2)
 
     def prune(self, removed=()):
         """Age out old sessions. Only an explicit registry removal can discard recent ones."""

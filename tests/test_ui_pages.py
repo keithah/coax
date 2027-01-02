@@ -207,6 +207,17 @@ console.log(JSON.stringify([...first, img.removed, img.parentElement.textContent
                   "console.log(JSON.stringify(%s));" % expr)
         self.assertEqual(got, 2)
 
+    def test_recent_correction_badge_explains_the_latest_warning(self):
+        events = re.search(r"^function eventsHtml\(.*?^}\n", source("status.js"), re.S | re.M).group(0)
+        got = run(ui_esc() + events + """
+            const EV_ICON = {}, t = Date.now() / 1000;
+            const ev = [{t, level:"warn", text:"Switched <feed>"}, {t, level:"info", text:"Ready"}];
+            console.log(JSON.stringify([eventsHtml({events:ev}), eventsHtml({events:[{...ev[0],t:t-700}]})]));
+        """)
+        self.assertIn('title="Recent issue · Switched &lt;feed&gt;"', got[0])
+        self.assertIn('class="sr-only"', got[0])
+        self.assertNotIn("Recent issue", got[1])
+
     def test_viewers_show_their_host_name_and_place(self):
         js = source("status.js")
         about = re.search(r"^function viewerAbout\(.*?^}\n", js, re.S | re.M).group(0)
