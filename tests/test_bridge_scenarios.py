@@ -314,9 +314,39 @@ class BridgeScenarios(relay.RelayCase):
         stream = SimpleNamespace(live=[object()], ended=False, pulled=time.monotonic(),
                                  cond=threading.Condition(), end=188, _marked=False,
                                  _pictures=SimpleNamespace(next_check=0), handoff=mock.Mock(return_value=True))
-        session = SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", closed=False, had_video=True, share=stream,
+        session = SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
                                   no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         return session
+
+    def test_bridge_uses_the_active_failover_slot_and_rejects_reassignment(self):
+        hub = self.app.hub
+        session = self.ready_session()
+        with mock.patch.object(hub, "_sessions", [session]):
+            session.extra_slots = [("fc1", "default")]
+            self.assertFalse(hub._bridges_locked(session.cur_key))
+            session.line_id = "default"
+            session.extra_slots = [("fc1", "bridge")]
+            self.assertEqual(hub._bridges_locked(session.cur_key), [session])
+
+            def reassign(*args):
+                session.extra_slots = [("fc1", "bridge-2")]
+                return True
+
+            session.share.handoff.side_effect = reassign
+            check = hub.begin_bridge_check("tv")
+            self.assertFalse(hub.bridge_handoff(3, session.cur_key, "tv", 12, check=check))
+            session.share.handoff.assert_called_once()
+
+    def test_bridge_scan_skips_previous_owner_of_the_same_feed(self):
+        hub = self.app.hub
+        old, current = self.ready_session(), self.ready_session()
+        old.line_id = "bridge-2"
+        with mock.patch.object(hub, "_sessions", [old, current]), \
+                mock.patch.object(hub, "_bridge_owner", return_value="bridge"):
+            check = hub.begin_bridge_check("tv")
+            self.assertTrue(hub.bridge_handoff(3, current.cur_key, "tv", 12, check=check, provider={}))
+            old.share.handoff.assert_not_called()
+            current.share.handoff.assert_called_once()
 
     def test_plain_line_cannot_match_a_bridge_before_or_during_the_scan(self):
         hub = self.app.hub

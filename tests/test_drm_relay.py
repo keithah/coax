@@ -2254,7 +2254,7 @@ class StatusTests(RelayCase):
             return True
 
         stream = types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic(), handoff=scan)
-        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", closed=False, had_video=True, share=stream,
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join", return_value=None) as join:
             self.assertEqual(self.bridge_choice(self.token), "direct")
@@ -2275,7 +2275,7 @@ class StatusTests(RelayCase):
         (who, *_), = relay.held()
         play = relay.current(who)
         stream = types.SimpleNamespace(cond=threading.Condition(), _marked=False, live=[1], ended=False, pulled=time.monotonic())
-        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", closed=False, had_video=True, share=stream,
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         headers = {"Authorization": "Bearer " + self.token}
         with mock.patch.object(hub, "_sessions", [session]):
@@ -2322,7 +2322,7 @@ class StatusTests(RelayCase):
 
         stream = types.SimpleNamespace(cond=threading.Condition(), end=188, live=[1], ended=False, pulled=time.monotonic(),
                                        _pictures=types.SimpleNamespace(next_check=0), handoff=scan)
-        session = types.SimpleNamespace(cur_key=feed, line_id="bridge", closed=False, had_video=True, share=stream,
+        session = types.SimpleNamespace(cur_key=feed, line_id="bridge", extra_slots=[], closed=False, had_video=True, share=stream,
                                         no_video=0, screen=None, reserve_empty=True, locking=False, switch_msg=None)
         with mock.patch.object(hub, "_sessions", [session]), mock.patch.object(hub, "_join") as join:
             self.assertEqual(hub.bridge_choice(channel, provider, channel["streams"][0], {}, "tv",
@@ -2384,7 +2384,7 @@ class StatusTests(RelayCase):
         self.assertEqual(self.bridge_choice(self.token), "direct")
         self.assertEqual(self.bridge_choice(self.other), "start")
         self.assertEqual(len(self.playing()), 1)
-        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", closed=False, had_video=False,
+        session = types.SimpleNamespace(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=False,
                                         share=types.SimpleNamespace(live=[1], ended=False, pulled=time.monotonic()),
                                         no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         with mock.patch.object(self.app.hub, "_sessions", [session]):

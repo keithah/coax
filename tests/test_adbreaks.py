@@ -626,7 +626,7 @@ class AdsTests(RelayCase):
     def playing_bridge(self, video):
         self.bridge_fc()
         self.assertEqual(self.drm("/3/fairplay/manifest")[0], 302)
-        session = mock.Mock(cur_key=("fc1", "9"), line_id="bridge", closed=False, transcoded=False, had_video=True, hls_last_seen=None,
+        session = mock.Mock(cur_key=("fc1", "9"), line_id="bridge", extra_slots=[], closed=False, transcoded=False, had_video=True, hls_last_seen=None,
                             no_video=0, screen=None, reserve_empty=False, locking=False, switch_msg=None)
         stream = session.share = share.Share(session)
         stream.viewers.append(mock.Mock(dropped=False, at=0))

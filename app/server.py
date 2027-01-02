@@ -3419,7 +3419,7 @@ class Handler(BaseHTTPRequestHandler):
                 return {"bridge": "direct"}
             allowed, left, guard = self.app.ads.prepare_handoff(viewer, int(uid), date, play)
             if not allowed or choice != "ready" or not self.app.hub.bridge_handoff(
-                    found[0]["id"], source, viewer, left, play, check=check, guard=guard):
+                    found[0]["id"], source, viewer, left, play, check=check, guard=guard, provider=provider):
                 retry = (self.query.get("watch_break") == "1" and play is not None
                          and relay.current(viewer) is play and play["source"] == source
                          and self.app.ads.retry_left(viewer, int(uid), play, date, left) >= self.BREAK_RETRY_MIN

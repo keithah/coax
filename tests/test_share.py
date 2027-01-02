@@ -897,7 +897,7 @@ class JoinTests(SharedCase):
         p = dict(provider("fc", 3), type="fastchannels")
         ch = channel(1, [("fc", "9")])
         h = self.hub([p], [ch])
-        session = mock.Mock(cur_key=("fc", "9"), line_id="bridge", closed=False, had_video=True, reserve_empty=False,
+        session = mock.Mock(cur_key=("fc", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, reserve_empty=False,
                             hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
         stream = session.share = share.Share(session)
         tv = share.Viewer(session, ch, "tv", "app")
@@ -922,7 +922,7 @@ class JoinTests(SharedCase):
 
         ch = channel(1, [("fc", "9")])
         h = self.hub([provider("fc", 3)], [ch])
-        session = mock.Mock(hub=h, channel_id=ch["id"], cur_key=("fc", "9"), line_id="bridge", closed=False,
+        session = mock.Mock(hub=h, channel_id=ch["id"], cur_key=("fc", "9"), line_id="bridge", extra_slots=[], closed=False,
                             had_video=True, reserve_empty=False,
                             hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
         stream = session.share = share.Share(session)
@@ -950,7 +950,7 @@ class JoinTests(SharedCase):
         p = dict(provider("fc", 3), type="fastchannels")
         ch = channel(1, [("fc", "9")])
         h = self.hub([p], [ch])
-        session = mock.Mock(cur_key=("fc", "9"), line_id="bridge", closed=False, had_video=True, reserve_empty=True,
+        session = mock.Mock(cur_key=("fc", "9"), line_id="bridge", extra_slots=[], closed=False, had_video=True, reserve_empty=True,
                             hls_last_seen=None, no_video=0, screen=None, locking=False, switch_msg=None)
         stream = session.share = share.Share(session)
         tv = share.Viewer(session, ch, "tv", "app")

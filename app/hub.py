@@ -1502,6 +1502,7 @@ class _BridgePlan:
     channel_id: int
     feed: tuple[str, str]
     play: dict | None
+    line_id: str
     session_id: int | None = None  # None reserves a new tune.
     pin: tuple[float, object] | None = None
     arrival: bool = True
@@ -1882,10 +1883,23 @@ class Hub:
         return list(cands) if channel_cfg.get("game") is not None else fcsources.in_order(cands)
 
     @staticmethod
-    def _on_bridge(session, feed):
+    def _bridge_owner(provider, sid):
+        from app.providers import fastchannels
+        routes = fastchannels.bridged(provider)
+        if sid in routes:
+            return getattr(routes, "owners", {}).get(sid, fastchannels.BRIDGE_LINE)
+        return None
+
+    @staticmethod
+    def _active_line(session, feed):
+        # Engine failover keeps the original slot and holds the destination separately.
+        return next((line for provider, line in session.extra_slots if provider == feed[0]), session.line_id)
+
+    @classmethod
+    def _on_bridge(cls, session, feed):
         from app.providers import fastchannels
         return (session.cur_key == feed and not session.closed and not isinstance(session, WatchSession)
-                and getattr(session, "hls_last_seen", None) is None and fastchannels.is_bridge(session.line_id))
+                and getattr(session, "hls_last_seen", None) is None and fastchannels.is_bridge(cls._active_line(session, feed)))
 
     def _bridges_locked(self, feed):
         return [s for s in self._sessions if self._on_bridge(s, feed)]
@@ -1962,7 +1976,8 @@ class Hub:
         from app.providers import fastchannels, fcsources
         sid = str(ref["stream_id"])
         provider = fastchannels.TuneSnapshot(provider)
-        if sid not in fastchannels.bridged(provider) or self._blocked(channel["id"], (ref, provider)) \
+        line_id = self._bridge_owner(provider, sid)
+        if line_id is None or self._blocked(channel["id"], (ref, provider)) \
                 or self._is_bad(provider["id"], sid):
             return "direct"
         limit = fcsources.of(provider, ref)[2]
@@ -1978,12 +1993,12 @@ class Hub:
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
             if not playing and (viewer in audience or (can_arrive and not can_arrive())):
                 return "direct"
-            sessions = self._bridges_locked(feed)
+            sessions = [s for s in self._bridges_locked(feed) if self._active_line(s, feed) == line_id]
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
                         self._bridge_plans[viewer] = _BridgePlan(
-                            until=check[0], channel_id=channel["id"], feed=feed, play=play, session_id=id(session))
+                            until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id, session_id=id(session))
                     return "ready"
             if playing and sessions:
                 return "warming"
@@ -2004,7 +2019,7 @@ class Hub:
                     choice = "start"
                 if choice == "start":
                     self._bridge_plans[viewer] = _BridgePlan(
-                        until=check[0], channel_id=channel["id"], feed=feed, play=play)
+                        until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id)
                 self._arrivals[viewer] = (key, choice, check[0])
                 return choice
 
@@ -2017,10 +2032,11 @@ class Hub:
                 return "warming"
             if can_arrive and not can_arrive():
                 return "direct"
-            if empty not in self._sessions or not self._on_bridge(empty, feed) or not self._takes(empty, handoff=True):
+            if (empty not in self._sessions or not self._on_bridge(empty, feed)
+                    or self._active_line(empty, feed) != line_id or not self._takes(empty, handoff=True)):
                 return "warming"
             self._bridge_plans[viewer] = _BridgePlan(
-                until=check[0], channel_id=channel["id"], feed=feed, play=play, session_id=id(empty), pin=check)
+                until=check[0], channel_id=channel["id"], feed=feed, play=play, line_id=line_id, session_id=id(empty), pin=check)
             return "ready"
 
     def bridge_time(self, channel_id, viewer, position=None, pictures=False, frames=None, catch_up=False, minimum=0, reset=False, *, reply=None):
@@ -2033,12 +2049,16 @@ class Hub:
         stream, device = matches[0]
         return stream.bridge_reply(device, position, pictures, frames, catch_up, minimum, reset, reply=reply)
 
-    def bridge_handoff(self, channel_id, feed, viewer, left, play=None, *, check, guard=None):
+    def bridge_handoff(self, channel_id, feed, viewer, left, play=None, *, check, guard=None, provider=None):
         """Check the picture without holding the tuner lock while reading video."""
+        owner = self._bridge_owner(provider, feed[1]) if provider is not None else None
         with self._lock:
             if not self._current_check_locked(viewer, check):
                 return False
-            session = next((s for s in self._bridges_locked(feed) if self._takes(s, handoff=left is not None)), None)
+            session = next((s for s in self._bridges_locked(feed)
+                            if (provider is None or self._active_line(s, feed) == owner)
+                            and self._takes(s, handoff=left is not None)), None)
+            line_id = self._active_line(session, feed) if session else None
         if not session or not session.share.handoff(check, left):
             log.debug("[%s] bridge handoff deferred, no matching picture", channel_id)
             return False
@@ -2046,11 +2066,11 @@ class Hub:
             if not self._current_check_locked(viewer, check):
                 return False
             if (session not in self._sessions or not self._on_bridge(session, feed)
-                    or not self._takes(session, handoff=left is not None)):
+                    or self._active_line(session, feed) != line_id or not self._takes(session, handoff=left is not None)):
                 return False
             self._break_retries.pop(viewer, None)
             self._bridge_plans[viewer] = _BridgePlan(
-                until=check[0], channel_id=channel_id, feed=feed, play=play, session_id=id(session),
+                until=check[0], channel_id=channel_id, feed=feed, play=play, line_id=line_id, session_id=id(session),
                 pin=check, arrival=False, guard=guard, unmarked=left is None)
             return True
 
@@ -2092,6 +2112,8 @@ class Hub:
         if provider.get("type") != "fastchannels" or \
                 feed[1] not in fastchannels.bridged(pair[1]) or self._blocked(cid, pair) or self._is_bad(*feed):
             return refused("route unavailable")
+        if not fastchannels.line_serves(pair[1], {"id": plan.line_id}, feed[1]):
+            return refused("bridge line changed")
         from app.guide import output
         uid = pvr.channel_uid(channel, output)
         match = {"arrival_uid": uid} if arrival else {"handoff": (uid, feed)}
@@ -2116,6 +2138,7 @@ class Hub:
                 with session.share.cond:
                     if (not current_locked() or joined.session is not session
                             or not any(s is session for s in self._sessions) or not self._on_bridge(session, feed)
+                            or self._active_line(session, feed) != plan.line_id
                             or session.share.ended or joined.dropped or joined not in session.share.live
                             or not arrival and joined.aligned_end != session.share.end
                             or unmarked and session.share._marked
