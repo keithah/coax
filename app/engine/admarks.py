@@ -322,7 +322,17 @@ class Marks:
                 self.open, self.lost, self.program = None, False, False
             elif (said := binary_cue(name, value)):
                 if said[0]:
-                    self._start(said[2], binary=True)
+                    left = said[2]
+                    # Classify the full splice first. A program near its end is still a program.
+                    if name == "#EXT-X-SCTE35" and left is not None and 0 < left <= LONGEST:
+                        progress = re.search(r'(?:^|,)\s*ELAPSED\s*=\s*"?([^",]*)', value)
+                        if progress:
+                            spent = _number(progress[1]) if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", progress[1].strip()) else None
+                            if spent is None or not 0 <= spent < left:
+                                self.open, self.program, self.lost = None, False, False
+                                continue
+                            left -= spent
+                    self._start(left, binary=True)
                 elif said[4] != "cancel":
                     self.open, self.lost = None, False
                     self.program = after_binary_in(self.program)

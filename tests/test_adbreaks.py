@@ -46,6 +46,14 @@ class PlaylistTests(unittest.TestCase):
         self.assertEqual(self.of(playlist(6, {4: date % ("a", ",PLANNED-DURATION=60")})), [[22, 82]])
         self.assertEqual(self.of(playlist(6, {4: "#EXT-X-CUE-OUT"})), [[20, None]])
 
+    def test_binary_elapsed_counts_only_remaining_ad_time(self):
+        for length, elapsed, spans in ((60, "40", [[0, 20]]), (60, '"40.5"', [[0, 19.5]]),
+                                       (60, "60", []), (60, "65", []), (60, "-1", []), (3600, "3590", [])):
+            payload = base64.b64encode(splice_insert(None, length)).decode()
+            cue = f'#EXT-X-SCTE35:CUE="{payload}",ELAPSED={elapsed}'
+            self.assertEqual(self.of(playlist(6, {0: cue})), spans)
+            self.assertEqual(adbreaks._playlist_cues([cue]), length == 60)
+
     def test_short_continuation_after_empty_out_or_playlist_gap(self):
         for out, first in (("0", 1), ("3600", 12)):
             marks = adbreaks.admarks.Marks()
