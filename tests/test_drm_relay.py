@@ -2141,7 +2141,7 @@ class StatusTests(RelayCase):
         with mock.patch.object(hub._sessions[0].share, "bridge_time", return_value=123.25) as sample:
             self.assertEqual(self.ask("GET", clock + "&position=12.5", self.other)[1]["pts"], 123.25)
             sample.assert_called_once_with(12.5, viewer=hub._sessions[0].share.live[0], pictures=False,
-                                           frames=None, catch_up=False, minimum=0, now=mock.ANY)
+                                           frames=None, catch_up=False, minimum=0, now=mock.ANY, reply=mock.ANY)
             self.assertEqual(self.ask("GET", clock, self.other, **{"X-Coax-Frames": "bad"})[0], 400)
             header = {"X-Coax-Frames": "12.5,a.120,b.96,c.72,d.48,e.24"}
             self.assertIsNone(self.ask("GET", clock, self.token, **header)[1]["pts"])
@@ -2177,6 +2177,13 @@ class StatusTests(RelayCase):
             self.assertIs(sample.call_args.kwargs["viewer"], hub._sessions[0].share.live[0])
             self.assertEqual(self.ask("GET", clock, self.other)[1]["pts"], 123.25)
             self.assertIsNone(self.ask("GET", clock, self.token)[1]["pts"])
+
+        def behind(*args, reply, **kwargs):
+            reply["rejoin"] = True
+
+        with mock.patch.object(hub._sessions[0].share, "bridge_time", side_effect=behind):
+            self.assertIs(self.ask("GET", clock, self.other, **header)[1]["rejoin"], True)
+            self.assertNotIn("rejoin", self.ask("GET", clock, self.token, **header)[1])
         with mock.patch.object(self.app.ads, "handoff", return_value=(True, None)):
             self.assertEqual(self.ask("GET", "/channels/3/bridge?playing=1", self.token)[1]["bridge"], "ready")
         (who, *_), = self.app.drm.held()
