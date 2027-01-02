@@ -249,14 +249,22 @@ class Pictures:
             return False
         anchor = statistics.median(steady.values())
         targets = {}
-        for v in delays.keys() - steady.keys():
-            if not self.can_adjust.get(v) or now + 3 >= self.joiners[v]:
+        outliers = delays.keys() - steady.keys()
+        for v in outliers:
+            if now + 3 >= self.joiners[v]:
+                return False
+            correction = anchor - delays[v]
+            if len(outliers) == 1 and correction > 0 and self.minimum[v] < LEGACY_STEP:
+                # Slowing one newcomer builds buffer. If the median is too
+                # close, land inside the steady group or leave 5 ms for jitter.
+                correction = max(correction, self.minimum[v], .031)
+                landing = delays[v] + correction
+                if landing > max(steady.values()) and landing - min(steady.values()) > .025:
+                    return False
+            elif not self.can_adjust.get(v) or abs(correction) <= .030 or abs(correction) < self.minimum[v]:
                 return False
             stamp, position, _ = self.samples[v]
-            step = abs(anchor - delays[v])
-            if step <= 0.030 or step < self.minimum[v]:
-                return False
-            origin = position - stamp + delays[v] - anchor
+            origin = position - stamp - correction
             if (edge - (origin + now)) % wrap > history:
                 return False
             targets[v] = origin, now + 3

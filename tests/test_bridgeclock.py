@@ -250,6 +250,39 @@ class PictureTests(unittest.TestCase):
             for origin, _ in clock.targets.values():
                 self.assertGreaterEqual(90 - origin, .040 - 1e-9)
 
+    def test_ahead_joiner_slows_once_without_disturbing_steady_pair(self):
+        for lead in (.042088, .039088, .055088):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.joiners["mac"] = 20
+            clock.can_adjust["mac"] = False
+            for tick in (10, 10.25):
+                self.report("tv", 90 + tick, 0, tick, minimum=.145)
+                self.report("xr", 90 + tick, -.022251, tick, minimum=.145)
+                self.report("mac", 90 + tick, -lead, tick, minimum=.040)
+            self.assertEqual(set(clock.targets), {"mac"})
+            step = max(.040, lead - .022251 / 2)
+            self.assertAlmostEqual(clock.targets["mac"][0], 90 - step)
+            self.assertFalse(clock.advancing)
+            for tick, jitter in ((11, .003), (11.25, -.003), (11.5, .002)):
+                self.report("tv", 90 + tick, 0, tick, minimum=.145)
+                self.report("xr", 90 + tick, -.022251 + jitter, tick, minimum=.145)
+                self.report("mac", 90 + tick - step, step - lead - jitter, tick, minimum=.040)
+                self.assertFalse(clock.targets)
+                self.assertIsNone(clock.pending)
+
+    def test_ahead_joiner_falls_back_for_unsafe_step_legacy_or_two_outliers(self):
+        for floor, lead, names in ((.145, .042, ("mac",)), (bridgeclock.LEGACY_STEP, .160, ("mac",)),
+                                   (.040, .042, ("mac", "other"))):
+            clock = self.clock = bridgeclock.Pictures()
+            clock.joiners = dict.fromkeys(names, 20)
+            for tick in (10, 10.25):
+                self.report("tv", 90 + tick, 0, tick, minimum=.145)
+                self.report("xr", 90 + tick, -.022, tick, minimum=.145)
+                for name in names:
+                    self.report(name, 90 + tick, -lead, tick, minimum=floor)
+            self.assertIn("tv", clock.targets)
+            self.assertFalse(clock.advancing)
+
     def test_buffered_join_leaves_aligned_peers_at_normal_speed(self):
         for delay in (0.075, -0.075):
             clock = self.clock = bridgeclock.Pictures()
