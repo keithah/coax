@@ -213,7 +213,9 @@ def unique_client(rows):
     ids = {c.get("id") or c.get("cid") or c.get("ID") for c in rows}
     if len(ids) > 1:
         return {}
-    if not first.get("hostname") or not (first.get("local_ip") or first.get("remote_ip")):
+    ident = next(iter(ids))
+    if not first.get("hostname") or not (first.get("local_ip") or first.get("remote_ip")
+                                         or (isinstance(ident, str) and ident)):
         return {}
     if any(any(c.get(k) != first.get(k) for k in ("hostname", "local_ip", "remote_ip", "seen_from"))
            for c in rows[1:]):

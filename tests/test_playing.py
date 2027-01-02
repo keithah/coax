@@ -31,13 +31,19 @@ class ReportTests(RelayCase):
     def test_device_history_rename_permissions_and_revocation(self):
         self.app.users.add("Manager", "long-password", "manager")
         own = self.login("Manager", "long-password")[1]["device_id"]
-        other = self.login()[1]["device_id"]
+        other = self.app.devices.lookup(self.token)["id"]
+        self.assertEqual(self.send(report("e", elapsed=180))[0], 204)
         def history(user, ident):
             cookie = auth.COOKIE + "=" + self.app.sessions.create(self.app.users.id_of(user))
             with remote():
                 return self.request("GET", "/api/dvr/history?coax=" + ident, headers={"Cookie": cookie})
-        self.assertTrue(history("Manager", own)[1]["coax"]["rename"])
-        self.assertFalse(history("Manager", other)[1]["coax"]["rename"])
+        own_page = history("Manager", own)[1]
+        self.assertTrue(own_page["coax"]["rename"])
+        self.assertEqual(own_page["total"], 0)
+        other_page = history("Manager", other)[1]
+        self.assertFalse(other_page["coax"]["rename"])
+        self.assertEqual(other_page["coax"]["user"], "Sam")
+        self.assertEqual([s["watched_s"] for s in other_page["sessions"]], [180])
         self.assertTrue(history("Keith", other)[1]["coax"]["rename"])
         self.app.devices.revoke(other)
         self.assertEqual(history("Manager", other)[0], 404)
@@ -323,6 +329,27 @@ class HistoryTests(unittest.TestCase):
                 for state in ("p", "e"):
                     plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report(state, elapsed=60), str))
             self.assertEqual(start.call_count, 2)
+
+    def test_busy_commit_retries_independently_of_playback_state(self):
+        with tempfile.TemporaryDirectory() as folder:
+            plays = playing.Plays(os.path.join(folder, "history.db"))
+            device = {"id": "one", "name": "TV"}
+            db = sqlite3.connect(plays.history_path)
+            try:
+                db.execute("PRAGMA journal_mode=DELETE")
+                plays._setup(db)
+                db.commit()
+                db.execute("BEGIN")
+                db.execute("SELECT * FROM plays").fetchall()  # allow BEGIN IMMEDIATE, block COMMIT
+                with mock.patch.object(plays, "_retry_busy") as retry, self.assertLogs("coax.playing", "WARNING"):
+                    plays.note("Sam", device, "127.0.0.1", ("channel", "1"), "News", playing.read(report("e", elapsed=60), str))
+                retry.assert_called_once()
+                key, row = retry.call_args.args
+                self.assertFalse(row["totals"][3])
+            finally:
+                db.close()
+            plays._remember(key, row, None, retry_write=False)
+            self.assertEqual(plays.history(device, time.time(), 1)[0]["watched_s"], 60)
 
     def test_busy_database_retries_a_final_report_without_another_heartbeat(self):
         with tempfile.TemporaryDirectory() as folder:

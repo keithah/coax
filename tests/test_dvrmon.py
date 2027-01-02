@@ -146,6 +146,12 @@ class PollTests(Base):
         self.mon.source = lambda: "new"
         self.assertEqual(self.mon.registry(), ({}, {}))
 
+    def test_repeated_client_without_address_requires_a_stable_id(self):
+        row = {"id": "abc", "hostname": "Room", "platform": "tvOS"}
+        self.assertEqual(dvrmon.match_client("Room", "", [row, dict(row)]), row)
+        self.assertEqual(dvrmon.match_client("Room", "", [row, dict(row, id="def")]), {})
+        self.assertEqual(dvrmon.match_client("Room", "", [dict(row, id="")] * 2), {})
+
     def test_failed_client_read_keeps_a_concurrent_rename(self):
         self.mon._cache["clients"] = (0, [{"id": "a", "hostname": "TV", "alias": "Before"}])
         def read(method, path):

@@ -204,7 +204,7 @@ class Plays:
             watched = _seconds(watched, lost, elapsed, step)
         return started, watched, at, retry, lost
 
-    def _remember(self, key, row, recording_title, *, retry=True):
+    def _remember(self, key, row, recording_title, *, retry_write=True):
         # Skip stale work without contending for the database. Recheck registration
         # under the writer lock in case revocation races this first check.
         if self._registered and not self._registered(row["device_id"]):
@@ -248,7 +248,7 @@ class Plays:
                      recording_title or (row.get("program") or {}).get("title"), watched, anchor, retry, lost))
         except (OSError, sqlite3.Error) as exc:
             code = getattr(exc, "sqlite_errorcode", 0) or 0
-            if retry and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            if retry_write and (code & 255) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 self._retry_busy(key, row)
             with self._lock:
                 if time.monotonic() < self._warn_after:
@@ -274,7 +274,7 @@ class Plays:
                 return
         # A worker could not start. Make one bounded attempt without the lock,
         # even if this was the final report and no other player is active.
-        self._remember(key, row, row.get("recording_title"), retry=False)
+        self._remember(key, row, row.get("recording_title"), retry_write=False)
 
     def _retry_writes(self):
         delay = 0.5

@@ -71,7 +71,7 @@ export async function mount(el) {
     const el2 = e.target;   // keep the debounced callback of this mount only (unmount clears it)
     searchTimer = setTimeout(() => { searchTimer = null; view.q = el2.value.trim(); view.offset = 0; load(); }, 250);
   });
-  $("#dvrDev", root).addEventListener("change", (e) => {
+  if (!view.coax) $("#dvrDev", root).addEventListener("change", (e) => {
     filterSearch = { device: e.target.value, q: $("#dvrQ", root).value.trim() };
     location.hash = e.target.value ? "#/dvr?device=" + encodeURIComponent(e.target.value) : "#/dvr";
   });
