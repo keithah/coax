@@ -495,11 +495,14 @@ class ConcurrentJoinTests(unittest.TestCase):
             self.assertTrue(stream.handoff(("xr",), None, arrival=True))
             stream.add(xr)
             self.assertTrue(stream.align(xr, ("xr",)))
+            stream._pictures.can_adjust[xr] = True
             now.return_value = stream._pictures.joiners[xr]
             stream._keep(picture(64))
             self.assertEqual(stream.bridge_time(viewer=xr), 64 - share.START - 1)
             self.assertFalse(xr.join_clock)
             self.assertIsNone(xr.join_start)
+            self.assertNotIn(xr, stream._pictures.joiners)
+            self.assertNotIn(xr, stream._pictures.can_adjust)
 
     def test_arrival_allows_decoder_startup_with_fresh_peer(self):
         from tests.test_adbreaks import picture, tables

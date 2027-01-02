@@ -667,6 +667,8 @@ class Share:
                         if viewer not in self.live or viewer.engine is not None:
                             return None
                         if now >= self._pictures.joiners.get(viewer, 0):
+                            self._pictures.joiners.pop(viewer, None)
+                            self._pictures.can_adjust.pop(viewer, None)
                             viewer.join_clock = False
                             viewer.join_start = None
                         if pictures:

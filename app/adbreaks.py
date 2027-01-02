@@ -527,6 +527,9 @@ class Ads:
             # A delayed license can mutate the relay row. Keep the feed as it
             # was when the manifest was sent, including for WARP plays.
             feed = play.get("source") if isinstance(play, dict) else play
+            # A continuing play can refresh its own evidence while other devices expire.
+            self._sources = {k: s for k, s in self._sources.items()
+                             if (refresh and k == viewer) or s["at"] + SOURCE_FOR > now}
             if refresh:
                 previous = self._sources.get(viewer)
                 if previous and previous["play"] is play:
@@ -540,7 +543,6 @@ class Ads:
                     # when a license renewed the hold before the first MPD.
                     return
             else:
-                self._sources = {k: s for k, s in self._sources.items() if s["at"] + SOURCE_FOR > now}
                 previous = self._sources.pop(viewer, None)
             # A refreshed manifest may have slid past the only cue we saw. Carry
             # that evidence, never the previous manifest's spans or clock.

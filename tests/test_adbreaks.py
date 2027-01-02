@@ -1040,6 +1040,14 @@ class AdsTests(RelayCase):
         self.assertTrue(stream.align(viewer, ("tv",)))
         self.assertEqual(viewer.at, stream._feed_start + len(tables()))
 
+    def test_refresh_prunes_expired_devices(self):
+        ads = adbreaks.Ads()
+        ads.sent("phone", 3, {}, MPD)
+        ads.sent("tv", 3, {}, MPD)
+        ads._sources["phone"]["at"] -= adbreaks.SOURCE_FOR
+        ads.sent("tv", 3, {}, MPD, refresh=True)
+        self.assertEqual(set(ads._sources), {"tv"})
+
     def test_dash_cues_have_no_shared_clock(self):
         ads = adbreaks.Ads()
         ads.sent("tv", 3, {}, MPD)
