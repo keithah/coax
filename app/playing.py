@@ -201,6 +201,10 @@ class Plays:
         return started, watched, at, retry, lost
 
     def _remember(self, key, row, recording_title):
+        # Skip stale work without contending for the database. Recheck registration
+        # under the writer lock in case revocation races this first check.
+        if self._registered and not self._registered(row["device_id"]):
+            return
         # Keep only viewing totals and titles. No account names, addresses or playback diagnostics.
         now = time.time() - (time.monotonic() - row["seen"])
         try:

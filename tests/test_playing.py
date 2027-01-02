@@ -266,6 +266,7 @@ class HistoryTests(unittest.TestCase):
             self.assertFalse(os.path.exists(plays.history_path))
             devices.revoke(ident)
             writes[0]()
+            self.assertFalse(os.path.exists(plays.history_path))
             self.assertEqual(plays.history(device, time.time() + playing.PLAY_FOR, 1), [])
 
     def test_first_history_read_before_schema_commit_is_empty(self):

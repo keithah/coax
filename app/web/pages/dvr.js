@@ -101,6 +101,10 @@ async function coaxPlaying(device) {
 
 async function showPlaying(page, device) {
   if (root !== page || !page.isConnected) return;
+  if (document.hidden) {
+    liveTimer = setTimeout(() => showPlaying(page, device), 10000);
+    return;
+  }
   let monitor;
   try { monitor = await (view.coax ? coaxPlaying(device) : api.dvrMonitor()); } catch { /* History still works while the DVR is offline. */ }
   if (root !== page || !page.isConnected) return;

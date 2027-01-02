@@ -146,6 +146,16 @@ class PollTests(Base):
         self.mon.source = lambda: "new"
         self.assertEqual(self.mon.registry(), ({}, {}))
 
+    def test_failed_client_read_keeps_a_concurrent_rename(self):
+        self.mon._cache["clients"] = (0, [{"id": "a", "hostname": "TV", "alias": "Before"}])
+        def read(method, path):
+            self.mon.renamed("a", "After")
+            raise OSError("offline")
+        self.mon.dvr = read
+        self.assertEqual(self.mon._read("clients", 1)[0]["alias"], "After")
+        self.assertEqual(self.mon._cached("clients")[0]["alias"], "After")
+        self.assertEqual(self.mon._client_reads, [])
+
     def test_rename_during_first_client_read_preserves_other_clients(self):
         def read(method, path):
             self.mon.renamed("a", "After")
