@@ -1993,7 +1993,9 @@ class Hub:
             self._arrivals = {v: row for v, row in self._arrivals.items() if row[2] > now}
             if not playing and (viewer in audience or (can_arrive and not can_arrive())):
                 return "direct"
-            sessions = [s for s in self._bridges_locked(feed) if self._active_line(s, feed) == line_id]
+            # A previous owner still blocks a duplicate tune until its viewers leave.
+            active = self._bridges_locked(feed)
+            sessions = [s for s in active if self._active_line(s, feed) == line_id]
             for session in sessions:
                 if self._takes(session, handoff=playing):
                     if not playing:
@@ -2012,7 +2014,7 @@ class Hub:
                 if "start" in recent.values() or any(not s.had_video or s.reserve_empty for s in sessions):
                     return "warming"
                 choice = "direct"
-                if not sessions and len(audience) + len(recent) + 1 >= threshold \
+                if not active and len(audience) + len(recent) + 1 >= threshold \
                         and self._bridge_room_locked(provider, ref, viewer)[0]:
                     if can_arrive and not can_arrive():
                         return "direct"

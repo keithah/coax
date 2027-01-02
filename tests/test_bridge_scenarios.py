@@ -337,6 +337,16 @@ class BridgeScenarios(relay.RelayCase):
             self.assertFalse(hub.bridge_handoff(3, session.cur_key, "tv", 12, check=check))
             session.share.handoff.assert_called_once()
 
+    def test_previous_owner_prevents_a_second_start_until_it_closes(self):
+        hub = self.app.hub
+        old = self.ready_session()
+        old.line_id = "bridge-2"
+        self.assertEqual(self.bridge_choice(self.token), "direct")
+        with mock.patch.object(hub, "_sessions", [old]):
+            self.assertEqual(self.bridge_choice(self.other), "direct")
+            self.assertFalse(hub._bridge_plans)
+        self.assertEqual(self.bridge_choice(self.other), "start")
+
     def test_bridge_scan_skips_previous_owner_of_the_same_feed(self):
         hub = self.app.hub
         old, current = self.ready_session(), self.ready_session()
