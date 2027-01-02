@@ -106,6 +106,7 @@ MEDIA_PATH = r"/stream/([A-Za-z0-9-]+)(?:\.ts|\.m3u8|/variant\.m3u8|/seg/\d+\.ts
 RECORDING_MASTER = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/master\.m3u8"
 RECORDING_TRACK = r"/client/v1/recordings/([0-9a-f]{32})/(fairplay|widevine)/([av][0-9]+)\.m3u8"
 RECORDING_FILE = r"/client/v1/recordings/([0-9a-f]{32})/files/([^/]+)"
+DRM_CAPTION = r"/client/v1/drm/([0-9]{1,10})/widevine/text/([0-9a-f]{32})/([0-9]{1,20})/([0-9]{1,20})[.]mp4"
 DRM_MPD = r"/client/v1/drm/([0-9]{1,10})/widevine/manifest\.mpd"   # takes a t= too, minted for "drm/<uid>"
 DRM_WARP = r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/(warp|live)/(" + renditions.NAME + r"|[0-9a-f]{32}\.track\.m3u8|[0-9a-f]{32}\.early\.m3u8)"   # the same t=
 DRM_WARP_UNDER = r"/client/v1/drm/([0-9]{1,10})/(widevine)/(warp)/([0-9a-f]{32}\.dir)/(.+)"   # a DASH template's files; the same t=
@@ -1734,6 +1735,7 @@ class Handler(BaseHTTPRequestHandler):
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest", "h_client_drm_manifest", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/manifest\.mpd", "h_client_drm_mpd", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/(fairplay|widevine)/warp/manifest", "h_client_drm_warp", "viewer"),
+        ("GET", DRM_CAPTION, "h_client_drm_caption", "viewer"),
         ("GET", DRM_WARP, "h_client_drm_warp_file", "viewer"),
         ("GET", DRM_WARP_UNDER, "h_client_drm_warp_file", "viewer"),
         ("GET", r"/client/v1/drm/([0-9]{1,10})/fairplay/certificate", "h_client_drm_certificate", "viewer"),
@@ -2144,7 +2146,7 @@ class Handler(BaseHTTPRequestHandler):
         """(device, its user) of the t= this stream or recording address carries, or None. One that is not valid counts as
         none, so at home the stream plays on as for any machine. A valid one whose user is gone or blocked is refused."""
         path = urllib.parse.urlsplit(self.path).path
-        at, mpd = re.fullmatch(MEDIA_PATH, path), next(filter(None, (re.fullmatch(p, path) for p in (DRM_MPD, DRM_WARP, DRM_WARP_UNDER))), None)
+        at, mpd = re.fullmatch(MEDIA_PATH, path), next(filter(None, (re.fullmatch(p, path) for p in (DRM_MPD, DRM_CAPTION, DRM_WARP, DRM_WARP_UNDER))), None)
         media = at.group(1) if at else "drm/" + mpd.group(1) if mpd else self._recording_media()
         token = self.query.get("t")
         if not media or not token or self.command not in ("GET", "HEAD"):
@@ -3650,7 +3652,16 @@ class Handler(BaseHTTPRequestHandler):
                                                           fc_states=states)
         with contextlib.nullcontext() if own else self._drm_starting():
             with self._drm_step(channel, system, step, repeats=own):
-                url = self.app.drm.manifest(provider, found, history=kept)
+                if provider.get("external_token") and found and found.get("kind") == "dash":
+                    token = self.device and clientapi.mint(self.app.identity["key"], self.device["id"], "drm/" + uid)
+
+                    def caption(key, number, start):
+                        return (f"{self._xc_base()}/client/v1/drm/{uid}/widevine/text/{key}/{number}/{start}.mp4"
+                                + ("?t=" + token if token else ""))
+
+                    url = self.app.drm.manifest(provider, found, history=kept, caption=caption)
+                else:
+                    url = self.app.drm.manifest(provider, found, history=kept)
             early = relay = False
             if system == "fairplay" and isinstance(url, str):
                 early, relay = drmrelay.probe_hls(provider, url, kept)
@@ -3682,6 +3693,14 @@ class Handler(BaseHTTPRequestHandler):
     def _ads_in(self, uid, provider, url, proxies=None):
         """h_client_ads looks for the ads in what the player gets now."""
         self.app.ads.sent(self.app.drm.viewer(self.user, self.device, self.client_address[0]), int(uid), provider, url, proxies)
+
+    def h_client_drm_caption(self, uid, key, number, start):
+        channel, provider, _, found = self._drm_source(uid, "widevine", "caption", repeats=True)
+        if not found or key not in found.get("captions", {}):
+            raise not_found("unknown caption segment")
+        with self._drm_step(channel, "widevine", "caption", repeats=True):
+            body = drmrelay.caption_segment(provider, found, key, number, start)
+        self._send_bytes(200, body, "video/mp4", {"Cache-Control": "no-store"})
 
     def h_client_drm_mpd(self, uid, system):
         self.h_client_drm_manifest(uid, system, own=True)

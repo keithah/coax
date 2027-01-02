@@ -12,6 +12,7 @@ playlists or manifest and its segments read by coax through the WARP endpoint, f
 player is in.
 """
 import base64
+import hashlib
 import io
 import logging
 import re
@@ -19,7 +20,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urljoin, urlsplit
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import escape, quoteattr, unescape
 
 import requests
 
@@ -124,7 +125,7 @@ def _listed(segments):
     return any(name == "SegmentURL" for name, _ in files) and all(child.get(named[name]) for name, child in files)
 
 
-def _stands_alone(provider, body, history=None):
+def _stands_alone(provider, body, history=None, relayed=()):
     """True for a DASH manifest that means the same served from coax: every address in it is complete, on the public
     internet and not FastChannels'. When supplied, history collects the validated root's window."""
     from app.netguard import _local_host
@@ -140,6 +141,8 @@ def _stands_alone(provider, body, history=None):
     hosts = {}
 
     def public(address):
+        if address in relayed:
+            return True
         parts = urlsplit(address)
         if parts.scheme not in ("http", "https") or parts.netloc == "manifest.invalid":
             return False
@@ -177,6 +180,69 @@ def _stands_alone(provider, body, history=None):
         return valid
     except (ValueError, RecursionError):
         return False
+
+
+# FC packages WebVTT captions as fragmented MP4. Only its two caption paths
+# can be relayed, with numeric template substitutions supplied by the player.
+_CAPTION = re.compile(r"/play/dash-text/(?:init/[0-9]+[.]mp4|[0-9a-f]{32}/[0-9]+/[A-Za-z0-9_-]+/"
+                      r"[A-Za-z0-9_.$-]+[.]vtt[?]t=[$]Time[$])")
+
+
+def _external_dash(provider, found, body, caption, history):
+    if not body or not caption or found.get("kind") != "dash":
+        raise RelayError("manifest: FastChannels answered HTTP 200")
+    captions, relayed = {}, set()
+    refresh = None
+
+    def location(match):
+        nonlocal refresh
+        url = unescape(match[1].decode().strip())
+        if not at_fastchannels(provider, url):
+            return match[0]
+        # Keep the signed refresh on the same manifest path, in the pinned
+        # tune. With no Location the player reloads the relay's own MPD.
+        parts = urlsplit(url)
+        if (parts.path != urlsplit(found["manifest"]).path or parts.username is not None
+                or parts.fragment or not re.fullmatch(r"s=[^&]+&sig=[a-f0-9]{32}", parts.query)):
+            raise RelayError("manifest: invalid local refresh")
+        refresh = url
+        return b""
+
+    def template(match):
+        url = match[2].decode()
+        if not at_fastchannels(provider, url):
+            return match[0]
+        parts = urlsplit(url)
+        if (parts.username is not None or parts.fragment or not parts.netloc
+                or not _CAPTION.fullmatch(parts.path + ("?" + parts.query if parts.query else ""))
+                or "$" in url.replace("$Number$", "").replace("$Time$", "")):
+            raise RelayError("manifest: invalid local template")
+        key = hashlib.sha256(url.encode()).hexdigest()[:32]
+        captions[key] = url
+        address = caption(key, "$Number$" if "$Number$" in url else "0", "$Time$" if "$Time$" in url else "0")
+        relayed.add(address)
+        return match[1] + escape(address).encode() + b'"'
+
+    try:
+        body = re.sub(rb"<Location>([^<]+)</Location>", location, body)
+        body = re.sub(rb'((?:initialization|media)=")([^"]*?/play/dash-text/[^"]+)"', template, body)
+    except (UnicodeError, ValueError):
+        raise RelayError("manifest: malformed caption address") from None
+    if len(captions) > 128 or not _stands_alone(provider, body, history, relayed):
+        raise RelayError("manifest: FastChannels answered HTTP 200")
+    if refresh:
+        found["refresh"] = refresh
+    # A player can still be reading the previous period during an update.
+    found["captions"] = dict(list({**found.get("captions", {}), **captions}.items())[-256:])
+    return body
+
+
+def caption_segment(provider, found, key, number, start):
+    template = found.get("captions", {}).get(key)
+    if not template or not all(re.fullmatch("[0-9]{1,20}", i) for i in (number, start)):
+        raise RelayError("unknown caption segment")
+    url = template.replace("$Number$", number).replace("$Time$", start)
+    return _ask("caption", "GET", provider, url)
 
 
 def _ask(step, method, provider, url, data=None, headers=None, deadline=None):
@@ -538,18 +604,18 @@ class Relay:
             self._failures[line] = now + 60
             return True
 
-    def manifest(self, provider, found, deadline=None, history=None):
+    def manifest(self, provider, found, deadline=None, history=None, caption=None):
         """The source's manifest address, to redirect the player to: only ever one on the public internet. Or the
         manifest itself (bytes) when FastChannels serves it and it can be passed on. In that case history,
         if supplied, receives the window from the validated DASH manifest."""
-        url = found["manifest"]
+        url = found.get("refresh") or found["manifest"]
         if at_fastchannels(provider, url):
             url = _ask("manifest", "GET", provider, url, deadline=deadline)
             if isinstance(url, bytes):
                 if found.get("kind") == "hls":
                     raise RelayError("manifest: external HLS needs a redirect to a public playlist")
                 if not _stands_alone(provider, url, history):
-                    raise RelayError("manifest: FastChannels answered HTTP 200")
+                    return _external_dash(provider, found, url, caption, history)
                 return url
         if not public(url):
             raise RelayError("manifest: FastChannels gave no public address")

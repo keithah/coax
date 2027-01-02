@@ -162,3 +162,37 @@ class ExternalPlaybackTests(RelayCase):
             catalog.refresh(provider)
             self.assertFalse(pvr.drm_sources(cfg, ch))
             self.assertIsNotNone(catalog.find_stream("fc1", "10"))
+
+    def test_local_caption_and_refresh_stay_on_the_tune(self):
+        import re
+        self.fake.set(API + "playback", self.playback("widevine", "dash"))
+        path = FP + ".m3u8"
+        refresh = path + "?s=opaque&sig=" + "a" * 32
+        init = "/play/dash-text/init/1000.mp4"
+        segment = "/play/dash-text/" + "a" * 32 + "/1000/abc/cc-$Number$.vtt?t=$Time$"
+        data = ('<MPD><Location>' + self.fake.url + refresh.replace("&", "&amp;") + '</Location>'
+                '<Period><AdaptationSet><SegmentTemplate initialization="' + self.fake.url + init
+                + '" media="' + self.fake.url + segment + '"/><Representation id="cc"/>'
+                '</AdaptationSet></Period></MPD>').encode()
+        self.fake.set(path, (200, {}, data))
+        self.fake.set(init, (200, {}, b"init"))
+        self.fake.set(segment.partition("?")[0].replace("$Number$", "3"), (200, {}, b"captions"))
+        self.assertEqual(self.drm("/3/widevine/manifest")[0], 302)
+        status, body, _ = self.drm("/3/widevine/manifest.mpd")
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"opaque", body)
+        self.assertNotIn(b"dash-text", body)
+        for attr, expected in (("media", b"captions"), ("initialization", b"init")):
+            url = re.search(attr + '="([^"]+)"', body.decode())[1].replace("$Number$", "3").replace("$Time$", "4000")
+            self.assertEqual(self.drm(url.split("/client/v1/drm")[1], token=False)[:2], (200, expected))
+        self.assertTrue(any(r.get("query", {}).get("s") == "opaque" for r in self.fake.requests))
+        self.assertTrue(any(r.get("query", {}).get("t") == "4000" for r in self.fake.requests))
+        self.assertFalse(any("Authorization" in r["headers"] for r in self.fake.requests if "dash-text" in r["key"]))
+        self.assertEqual(self.drm("/3/widevine/text/" + "f" * 32 + "/1/2.mp4")[0], 404)
+
+    def test_unrelated_local_urls_still_rejected(self):
+        self.fake.set(API + "playback", self.playback("widevine", "dash"))
+        for block in ('<Location>{}/api/settings</Location>', '<SegmentTemplate media="{}/api/settings"/>',
+                      '<SegmentTemplate media="{}/play/dash-text/init/../settings"/>'):
+            self.fake.set(FP + ".m3u8", (200, {}, ('<MPD>' + block.format(self.fake.url) + '</MPD>').encode()))
+            self.assertEqual(self.drm("/3/widevine/manifest")[0], 424)
